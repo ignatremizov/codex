@@ -214,7 +214,10 @@ impl ChatWidget {
         self.update_task_running_state();
         self.clear_turn_command_state();
         if !from_replay {
-            let body = Notification::agent_turn_preview(&notification_response);
+            let body = Notification::agent_turn_preview(
+                &notification_response,
+                self.local_settings.tui.agent_notification_preview_graphemes,
+            );
             self.set_ambient_pet_notification(crate::pets::PetNotificationKind::Review, body);
         }
         self.request_redraw();
