@@ -43,6 +43,57 @@ use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
+#[test]
+fn config_toml_deserializes_unified_exec_yield_times() -> anyhow::Result<()> {
+    let config: ConfigToml = toml::from_str(
+        "unified_exec_yield_time_ms = 1250\nunified_exec_write_stdin_yield_time_ms = 600\n",
+    )?;
+    assert_eq!(
+        (
+            config.unified_exec_yield_time_ms,
+            config.unified_exec_write_stdin_yield_time_ms,
+        ),
+        (Some(1250), Some(600))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_loads_unified_exec_yield_times_from_toml() -> anyhow::Result<()> {
+    let defaults = (
+        crate::unified_exec::DEFAULT_UNIFIED_EXEC_YIELD_TIME_MS,
+        crate::unified_exec::DEFAULT_UNIFIED_EXEC_WRITE_STDIN_YIELD_TIME_MS,
+    );
+    for (toml, expected) in [
+        (
+            "unified_exec_yield_time_ms = 2250\nunified_exec_write_stdin_yield_time_ms = 750\n",
+            (2250, 750),
+        ),
+        ("", defaults),
+        (
+            "unified_exec_yield_time_ms = 0\nunified_exec_write_stdin_yield_time_ms = 0\n",
+            defaults,
+        ),
+    ] {
+        let codex_home = tempdir()?;
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), toml)?;
+        let config = ConfigBuilder::without_managed_config_for_tests()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .without_project_context()
+            .build()
+            .await?;
+        assert_eq!(
+            (
+                config.unified_exec_yield_time_ms,
+                config.unified_exec_write_stdin_yield_time_ms,
+            ),
+            expected
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn load_config_resolves_thread_unload_delay() -> anyhow::Result<()> {
     let codex_home = tempdir()?;
