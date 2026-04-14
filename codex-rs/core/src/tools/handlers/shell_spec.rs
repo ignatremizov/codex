@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> ToolSpec {
     let yield_time_ms_description = if cfg!(windows) {
-        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
+        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use configured unified_exec_yield_time_ms (10000 ms when unset). Effective range on Windows is 10000-30000 ms."
     } else {
-        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
+        "Wait before yielding output. Defaults to configured unified_exec_yield_time_ms (10000 ms when unset); effective range is 250-30000 ms."
     };
     let mut properties = BTreeMap::from([
         (
@@ -111,7 +111,7 @@ pub fn create_write_stdin_tool() -> ToolSpec {
         (
             "yield_time_ms".to_string(),
             JsonSchema::number(Some(
-                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.".to_string(),
+                "Wait before yielding output. Non-empty writes default to configured unified_exec_write_stdin_yield_time_ms (250 ms when unset) and cap at 30000 ms; empty polls wait 5000-300000 ms by default.".to_string(),
             )),
         ),
         (
