@@ -2545,7 +2545,9 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
 
     let mut app = crate::app::test_support::make_test_app().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(Size::new(
+        /*width*/ 80, /*height*/ 30,
+    ))?;
     tui.set_owned_screen(/*owned*/ true)?;
     let size = tui.terminal.size()?;
     app.transcript_cells = vec![
@@ -2565,20 +2567,23 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
     app.chat_widget.set_status_line(Some(status.into()));
     app.chat_widget
         .apply_external_edit("https://draft.example/".into());
-    crate::chatwidget::tests::helpers::set_active_cell(
-        &mut app.chat_widget,
-        Box::new(crate::exec_cell::new_active_exec_command(
-            crate::exec_cell::ActiveExecCall {
-                call_id: "hover".into(),
-                command: vec!["printf sample".into()],
-                parsed: Vec::new(),
-                source: codex_app_server_protocol::CommandExecutionSource::Agent,
-                user_shell_response_handling: None,
-                interaction_input: None,
-            },
-            /*animations_enabled*/ false,
-        )),
-    );
+    let mut command = crate::exec_cell::new_active_exec_command(
+        crate::exec_cell::ActiveExecCall {
+            call_id: "hover".into(),
+            command: vec!["printf sample".into()],
+            parsed: Vec::new(),
+            source: codex_app_server_protocol::CommandExecutionSource::Agent,
+            user_shell_response_handling: None,
+            interaction_input: None,
+        },
+        /*animations_enabled*/ false,
+    )
+    .with_output_preview_line_limits(crate::exec_cell::OutputPreviewLineLimits {
+        command: 1,
+        ..Default::default()
+    });
+    assert!(command.append_output("hover", "one\ntwo\nthree\n"));
+    crate::chatwidget::tests::helpers::set_active_cell(&mut app.chat_widget, Box::new(command));
 
     let render = |app: &mut App, tui: &mut tui::Tui| -> Result<Buffer> {
         crate::terminal_palette::with_test_default_colors(/*colors*/ None, || {

@@ -946,6 +946,24 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
 }
 
 #[tokio::test]
+async fn runtime_config_uses_tui_command_output_preview_lines() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let config = load_base_toml(
+        home.abs(),
+        "[tui]\ncommand_output_preview_lines = 42\nuser_shell_output_preview_lines = 77\n",
+    )
+    .await?;
+    assert_eq!(
+        (
+            config.tui_command_output_preview_lines,
+            config.tui_user_shell_output_preview_lines,
+        ),
+        (42, 77)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn legacy_remote_thread_store_endpoint_is_rejected() {
     let err = load_base_toml(
         tempdir().expect("tempdir").abs(),

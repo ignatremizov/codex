@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::exec_cell::CommandOutput;
-use crate::exec_cell::plain_output_text;
+use crate::exec_cell::OutputPreviewLineLimits;
 
 impl ChatWidget {
     pub(super) fn flush_unified_exec_wait_streak(&mut self) {
@@ -190,15 +190,13 @@ impl ChatWidget {
         {
             existing.call_id = call_id.to_string();
             existing.command_display = command_display;
-            existing.recent_chunks.clear();
-            existing.pending = Default::default();
+            existing.recent_chunks = crate::exec_cell::LiveCommandOutput::default();
         } else {
             self.unified_exec_processes.push(UnifiedExecProcessSummary {
                 key,
                 call_id: call_id.to_string(),
                 command_display,
-                recent_chunks: Vec::new(),
-                pending: Default::default(),
+                recent_chunks: crate::exec_cell::LiveCommandOutput::default(),
             });
         }
         self.sync_unified_exec_footer();
@@ -238,8 +236,7 @@ impl ChatWidget {
                     key: terminal.process_id,
                     call_id: terminal.item_id,
                     command_display: terminal.command,
-                    recent_chunks: Vec::new(),
-                    pending: Default::default(),
+                    recent_chunks: crate::exec_cell::LiveCommandOutput::default(),
                 });
             }
         }
@@ -282,20 +279,7 @@ impl ChatWidget {
             return;
         };
 
-        let limit = UnifiedExecProcessSummary::MAX_RECENT_CHUNKS;
-        let insert_at = process.recent_chunks.len();
-        for line in process
-            .pending
-            .push_lines(chunk)
-            .rev()
-            .map(plain_output_text)
-            .filter(|line| !line.is_empty())
-            .take(limit)
-        {
-            process.recent_chunks.insert(insert_at, line);
-        }
-        let excess = process.recent_chunks.len().saturating_sub(limit);
-        process.recent_chunks.drain(..excess);
+        process.recent_chunks.push_str(chunk);
     }
 
     pub(crate) fn handle_command_execution_started_now(&mut self, item: ThreadItemPayload) {
@@ -364,14 +348,20 @@ impl ChatWidget {
         } else {
             self.flush_active_cell();
 
-            self.transcript.active_cell = Some(Box::new(new_active_exec_command(
-                id,
-                command,
-                parsed_cmd,
-                source,
-                /*interaction_input*/ None,
-                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-            )));
+            self.transcript.active_cell = Some(Box::new(
+                new_active_exec_command(
+                    id,
+                    command,
+                    parsed_cmd,
+                    source,
+                    /*interaction_input*/ None,
+                    self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
+                )
+                .with_output_preview_line_limits(OutputPreviewLineLimits {
+                    command: self.local_settings.tui.command_output_preview_lines,
+                    user_shell: self.local_settings.tui.user_shell_output_preview_lines,
+                }),
+            ));
             self.bump_active_cell_revision();
         }
 
@@ -498,7 +488,11 @@ impl ChatWidget {
                     source,
                     /*interaction_input*/ None,
                     self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
-                );
+                )
+                .with_output_preview_line_limits(OutputPreviewLineLimits {
+                    command: self.local_settings.tui.command_output_preview_lines,
+                    user_shell: self.local_settings.tui.user_shell_output_preview_lines,
+                });
                 let completed = cell.complete_call(&id, output, duration);
                 debug_assert!(completed, "new exec cell should contain {id}");
                 if was_running {
