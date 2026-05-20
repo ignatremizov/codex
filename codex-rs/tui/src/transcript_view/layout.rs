@@ -4,8 +4,6 @@
 //! Stable cells also invalidate when animation ticks, syntax themes, or terminal colors change.
 
 use crate::history_cell::ActivityDisclosure;
-use crate::key_hint::ShortcutHint;
-use crate::keymap::KeymapContext;
 use std::sync::Weak;
 
 use super::*;
@@ -64,7 +62,6 @@ pub(super) fn activity_layout(
     width: u16,
     expanded: bool,
     bidi_layout: bool,
-    shortcut: Option<ShortcutHint>,
 ) -> TextLayout {
     let has_details = !lines.activity.is_empty() && (expanded || lines.disclosure.is_some());
     let source_offset = (!lines.auxiliary.is_empty())
@@ -74,22 +71,10 @@ pub(super) fn activity_layout(
     if !has_details {
         return layout;
     }
-    let label = match (expanded, lines.disclosure) {
-        (true, Some(ActivityDisclosure::OutputLines(_))) => "− Show less".to_owned(),
-        (true, Some(ActivityDisclosure::Generic) | None) => "− Hide details".to_owned(),
-        (false, Some(ActivityDisclosure::OutputLines(count))) => {
-            let noun = if count == 1 { "line" } else { "lines" };
-            let mut label = format!("+ {count} {noun}");
-            if let Some(shortcut) = shortcut {
-                let hint = format!(" ({} to expand)", shortcut.display_label());
-                let indent = usize::from(width / 4).min(/*other*/ 4);
-                if Line::from(format!("{label}{hint}")).width() + indent <= usize::from(width) {
-                    label.push_str(&hint);
-                }
-            }
-            label
-        }
-        (false, Some(ActivityDisclosure::Generic) | None) => "+ Show details".to_owned(),
+    let label = if expanded {
+        "− Hide details".to_owned()
+    } else {
+        "+ Show details".to_owned()
     };
     match source_offset {
         Some(offset) => layout.with_disclosure_control_at(label, offset),
@@ -102,7 +87,6 @@ fn cell_content_layout(
     width: u16,
     mode: HistoryRenderMode,
     presentation: CellPresentation,
-    shortcut: Option<ShortcutHint>,
     dot_cell_size: Option<(u32, u32)>,
 ) -> TextLayout {
     if (presentation.detailed || mode == HistoryRenderMode::Rich)
@@ -125,7 +109,6 @@ fn cell_content_layout(
             width,
             presentation.expanded,
             presentation.bidi_layout,
-            shortcut,
         )
     } else {
         let lines = crate::history_cell::fullscreen_session_lines(
@@ -368,10 +351,6 @@ impl TranscriptView {
                 _ => return Some(Arc::new(TextLayout::new(Vec::new(), width))),
             }
         }
-        let shortcut = self
-            .disclosure
-            .keymap
-            .primary_hint(KeymapContext::Global, "open_transcript");
         let dot_cell_size = self.cache.cell_size();
         let shares_prompt_background = is_rich_user_prompt(cell.as_ref(), mode)
             && (0..index)
@@ -398,7 +377,6 @@ impl TranscriptView {
                                 width,
                                 mode,
                                 previous_presentation,
-                                shortcut,
                                 dot_cell_size,
                             )
                         })
@@ -409,8 +387,7 @@ impl TranscriptView {
         presentation.shares_prompt_background = shares_prompt_background;
         presentation.turn_tip_space = self.turn_tip_key == Some(EntryKey::cell(cell));
         Some(self.cache.get(cell, width, presentation, || {
-            let mut layout =
-                cell_content_layout(cell, width, mode, presentation, shortcut, dot_cell_size);
+            let mut layout = cell_content_layout(cell, width, mode, presentation, dot_cell_size);
             if shares_prompt_background {
                 layout = layout.without_leading_blank_row();
             }

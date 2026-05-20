@@ -3,6 +3,7 @@
 use super::*;
 use crate::history_cell::UserHistoryCell;
 use crate::history_cell::is_session_history_prefix_cell;
+use crate::thread_transcript::thread_items_to_transcript_cells;
 use std::ops::Range;
 
 impl App {
