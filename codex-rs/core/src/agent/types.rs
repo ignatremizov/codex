@@ -24,6 +24,7 @@ pub struct AgentMetadata {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpawnAgentForkMode {
     FullHistory,
+    LastNTurns(usize),
 }
 
 /// Whether a spawn program was chosen for the child or copied from its parent turn.

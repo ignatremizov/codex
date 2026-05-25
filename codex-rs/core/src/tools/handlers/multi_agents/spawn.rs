@@ -69,7 +69,6 @@ async fn handle_spawn_agent(
         .map(str::trim)
         .filter(|role| !role.is_empty());
     let input_items = parse_collab_input(args.message, args.items)?;
-    let prompt = render_input_preview(&input_items);
     let session_source = turn.session_source.clone();
     let child_depth = next_thread_spawn_depth(&session_source);
     let max_depth = turn.config.agent_max_depth;
@@ -78,16 +77,18 @@ async fn handle_spawn_agent(
             "Agent depth limit reached. Solve the task yourself.".to_string(),
         ));
     }
-    let input_items = input_items
+    let input_items: Vec<_> = input_items
         .into_iter()
         .map(ResolvedUserInput::from_client)
         .collect();
+    let prompt = render_input_preview(&input_items);
+    let fork_mode = args.fork_context.then_some(SpawnAgentForkMode::FullHistory);
     let prepared = prepare_agent_spawn_config(
         &session,
         step_context.as_ref(),
         SpawnConfigOptions {
             version: SpawnConfigVersion::V1,
-            full_history_fork: args.fork_context,
+            fork_mode: fork_mode.as_ref(),
             role_name,
             model: args.model.as_deref(),
             reasoning_effort: args.reasoning_effort.clone(),
@@ -115,7 +116,6 @@ async fn handle_spawn_agent(
         )
         .await;
     let config = prepared.config;
-    let fork_mode = args.fork_context.then_some(SpawnAgentForkMode::FullHistory);
     let result = session
         .services
         .agent_control
