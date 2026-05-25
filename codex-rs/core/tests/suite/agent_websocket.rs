@@ -147,6 +147,7 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
         })
         .with_config(move |config| {
             config.multi_agent_v2.expose_spawn_agent_service_tier = different_root_tier.is_some();
+            config.agent_allow_history_forks = different_root_tier.is_some();
             for feature in [Feature::Collab, Feature::MultiAgentV2] {
                 config.features.enable(feature).expect("spawn feature");
             }

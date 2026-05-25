@@ -46,11 +46,11 @@ impl Handler {
         let args: SendInputArgs = parse_arguments(&arguments)?;
         let receiver_thread_id = parse_agent_id_target(&args.target)?;
         let input_items = parse_collab_input(args.message, args.items)?;
-        let prompt = render_input_preview(&input_items);
-        let input_items = input_items
+        let input_items: Vec<_> = input_items
             .into_iter()
             .map(ResolvedUserInput::from_client)
             .collect();
+        let prompt = render_input_preview(&input_items);
         let local_agent_control = session
             .services
             .local_agent_runtime
