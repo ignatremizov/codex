@@ -95,6 +95,39 @@ async fn config_loads_unified_exec_yield_times_from_toml() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn background_terminal_poll_caps_resolve_without_changing_default_yield()
+-> anyhow::Result<()> {
+    for (toml, expected) in [
+        ("", None),
+        ("background_terminal_max_timeout = 0", Some(5_000)),
+        ("background_terminal_max_timeout = 1", Some(5_000)),
+        ("background_terminal_max_timeout = 120000", Some(120_000)),
+        (
+            "background_terminal_max_timeout = 9223372036854775807",
+            Some(i64::MAX as u64),
+        ),
+    ] {
+        let codex_home = tempdir()?;
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), toml)?;
+        let config = ConfigBuilder::without_managed_config_for_tests()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .without_project_context()
+            .build()
+            .await?;
+        assert_eq!(
+            (
+                config.background_terminal_max_timeout,
+                config.unified_exec_write_stdin_yield_time_ms,
+            ),
+            (expected, 250),
+            "{toml}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn load_config_resolves_thread_unload_delay() -> anyhow::Result<()> {
     let codex_home = tempdir()?;
     for (toml, seconds) in [
