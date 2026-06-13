@@ -12,6 +12,38 @@ use codex_terminal_detection::TerminalName;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn dictation_preference_changes_only_on_local_reload() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let load = || {
+        ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .build()
+    };
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[features]\nvoice_transcription = true\n",
+    )?;
+    let config = load().await?;
+    let local = LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[features]\nvoice_transcription = false\n",
+    )?;
+    let config = load().await?;
+    assert_eq!(
+        (
+            crate::dictation::keymap_features(&local).voice_transcription_enabled,
+            local
+                .reloaded(&config.config_layer_stack)?
+                .voice_transcription_enabled,
+        ),
+        (crate::dictation::is_supported(), false),
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn compaction_detail_preference_tracks_local_reload() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let mut local: Option<LocalSettings> = None;
