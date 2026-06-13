@@ -1068,6 +1068,7 @@ impl App {
         &mut self,
         destination: Option<crate::backend_id::ThreadKey>,
     ) -> bool {
+        self.chat_widget.cancel_dictation();
         let removed: Vec<_> = self
             .threads
             .side_threads

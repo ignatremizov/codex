@@ -48,6 +48,7 @@ impl ChatWidget {
 
     /// Restore the exact draft entered before the fully initialized composer became available.
     pub(crate) fn restore_startup_draft(&mut self, draft: ComposerDraftSnapshot) {
+        self.cancel_dictation();
         self.bottom_pane
             .inherit_startup_sparkle(draft.sparkle_draft);
         let existing_draft = self.bottom_pane.composer_draft_snapshot();
@@ -811,13 +812,15 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_user_message_to_composer(&mut self, user_message: UserMessage) {
-        self.restore_composer_state(self.composer_state_with_user_message(user_message));
+        let composer = self.composer_state_with_user_message(user_message);
+        self.restore_composer_state(composer);
     }
 
     pub(super) fn composer_state_with_user_message(
-        &self,
+        &mut self,
         user_message: UserMessage,
     ) -> ThreadComposerState {
+        self.cancel_dictation();
         let draft = self.bottom_pane.composer_draft_snapshot();
         let pending_pastes = draft.pending_pastes;
         let draft_message = UserMessage {
@@ -838,6 +841,7 @@ impl ChatWidget {
     }
 
     pub(super) fn restore_composer_state(&mut self, composer: ThreadComposerState) {
+        self.cancel_dictation();
         let ThreadComposerState {
             text,
             command_prefix,
@@ -887,6 +891,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn capture_thread_input_state(&mut self) -> Option<ThreadInputState> {
+        self.cancel_dictation();
         self.cancel_image_submission();
         let draft = self.bottom_pane.composer_recovery_snapshot();
         let composer = ThreadComposerState {

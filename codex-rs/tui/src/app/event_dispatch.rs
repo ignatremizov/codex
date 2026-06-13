@@ -99,8 +99,11 @@ impl App {
         if matches!(event, AppEvent::ForkCurrentSession { .. }) {
             self.chat_widget.fork_in_progress = false;
         }
-        if self.reconnect.offline && matches!(event, AppEvent::Exit(ExitMode::ShutdownFirst)) {
-            return Ok(AppRunControl::Exit(ExitReason::UserRequested));
+        if self.reconnect.offline {
+            self.chat_widget.cancel_dictation();
+            if matches!(event, AppEvent::Exit(ExitMode::ShutdownFirst)) {
+                return Ok(AppRunControl::Exit(ExitReason::UserRequested));
+            }
         }
         if self.reconnect.offline && matches!(event, AppEvent::OpenFeedback) {
             let thread = self.current_displayed_thread_id().map_or_else(
@@ -1004,6 +1007,7 @@ impl App {
                 if self.chat_widget.thread_id() != Some(thread_id) {
                     return Ok(AppRunControl::Continue);
                 }
+                self.chat_widget.cancel_dictation();
                 if self.chat_widget.direct_input_is_blocked() {
                     self.restore_backtrack_prompt_after_revert_error(
                         prompt,
@@ -1263,6 +1267,14 @@ impl App {
                 tui.clear_pending_history_lines();
                 self.pending_thread_switch_resets -= 1;
             }
+            AppEvent::DictationUpdate { generation, element, update } => {
+                self.chat_widget.on_dictation_update(generation, element, update);
+            }
+            AppEvent::RealtimeMicrophoneReady { thread_id, attempt_id, lease } => {
+                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
+                    owner.on_realtime_microphone_ready(thread_id, attempt_id, lease);
+                }
+            }
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {
                     self.insert_history_cell(tui, cell);
@@ -1420,6 +1432,7 @@ impl App {
                 }
             },
             AppEvent::FatalExitRequest(message) => {
+                self.chat_widget.cancel_dictation();
                 return Ok(AppRunControl::Exit(ExitReason::Fatal(message)));
             }
             AppEvent::ImagesPrepared(id) => {
@@ -4463,9 +4476,12 @@ impl App {
             }
         };
 
-        let runtime_keymap = match RuntimeKeymap::for_session(
+        let runtime_keymap = match RuntimeKeymap::from_config_with_features(
             &keymap_config,
-            self.local_settings.workspace_enabled(&self.config),
+            crate::keymap::RuntimeKeymapFeatures {
+                workspace_enabled: self.local_settings.workspace_enabled(&self.config),
+                ..crate::dictation::keymap_features(&self.local_settings)
+            },
         ) {
             Ok(runtime_keymap) => runtime_keymap,
             Err(err) => {
@@ -4558,9 +4574,12 @@ impl App {
             }
         };
 
-        let runtime_keymap = match RuntimeKeymap::for_session(
+        let runtime_keymap = match RuntimeKeymap::from_config_with_features(
             &keymap_config,
-            self.local_settings.workspace_enabled(&self.config),
+            crate::keymap::RuntimeKeymapFeatures {
+                workspace_enabled: self.local_settings.workspace_enabled(&self.config),
+                ..crate::dictation::keymap_features(&self.local_settings)
+            },
         ) {
             Ok(runtime_keymap) => runtime_keymap,
             Err(err) => {
@@ -4605,6 +4624,7 @@ impl App {
         app_server: &mut AppServerSession,
         mode: ExitMode,
     ) -> AppRunControl {
+        self.chat_widget.cancel_dictation();
         self.reconnect.cloud_resume = None;
         for (_, task) in std::mem::take(&mut self.threads.dynamic_tool_tasks) {
             if ThreadId::from_string(&task.source)

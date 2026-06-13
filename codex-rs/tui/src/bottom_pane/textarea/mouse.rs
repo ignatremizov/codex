@@ -18,6 +18,17 @@ pub(super) struct MouseSelection {
     moved: bool,
 }
 
+impl MouseSelection {
+    /// Rebase an anchor known to be outside an asynchronously renamed element.
+    pub(super) fn rebase_after_replacement(&mut self, range: Range<usize>, inserted_len: usize) {
+        if self.origin.start >= range.end {
+            let delta = inserted_len as isize - range.len() as isize;
+            self.origin.start = self.origin.start.saturating_add_signed(delta);
+            self.origin.end = self.origin.end.saturating_add_signed(delta);
+        }
+    }
+}
+
 impl TextArea {
     // Relabeling an atomic element only moves endpoints on or beyond its trailing edge.
     pub(super) fn shift_selection_origin(&mut self, from: usize, delta: isize) {
