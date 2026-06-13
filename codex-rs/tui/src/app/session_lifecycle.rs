@@ -1133,6 +1133,7 @@ impl App {
     }
 
     pub(super) async fn reset_thread_event_state(&mut self) {
+        self.chat_widget.cancel_dictation();
         let removed: Vec<_> = self
             .side_threads
             .keys()

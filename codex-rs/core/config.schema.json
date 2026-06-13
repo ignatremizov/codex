@@ -1543,6 +1543,9 @@
             "view_image": {
               "type": "boolean"
             },
+            "voice_transcription": {
+              "type": "boolean"
+            },
             "wake_on_agent_messages": {
               "type": "boolean"
             },
@@ -5726,6 +5729,7 @@
               "queue": null,
               "redo": null,
               "submit": null,
+              "toggle_dictation": null,
               "toggle_shortcuts": null,
               "undo": null
             },
@@ -6411,6 +6415,14 @@
           ],
           "description": "Submit the current composer draft."
         },
+        "toggle_dictation": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Start or stop voice dictation in the composer."
+        },
         "toggle_shortcuts": {
           "allOf": [
             {
@@ -6965,6 +6977,7 @@
             "queue": null,
             "redo": null,
             "submit": null,
+            "toggle_dictation": null,
             "toggle_shortcuts": null,
             "undo": null
           }
@@ -9034,6 +9047,9 @@
           "type": "boolean"
         },
         "view_image": {
+          "type": "boolean"
+        },
+        "voice_transcription": {
           "type": "boolean"
         },
         "wake_on_agent_messages": {
