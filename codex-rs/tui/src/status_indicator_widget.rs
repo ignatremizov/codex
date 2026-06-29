@@ -301,12 +301,20 @@ impl StatusIndicator<'_> {
     // Share width decisions between height measurement and rendering, including
     // wide Unicode characters, remapped interrupt hints, and elapsed-time text.
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.lines_at(width, Instant::now())
+    }
+
+    fn lines_at(&self, width: u16, now: Instant) -> Vec<Line<'static>> {
         let row = self.row;
-        let now = row.prepared_at.unwrap_or_else(Instant::now);
+        let now = row.prepared_at.unwrap_or(now);
         let elapsed_duration = self.timer.display_elapsed_at(now);
         let pretty_elapsed = fmt_elapsed_compact(elapsed_duration.as_secs());
         let progress =
             MotionMode::from_animations_enabled(row.animations_enabled && row.effects.progress);
+        let pretty_remaining = self
+            .timer
+            .countdown_remaining_seconds_at(now)
+            .map(fmt_elapsed_compact);
         let mut spans = Vec::with_capacity(5);
         let mut label_columns = usize::from(width);
         if let Some(indicator) = activity_indicator(
@@ -322,7 +330,17 @@ impl StatusIndicator<'_> {
         if !spans.is_empty() {
             spans.push(" ".into());
         }
-        if self.show_interrupt_hint
+        if let Some(pretty_remaining) = pretty_remaining.as_deref() {
+            if self.show_interrupt_hint
+                && let Some(interrupt_binding) = row.interrupt_binding
+            {
+                spans.push(format!("({pretty_remaining} left • ").dim());
+                spans.extend(interrupt_binding.spans());
+                spans.push(" to interrupt)".dim());
+            } else {
+                spans.push(format!("({pretty_remaining} left)").dim());
+            }
+        } else if self.show_interrupt_hint
             && let Some(interrupt_binding) = row.interrupt_binding
         {
             spans.push(format!("({pretty_elapsed} • ").dim());
@@ -386,6 +404,10 @@ impl Renderable for StatusIndicator<'_> {
         Paragraph::new(Text::from(self.lines(area.width))).render(area, buf);
     }
 }
+
+#[cfg(test)]
+#[path = "status_indicator_widget/countdown_tests.rs"]
+mod countdown_tests;
 
 #[cfg(test)]
 mod tests {

@@ -97,6 +97,7 @@ impl ChatWidget {
     pub(super) fn on_task_started(&mut self) {
         self.status_state.program_status_after_turn =
             crate::terminal_program_status::ProgramStatus::Idle;
+        self.clear_status_countdown();
         self.bottom_pane.dismiss_composer_sparkle();
         self.clear_context_compaction();
         self.input_queue.user_turn_pending_start = false;
@@ -209,6 +210,7 @@ impl ChatWidget {
             crate::terminal_program_status::ProgramStatus::Done
         };
         self.clear_safety_buffering();
+        self.clear_status_countdown();
         self.update_task_running_state();
         self.clear_turn_command_state();
         if !from_replay {
@@ -393,6 +395,7 @@ impl ChatWidget {
         } else {
             crate::terminal_program_status::ProgramStatus::Error
         };
+        self.clear_status_countdown();
         self.update_task_running_state();
         self.clear_turn_command_state();
         self.adaptive_chunking.reset();
