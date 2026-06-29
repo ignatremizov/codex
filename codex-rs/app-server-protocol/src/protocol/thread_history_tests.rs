@@ -1003,6 +1003,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
         aggregated_output: Some("hello world\n".to_string()),
         exit_code: Some(0),
         duration: Some(Duration::from_millis(12)),
+        deadline_at_ms: None,
     });
     let events = vec![
         turn_started(turn_id),
@@ -1013,6 +1014,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
             process_id: Some("pid-1".to_string()),
             turn_id: turn_id.to_string(),
             started_at_ms: 0,
+            deadline_at_ms: None,
             command: command.clone(),
             cwd: test_path_buf("/tmp").abs().into(),
             parsed_cmd: parsed_cmd.clone(),
@@ -3191,6 +3193,7 @@ fn legacy_wait_end_preserves_canonical_failure() {
             id: "wait-1".into(),
             tool: CoreCollabAgentTool::Wait,
             status: CoreCollabAgentToolCallStatus::Failed,
+            deadline_at_ms: None,
             sender_thread_id: thread_id,
             receiver_thread_ids: Vec::new(),
             receiver_agents: Vec::new(),

@@ -3,6 +3,7 @@ use crate::agent::control::StatusSubscription;
 use crate::agent::status::is_final;
 use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_spec::create_wait_agent_tool_v1;
+use crate::turn_timing::now_unix_timestamp_ms;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_tools::ToolSpec;
@@ -106,6 +107,7 @@ impl Handler {
             ms => ms.clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS),
         };
 
+        let deadline_at_ms = now_unix_timestamp_ms().checked_add(timeout_ms);
         session
             .emit_turn_item_started(
                 &turn,
@@ -113,6 +115,7 @@ impl Handler {
                     id: call_id.to_string(),
                     tool: CollabAgentTool::Wait,
                     status: CollabAgentToolCallStatus::InProgress,
+                    deadline_at_ms,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: receiver_agents
                         .iter()
@@ -159,6 +162,7 @@ impl Handler {
                                 id: call_id.to_string(),
                                 tool: CollabAgentTool::Wait,
                                 status: CollabAgentToolCallStatus::Failed,
+                                deadline_at_ms: None,
                                 sender_thread_id: session.thread_id,
                                 receiver_thread_ids: Vec::new(),
                                 receiver_agents: Vec::new(),
@@ -231,6 +235,7 @@ impl Handler {
                     id: call_id.into(),
                     tool: CollabAgentTool::Wait,
                     status,
+                    deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: statuses_by_id.keys().copied().collect(),
                     receiver_agents: wait_receiver_agents(&statuses_by_id, &receiver_agents),

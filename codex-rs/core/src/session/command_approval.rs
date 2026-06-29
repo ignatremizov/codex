@@ -67,6 +67,7 @@ impl CommandApproval {
             aggregated_output: None,
             exit_code: None,
             duration: None,
+            deadline_at_ms: None,
         };
         let event = session
             .prepare_item_started(
