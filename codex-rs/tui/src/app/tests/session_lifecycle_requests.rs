@@ -480,7 +480,11 @@ async fn passive_native_correction_preserves_rendered_markdown() -> Result<()> {
         let appended = &app.deferred_history_lines;
         let Some(skip_rows) = skip_rows else {
             let mut hint = Vec::new();
-            app.prepend_transcript_hint(&mut hint, tui.terminal.last_known_screen_size.width);
+            app.prepend_transcript_hint(
+                &mut hint,
+                tui.terminal.last_known_screen_size.width,
+                /*row_cap*/ None,
+            );
             assert!(!hint.is_empty());
             assert_eq!(appended, &hint);
             continue;

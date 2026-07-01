@@ -422,7 +422,7 @@ impl App {
     pub(super) fn insert_transcript_hint(&mut self, tui: &mut tui::Tui) {
         let width = tui.terminal.last_known_screen_size.width;
         let mut lines = Vec::new();
-        self.prepend_transcript_hint(&mut lines, width);
+        self.prepend_transcript_hint(&mut lines, width, /*row_cap*/ None);
         self.insert_rendered_history_lines(tui, lines);
     }
 
