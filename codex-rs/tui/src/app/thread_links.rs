@@ -20,11 +20,10 @@ pub(super) async fn open_thread_link(
     let mut root = thread_id;
     let mut ancestors = Vec::new();
     let root_session = loop {
-        if ancestors.contains(&root) || ancestors.len() >= 64 {
+        if ancestors.iter().any(|(id, _)| *id == root) || ancestors.len() >= 64 {
             app.add_agents_overview_error("Invalid linked thread ancestry.".to_string());
             return Ok(AppRunControl::Continue);
         }
-        ancestors.push(root);
         let thread = match app_server.thread_read(root, /*include_turns*/ false).await {
             Ok(thread) => thread,
             Err(error) => {
@@ -48,11 +47,13 @@ pub(super) async fn open_thread_link(
             break SessionTarget {
                 backend_id: app_server.backend_id(),
                 path: thread.path,
+                source_rollout_path: None,
                 thread_id: root,
                 cwd: Some(thread.cwd.to_path_buf()),
                 history_mode: Some(thread.history_mode),
             };
         };
+        ancestors.push((root, thread.agent_role));
         match ThreadId::from_string(&parent) {
             Ok(parent) => root = parent,
             Err(error) => {
@@ -83,7 +84,19 @@ pub(super) async fn open_thread_link(
         }
     }
     if thread_id != root && app.primary_thread_id == Some(root) {
-        for ancestor in ancestors.into_iter().rev().skip(1) {
+        for (ancestor, role) in ancestors.into_iter().rev() {
+            // A durable alias can seed the picker before its first metadata read.
+            if role.is_some()
+                && let Some(entry) = app.agent_navigation.get(&ancestor)
+                && entry.agent_role.is_none()
+            {
+                app.upsert_agent_picker_thread(
+                    ancestor,
+                    /*agent_nickname*/ None,
+                    role,
+                    entry.is_closed,
+                );
+            }
             if ancestor != thread_id
                 && app.agent_navigation.get(&ancestor).is_none()
                 && !app

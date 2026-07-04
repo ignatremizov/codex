@@ -433,13 +433,6 @@ impl App {
             resume_settings,
         )
         .await?;
-        let archived = matches!(
-            &prepared,
-            PreparedAttachment::ReplayOnly {
-                read_only: Some(crate::chatwidget::ReadOnlyThread::Archived),
-                ..
-            }
-        );
         let replace_active = self.active_thread_id == Some(thread_id)
             && matches!(&prepared, PreparedAttachment::Live(_));
         if replace_active {
@@ -453,7 +446,6 @@ impl App {
         if replace_active {
             self.set_thread_active(thread_id, /*active*/ true).await;
         }
-        self.ensure_thread_channel(thread_id).archived = archived;
         Ok(live)
     }
 
@@ -470,6 +462,13 @@ impl App {
         };
         let closed = incoming
             .is_some_and(|updates| updates.close == super::thread_attachment::CloseState::Closed);
+        let archived = matches!(
+            &prepared,
+            PreparedAttachment::ReplayOnly {
+                read_only: Some(crate::chatwidget::ReadOnlyThread::Archived),
+                ..
+            }
+        );
         let mut external_writer = self
             .thread_event_channels
             .get(&thread_id)
@@ -563,6 +562,7 @@ impl App {
             Default::default()
         };
         let channel = self.ensure_thread_channel(thread_id);
+        channel.archived |= archived;
         if live_attached {
             channel.mark_live();
         } else {

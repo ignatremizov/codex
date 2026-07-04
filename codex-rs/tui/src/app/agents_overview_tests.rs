@@ -2785,6 +2785,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
         SessionTarget {
             backend_id,
             path: None,
+            source_rollout_path: None,
             thread_id: thread_ids[4],
             cwd: None,
             history_mode: None,
@@ -3142,6 +3143,7 @@ async fn resuming_active_session_closes_command_center() -> Result<()> {
             SessionSelection::Resume(SessionTarget {
                 backend_id,
                 path: None,
+                source_rollout_path: None,
                 thread_id,
                 cwd: None,
                 history_mode: None,
@@ -3291,6 +3293,7 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
                 timestamp,
                 &id,
             )),
+            source_rollout_path: None,
             thread_id: ThreadId::from_string(&id)?,
             cwd: None,
             history_mode: None,
@@ -3558,6 +3561,7 @@ async fn command_center_handles_resume_failure_and_success() -> Result<()> {
             SessionSelection::Resume(SessionTarget {
                 backend_id,
                 path: None,
+                source_rollout_path: None,
                 thread_id: ThreadId::new(),
                 cwd: None,
                 history_mode: None,
@@ -3583,6 +3587,7 @@ async fn command_center_handles_resume_failure_and_success() -> Result<()> {
             SessionSelection::Resume(SessionTarget {
                 backend_id,
                 path: Some(path),
+                source_rollout_path: None,
                 thread_id,
                 cwd: None,
                 history_mode: None,
