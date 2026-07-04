@@ -444,6 +444,7 @@ async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
         backend_id,
         thread_id,
         path: None,
+        source_rollout_path: None,
         cwd: None,
         history_mode: None,
     };

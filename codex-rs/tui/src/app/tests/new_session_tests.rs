@@ -1556,6 +1556,7 @@ async fn backend_handoff_errors_are_snapshotted() -> Result<()> {
     let target = crate::resume_picker::SessionTarget {
         backend_id: destination_id,
         path: None,
+        source_rollout_path: None,
         thread_id: ThreadId::new(),
         cwd: None,
         history_mode: None,
@@ -1642,6 +1643,7 @@ async fn start_accepts_a_shared_id_but_resume_requires_the_requested_id() -> Res
             backend_id,
             thread_id,
             path: None,
+            source_rollout_path: None,
             cwd: None,
             history_mode: None,
         },
@@ -1929,6 +1931,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
             crate::resume_picker::SessionTarget {
                 backend_id: source_id,
                 path: None,
+                source_rollout_path: None,
                 thread_id: current,
                 cwd: Some(app.config.cwd.to_path_buf()),
                 history_mode: None,
@@ -2162,6 +2165,7 @@ async fn check_retained_draft_handoff(
     let target = crate::resume_picker::SessionTarget {
         backend_id: destination_id,
         path: None,
+        source_rollout_path: None,
         thread_id,
         cwd: Some(app.config.cwd.to_path_buf()),
         history_mode: None,
@@ -2840,6 +2844,7 @@ async fn provider_continuation_starts_current_provider_and_drafts_saved_referenc
         let target = crate::resume_picker::SessionTarget {
             backend_id: server.backend_id(),
             path: None,
+            source_rollout_path: None,
             thread_id: source_id,
             cwd: None,
             history_mode: None,
@@ -2999,6 +3004,7 @@ async fn backend_cycling_waits_for_foreground_and_parked_voice_calls() -> Result
             crate::resume_picker::SessionTarget {
                 backend_id: destination_id,
                 path: None,
+                source_rollout_path: None,
                 thread_id: ThreadId::new(),
                 cwd: None,
                 history_mode: None,

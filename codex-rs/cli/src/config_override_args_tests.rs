@@ -97,11 +97,16 @@ fn fork_keeps_explicit_overrides_in_a_single_prefix_for_usage_counting() {
     let tui = crate::finalize_fork_interactive(
         cli.interactive,
         cli.config_overrides,
-        fork.session_id,
-        fork.last,
-        fork.all,
-        fork.config_overrides.0,
-    );
+        crate::ForkFinalizeOptions {
+            session_id: fork.session_id,
+            last: fork.last,
+            show_all: fork.all,
+            source_home: fork.source_home,
+            from_rollout: fork.from_rollout,
+            fork_cli: fork.config_overrides.0,
+        },
+    )
+    .expect("finalize fork");
     assert_eq!(tui.shared.override_usage.explicit_entries(), 1);
     assert_eq!(
         tui.config_overrides.raw_overrides,
