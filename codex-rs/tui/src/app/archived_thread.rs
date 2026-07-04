@@ -90,6 +90,7 @@ pub(super) async fn resume_displayed_thread(
             .primary_session_configured
             .as_ref()
             .and_then(|session| session.rollout_path.clone()),
+        source_rollout_path: None,
         thread_id,
         cwd: None,
         history_mode: None,

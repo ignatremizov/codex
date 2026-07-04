@@ -693,6 +693,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 SessionTarget {
                     backend_id,
                     path: None,
+                    source_rollout_path: None,
                     thread_id,
                     cwd: Some(cwd),
                     history_mode: None,

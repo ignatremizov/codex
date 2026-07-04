@@ -490,6 +490,13 @@ impl App {
         };
         let closed = incoming
             .is_some_and(|updates| updates.close == super::thread_attachment::CloseState::Closed);
+        let archived = matches!(
+            &prepared,
+            PreparedAttachment::ReplayOnly {
+                read_only: Some(crate::chatwidget::ReadOnlyThread::Archived),
+                ..
+            }
+        );
         let mut external_writer = self
             .threads
             .thread_event_channels
@@ -611,6 +618,7 @@ impl App {
             Default::default()
         };
         let channel = self.ensure_thread_channel(thread_id);
+        channel.archived |= archived;
         if live_attached {
             channel.mark_live();
             channel.history_may_be_incomplete = false;

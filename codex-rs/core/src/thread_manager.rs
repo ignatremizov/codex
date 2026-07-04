@@ -108,6 +108,7 @@ use codex_protocol::protocol::W3cTraceContext;
 use codex_rollout::state_db::StateDbHandle;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_skills_extension::HostSkillsService;
+use codex_state::MemoryModelIdStore;
 use codex_state::SessionModelIdMapping;
 use codex_thread_store::InheritedHistoryVisibility;
 use codex_thread_store::LoadThreadHistoryParams;
@@ -132,6 +133,7 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use std::collections::HashSet;
 use std::future::Future;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -588,6 +590,8 @@ struct ThreadSpawnRequest {
     parent_originator: Option<String>,
     prepared_child: Option<PreparedChildOrigin>,
     forked_from_thread_id: Option<ThreadId>,
+    // Lineage alone does not identify an explicitly selected rollout's live source.
+    fork_source_rollout_path: Option<PathBuf>,
     fork_persistence: ForkPersistence,
     inherited_environments: Option<TurnEnvironmentSnapshot>,
     fork_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
@@ -614,6 +618,7 @@ impl ThreadSpawnRequest {
             parent_originator: None,
             prepared_child: None,
             forked_from_thread_id: None,
+            fork_source_rollout_path: None,
             fork_persistence: ForkPersistence::Copied,
             inherited_environments: None,
             fork_model_id_mapping: None,
@@ -1327,6 +1332,7 @@ impl ThreadManager {
                 &source,
                 /*parent_thread_id*/ None,
                 /*forked_from_thread_id*/ None,
+                /*fork_source_rollout_path*/ None,
                 /*parent_originator*/ None,
             )
             .await;
@@ -2073,6 +2079,10 @@ impl ThreadManager {
             InitialHistory::Forked(_) => history.forked_from_id(),
             InitialHistory::New | InitialHistory::Cleared => None,
         };
+        let source_rollout_path = match &history {
+            InitialHistory::Resumed(resumed) => resumed.rollout_path.clone(),
+            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
+        };
         // Capture the live source before later startup work can unload it. Keep
         // the fork's own providers, not the source's task-bound callback.
         let session_source = options
@@ -2081,7 +2091,7 @@ impl ThreadManager {
             .unwrap_or(&self.state.session_source);
         let source = self
             .state
-            .source_for_spawn(session_source, source_thread_id)
+            .source_for_spawn(session_source, source_thread_id, source_rollout_path.as_deref())
             .await;
         let instructions = self
             .state
@@ -2091,18 +2101,37 @@ impl ThreadManager {
                 options.thread_instructions_provider.clone(),
             )
             .await;
-        let fork_model_id_mapping =
-            source.map(|thread| Arc::clone(&thread.session.services.model_id_mapping));
-        let multi_agent_version = self
+        let fork_model_id_mapping = if let Some(thread) = source {
+            Some(Arc::clone(&thread.session.services.model_id_mapping))
+        } else if let Some(source_id) = source_thread_id
+            && source_rollout_path.is_some()
+            && !self
+                .state
+                .stored_fork_source_matches(source_id, source_rollout_path.as_deref())
+                .await
+        {
+            // An unindexed source file has no authority over a same-ID session in this store.
+            Some(Arc::new(SessionModelIdMapping::new(
+                SessionId::from(source_id),
+                Ok(Arc::new(MemoryModelIdStore::default())),
+            )))
+        } else {
+            None
+        };
+        let inherited_version = self
             .state
-            .effective_multi_agent_version_for_spawn(
+            .multi_agent_version_for_spawn(
                 &history,
                 /*session_source*/ None,
                 /*parent_thread_id*/ None,
                 source_thread_id,
+                source_rollout_path.as_deref(),
                 &options.config,
             )
             .await;
+        let multi_agent_version = options
+            .config
+            .multi_agent_version_for_model(inherited_version);
         let interrupted_marker = InterruptedTurnHistoryMarker::from_config_and_version(
             &options.config,
             multi_agent_version,
@@ -2135,6 +2164,7 @@ impl ThreadManager {
         let mut request =
             ThreadSpawnRequest::new(options, Arc::clone(&self.state.auth_manager), agent_control);
         request.forked_from_thread_id = source_thread_id;
+        request.fork_source_rollout_path = source_rollout_path;
         request.fork_persistence = fork_persistence;
         request.inherited_instructions = Some(instructions);
         request.fork_model_id_mapping = fork_model_id_mapping;
@@ -2382,6 +2412,43 @@ impl ThreadManagerState {
         ThreadRegistry::remove(&mut threads, thread_id)
     }
 
+    async fn thread_for_fork_source(
+        &self,
+        thread_id: ThreadId,
+        source_rollout_path: Option<&Path>,
+    ) -> Option<Arc<CodexThread>> {
+        let thread = self.get_thread(thread_id).await.ok()?;
+        if let Some(source_path) = source_rollout_path
+            && !thread
+                .rollout_path()
+                .as_deref()
+                .is_some_and(|path| same_rollout_source(path, source_path))
+        {
+            return None;
+        }
+        Some(thread)
+    }
+
+    async fn stored_fork_source_matches(
+        &self,
+        thread_id: ThreadId,
+        source_rollout_path: Option<&Path>,
+    ) -> bool {
+        let Some(source_path) = source_rollout_path else {
+            return true;
+        };
+        self.thread_store
+            .read_thread(ReadThreadParams {
+                thread_id,
+                include_archived: true,
+                include_history: false,
+            })
+            .await
+            .ok()
+            .and_then(|thread| thread.rollout_path)
+            .is_some_and(|path| same_rollout_source(&path, source_path))
+    }
+
     pub(crate) async fn effective_multi_agent_version_for_spawn(
         &self,
         initial_history: &InitialHistory,
@@ -2396,18 +2463,21 @@ impl ThreadManagerState {
                 session_source,
                 parent_thread_id,
                 forked_from_thread_id,
+                /*fork_source_rollout_path*/ None,
                 config,
             )
             .await;
         config.multi_agent_version_for_model(inherited)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn multi_agent_version_for_spawn(
         &self,
         initial_history: &InitialHistory,
         session_source: Option<&SessionSource>,
         parent_thread_id: Option<ThreadId>,
         forked_from_thread_id: Option<ThreadId>,
+        fork_source_rollout_path: Option<&Path>,
         config: &Config,
     ) -> Option<MultiAgentVersion> {
         let inherited_multi_agent_version = self
@@ -2416,6 +2486,7 @@ impl ThreadManagerState {
                 session_source,
                 parent_thread_id,
                 forked_from_thread_id,
+                fork_source_rollout_path,
             )
             .await;
         let configured_multi_agent_version = config.multi_agent_version_from_features();
@@ -2443,22 +2514,28 @@ impl ThreadManagerState {
         session_source: Option<&SessionSource>,
         parent_thread_id: Option<ThreadId>,
         forked_from_thread_id: Option<ThreadId>,
+        fork_source_rollout_path: Option<&Path>,
     ) -> Option<MultiAgentVersion> {
-        let inherited_thread_id = match session_source {
+        let (inherited_thread_id, inherited_source_path) = match session_source {
             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id, ..
-            })) => Some(*parent_thread_id),
+            })) => (Some(*parent_thread_id), None),
             _ => match initial_history {
-                InitialHistory::Resumed(resumed) => Some(resumed.conversation_id),
-                InitialHistory::Forked(_) => forked_from_thread_id.or(parent_thread_id),
-                InitialHistory::New | InitialHistory::Cleared => parent_thread_id,
+                InitialHistory::Resumed(resumed) => {
+                    (Some(resumed.conversation_id), fork_source_rollout_path)
+                }
+                InitialHistory::Forked(_) if forked_from_thread_id.is_some() => {
+                    (forked_from_thread_id, fork_source_rollout_path)
+                }
+                InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => {
+                    (parent_thread_id, None)
+                }
             },
         };
         let inherited_multi_agent_version = match inherited_thread_id {
             Some(thread_id) => self
-                .get_thread(thread_id)
+                .thread_for_fork_source(thread_id, inherited_source_path)
                 .await
-                .ok()
                 .and_then(|thread| thread.multi_agent_version()),
             None => None,
         };
@@ -2469,10 +2546,13 @@ impl ThreadManagerState {
         &self,
         session_source: &SessionSource,
         source_id: Option<ThreadId>,
+        source_rollout_path: Option<&Path>,
     ) -> Option<Arc<CodexThread>> {
-        self.get_thread(session_source.parent_thread_id().or(source_id)?)
-            .await
-            .ok()
+        let (source_id, path) = match session_source.parent_thread_id() {
+            Some(parent) => (parent, None),
+            None => (source_id?, source_rollout_path),
+        };
+        self.thread_for_fork_source(source_id, path).await
     }
 
     /// Selects instruction sources for a newly spawned runtime without loading providers.
@@ -2511,18 +2591,24 @@ impl ThreadManagerState {
         session_source: &SessionSource,
         parent_thread_id: Option<ThreadId>,
         forked_from_thread_id: Option<ThreadId>,
+        fork_source_rollout_path: Option<&Path>,
     ) -> Option<String> {
-        let inherited_thread_id = match session_source {
+        let (inherited_thread_id, inherited_source_path) = match session_source {
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id, ..
-            }) => Some(*parent_thread_id),
-            _ => parent_thread_id.or(forked_from_thread_id),
+            }) => (Some(*parent_thread_id), None),
+            _ if parent_thread_id.is_some() => (parent_thread_id, None),
+            _ => (forked_from_thread_id, fork_source_rollout_path),
         };
-        let thread = self.get_thread(inherited_thread_id?).await.ok()?;
+        let thread_id = inherited_thread_id?;
+        let thread = self
+            .thread_for_fork_source(thread_id, inherited_source_path)
+            .await?;
         let originator = thread.config_snapshot().await.originator;
         (!originator.is_empty()).then_some(originator)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn effective_originator(
         &self,
         initial_history: &InitialHistory,
@@ -2530,6 +2616,7 @@ impl ThreadManagerState {
         session_source: &SessionSource,
         parent_thread_id: Option<ThreadId>,
         forked_from_thread_id: Option<ThreadId>,
+        fork_source_rollout_path: Option<&Path>,
         parent_originator: Option<String>,
     ) -> String {
         let persisted_originator = initial_history.get_session_originator();
@@ -2539,6 +2626,7 @@ impl ThreadManagerState {
                     session_source,
                     parent_thread_id,
                     forked_from_thread_id,
+                    fork_source_rollout_path,
                 )
                 .await
             }
@@ -2547,6 +2635,7 @@ impl ThreadManagerState {
                     session_source,
                     parent_thread_id,
                     forked_from_thread_id,
+                    fork_source_rollout_path,
                 )
                 .await
             }
@@ -2776,6 +2865,7 @@ impl ThreadManagerState {
             parent_originator,
             prepared_child,
             forked_from_thread_id,
+            fork_source_rollout_path,
             fork_persistence,
             inherited_environments,
             fork_model_id_mapping,
@@ -2790,7 +2880,9 @@ impl ThreadManagerState {
             InitialHistory::New | InitialHistory::Forked(_)
         ) && let Some(source_thread_id) = forked_from_thread_id
         {
-            if let Ok(source) = self.get_thread(source_thread_id).await
+            if let Some(source) = self
+                .thread_for_fork_source(source_thread_id, fork_source_rollout_path.as_deref())
+                .await
                 && source.agent_status().await != AgentStatus::Shutdown
             {
                 HistoryInitialization::WarmFork
@@ -3042,7 +3134,13 @@ impl ThreadManagerState {
             None if isolation == SessionIsolation::Isolated => SessionInstructions::default(),
             None => {
                 let source = self
-                    .source_for_spawn(&session_source, parent_thread_id.or(forked_from_thread_id))
+                    .source_for_spawn(
+                        &session_source,
+                        parent_thread_id.or(forked_from_thread_id),
+                        fork_source_rollout_path
+                            .as_deref()
+                            .filter(|_| parent_thread_id.is_none()),
+                    )
                     .await;
                 self.instructions_for_spawn(
                     &session_source,
@@ -3072,6 +3170,7 @@ impl ThreadManagerState {
                     Some(&session_source),
                     parent_thread_id,
                     forked_from_thread_id,
+                    fork_source_rollout_path.as_deref(),
                     &config,
                 )
                 .await,
@@ -3086,6 +3185,7 @@ impl ThreadManagerState {
                     &session_source,
                     parent_thread_id,
                     forked_from_thread_id,
+                    fork_source_rollout_path.as_deref(),
                     parent_originator,
                 )
                 .await,
@@ -3352,6 +3452,9 @@ impl ThreadManagerState {
         if let Some(source_thread_id) = startup_context.attachment_source
             && session.live_thread().is_some()
             && self.thread_store.supports_thread_attachments()
+            && self
+                .stored_fork_source_matches(source_thread_id, fork_source_rollout_path.as_deref())
+                .await
         {
             // Fork initialization already handles persistence. Copy current membership before
             // registration, but do not fail the conversation fork for attachment metadata errors.
@@ -3525,6 +3628,13 @@ impl ThreadManagerState {
     pub(crate) fn notify_thread_created(&self, thread_id: ThreadId) {
         let _ = self.thread_created_tx.send(thread_id);
     }
+}
+
+fn same_rollout_source(actual: &Path, expected: &Path) -> bool {
+    crate::path_utils::paths_match_after_normalization(
+        codex_rollout::plain_rollout_path(actual).as_path(),
+        codex_rollout::plain_rollout_path(expected).as_path(),
+    )
 }
 
 fn stored_thread_to_initial_history(

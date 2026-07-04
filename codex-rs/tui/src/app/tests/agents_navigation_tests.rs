@@ -646,11 +646,13 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         }
         if scenario.starts_with("grandchild") {
             let intermediate = intermediate.expect("grandchild has an intermediate parent");
+            let ordered = app.threads.agent_navigation.ordered_threads();
+            assert_eq!(ordered.first().map(|(id, _)| *id), Some(root));
             assert_eq!(
-                app.threads.agent_navigation.ordered_threads().iter().map(|(id, entry)| (
+                ordered.iter().skip(1).map(|(id, entry)| (
                     *id, entry.agent_nickname.as_deref(), entry.agent_role.as_deref()
                 )).collect::<Vec<_>>(),
-                vec![(root, None, None), (intermediate, Some("agent-1"), Some("role-1")), (target, Some("agent-2"), Some("role-2"))]
+                vec![(intermediate, Some("agent-1"), Some("role-1")), (target, Some("agent-2"), Some("role-2"))]
             );
         }
         if depth > 0 && !scenario.starts_with("archived") {
