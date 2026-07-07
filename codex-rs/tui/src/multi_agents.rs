@@ -9,12 +9,9 @@ mod history;
 pub(crate) use history::CollabHistoryCell;
 pub(crate) use history::tool_call_history_cell;
 
-use crate::history_cell::LabeledToolCell;
-use crate::history_cell::WebHyperlinkHistoryCell;
 use crate::style::accent_color;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::TerminalHyperlink;
-use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::text_formatting::truncate_text;
 use codex_app_server_protocol::CollabAgentState;
 use codex_app_server_protocol::CollabAgentStatus;
@@ -35,9 +32,20 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use std::collections::HashSet;
 
-const COLLAB_PROMPT_PREVIEW_GRAPHEMES: usize = 160;
 const COLLAB_AGENT_ERROR_PREVIEW_GRAPHEMES: usize = 160;
 const COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES: usize = 240;
+const UNLIMITED_AGENT_PREVIEW_ROWS: usize = 0;
+
+mod preview;
+pub(crate) use preview::AgentPreviewLineLimits;
+use preview::CollabAgentHistoryCell;
+use preview::CollabDetail;
+use preview::preview_source_lines;
+use preview::wait_complete_agent_lines;
+
+#[cfg(test)]
+#[path = "multi_agents/preview_tests.rs"]
+mod preview_tests;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentPickerThreadEntry {
@@ -224,8 +232,10 @@ pub(crate) fn spawn_request_summary(item: &ThreadItemPayload) -> Option<SpawnReq
 fn render_tool_call(
     item: &ThreadItemPayload,
     cached_spawn_request: Option<&SpawnRequestSummary>,
+    agent_prompt_preview_lines: usize,
+    agent_response_preview_lines: usize,
     mut agent_metadata: impl FnMut(ThreadId) -> AgentMetadata,
-) -> Option<LabeledToolCell<WebHyperlinkHistoryCell>> {
+) -> Option<CollabAgentHistoryCell> {
     let ThreadItemPayload::CollabAgentToolCall {
         tool,
         status,
@@ -259,6 +269,7 @@ fn render_tool_call(
                 first_receiver,
                 prompt,
                 spawn_request,
+                agent_prompt_preview_lines,
                 &mut agent_metadata,
             ))
         }
@@ -267,7 +278,12 @@ fn render_tool_call(
                 return None;
             }
             first_receiver.map(|receiver_thread_id| {
-                interaction_end(receiver_thread_id, prompt, &mut agent_metadata)
+                interaction_end(
+                    receiver_thread_id,
+                    prompt,
+                    agent_prompt_preview_lines,
+                    &mut agent_metadata,
+                )
             })
         }
         CollabAgentTool::ResumeAgent => first_receiver.map(|receiver_thread_id| {
@@ -299,6 +315,7 @@ fn render_tool_call(
                 Some(waiting_end(
                     receiver_thread_ids,
                     agents_states,
+                    agent_response_preview_lines,
                     &mut agent_metadata,
                 ))
             }
@@ -311,11 +328,15 @@ fn render_tool_call(
                 .map(|receiver_thread_id| close_end(receiver_thread_id, &mut agent_metadata))
         }
     }
-    .map(|cell| match (tool, status) {
-        (CollabAgentTool::ResumeAgent, CollabAgentToolCallStatus::Failed) => {
-            cell.with_tool_label("Failed to resume agent".into())
-        }
-        _ => cell.with_tool_header(/*count*/ 1),
+    .map(|mut cell| {
+        // Summary labels describe the invocation, never its clipped prompt or response.
+        cell.tool_label = Some(match (tool, status) {
+            (CollabAgentTool::ResumeAgent, CollabAgentToolCallStatus::Failed) => {
+                "Failed to resume agent".into()
+            }
+            _ => cell.title.line.to_string(),
+        });
+        cell
     })
 }
 
@@ -345,7 +366,7 @@ pub(crate) fn sub_agent_activity_display(
 
 pub(crate) fn sub_agent_activity_history_cell(
     item: &ThreadItemPayload,
-) -> Option<WebHyperlinkHistoryCell> {
+) -> Option<CollabAgentHistoryCell> {
     let ThreadItemPayload::SubAgentActivity {
         kind,
         agent_path,
@@ -383,8 +404,9 @@ fn spawn_end(
     new_thread_id: Option<ThreadId>,
     prompt: &str,
     spawn_request: Option<&SpawnRequestSummary>,
+    agent_prompt_preview_lines: usize,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     let title = match new_thread_id {
         Some(thread_id) => title_with_agent(
             "Spawned",
@@ -394,35 +416,30 @@ fn spawn_end(
         None => title_text("Agent spawn failed"),
     };
 
-    let mut details = Vec::new();
-    if let Some(line) = prompt_line(prompt) {
-        details.push(line.into());
-    }
+    let details = prompt_lines(prompt, agent_prompt_preview_lines);
     collab_event(title, details)
 }
 
 fn interaction_end(
     receiver_thread_id: ThreadId,
     prompt: &str,
+    agent_prompt_preview_lines: usize,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     let title = title_with_agent(
         "Sent input to",
         agent_label(receiver_thread_id, &agent_metadata(receiver_thread_id)),
         /*spawn_request*/ None,
     );
 
-    let mut details = Vec::new();
-    if let Some(line) = prompt_line(prompt) {
-        details.push(line.into());
-    }
+    let details = prompt_lines(prompt, agent_prompt_preview_lines);
     collab_event(title, details)
 }
 
 fn waiting_begin(
     receiver_thread_ids: &[String],
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     let receiver_agents = receiver_thread_ids
         .iter()
         .filter_map(|thread_id| parse_thread_id(thread_id))
@@ -443,27 +460,33 @@ fn waiting_begin(
         receiver_agents
             .iter()
             .map(|(thread_id, metadata)| agent_label_line(agent_label(*thread_id, metadata)))
-            .collect()
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
 
-    collab_event(title, details)
+    collab_event(title, fixed_details(details))
 }
 
 fn waiting_end(
     receiver_thread_ids: &[String],
     agents_states: &std::collections::HashMap<String, CollabAgentState>,
+    agent_response_preview_lines: usize,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
-    let details = wait_complete_lines(receiver_thread_ids, agents_states, agent_metadata);
+) -> CollabAgentHistoryCell {
+    let details = wait_complete_lines(
+        receiver_thread_ids,
+        agents_states,
+        agent_response_preview_lines,
+        agent_metadata,
+    );
     collab_event(title_text("Finished waiting"), details)
 }
 
 fn close_end(
     receiver_thread_id: ThreadId,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     collab_event(
         title_with_agent(
             "Closed",
@@ -477,7 +500,7 @@ fn close_end(
 fn resume_begin(
     receiver_thread_id: ThreadId,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     collab_event(
         title_with_agent(
             "Resuming",
@@ -493,23 +516,27 @@ fn resume_end(
     status: Option<&CollabAgentState>,
     fallback_error: &str,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> WebHyperlinkHistoryCell {
+) -> CollabAgentHistoryCell {
     collab_event(
         title_with_agent(
             "Resumed",
             agent_label(receiver_thread_id, &agent_metadata(receiver_thread_id)),
             /*spawn_request*/ None,
         ),
-        vec![status_summary_line(status, fallback_error).into()],
+        fixed_details(vec![status_summary_line(status, fallback_error).into()]),
     )
 }
 
-fn collab_event(title: HyperlinkLine, details: Vec<HyperlinkLine>) -> WebHyperlinkHistoryCell {
-    let mut lines = vec![title];
-    if !details.is_empty() {
-        lines.extend(prefix_hyperlink_lines(details, "  └ ".dim(), "    ".into()));
+fn collab_event(title: HyperlinkLine, details: Vec<CollabDetail>) -> CollabAgentHistoryCell {
+    CollabAgentHistoryCell::new(title, details)
+}
+
+fn fixed_details(lines: Vec<HyperlinkLine>) -> Vec<CollabDetail> {
+    if lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![CollabDetail::lines(lines)]
     }
-    WebHyperlinkHistoryCell::new_hyperlink_lines(lines)
 }
 
 fn title_text(title: impl Into<String>) -> HyperlinkLine {
@@ -579,23 +606,24 @@ fn spawn_request_spans(spawn_request: Option<&SpawnRequestSummary>) -> Vec<Span<
     vec![Span::from(" ").dim(), Span::from(details).magenta()]
 }
 
-fn prompt_line(prompt: &str) -> Option<Line<'static>> {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        None
+fn prompt_lines(prompt: &str, agent_prompt_preview_lines: usize) -> Vec<CollabDetail> {
+    let prompt_lines = preview_source_lines(prompt);
+    if prompt_lines.is_empty() {
+        Vec::new()
     } else {
-        Some(Line::from(Span::from(truncate_text(
-            trimmed,
-            COLLAB_PROMPT_PREVIEW_GRAPHEMES,
-        ))))
+        vec![CollabDetail::preview(
+            prompt_lines,
+            agent_prompt_preview_lines,
+        )]
     }
 }
 
 fn wait_complete_lines(
     receiver_thread_ids: &[String],
     agents_states: &std::collections::HashMap<String, CollabAgentState>,
+    agent_response_preview_lines: usize,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
-) -> Vec<HyperlinkLine> {
+) -> Vec<CollabDetail> {
     let mut seen = HashSet::new();
     let mut entries = receiver_thread_ids
         .iter()
@@ -619,17 +647,33 @@ fn wait_complete_lines(
     entries.extend(extras);
 
     if entries.is_empty() {
-        vec!["No agents completed yet".into()]
+        vec![CollabDetail::line("No agents completed yet".into())]
     } else {
         entries
             .into_iter()
-            .map(|(thread_id, metadata, status)| {
-                let mut line = agent_label_line(agent_label(thread_id, &metadata));
-                line.line.push_span(": ".dim());
-                line.line.spans.extend(status_summary_spans(status));
-                line
+            .flat_map(|(thread_id, metadata, status)| {
+                wait_complete_agent_lines(
+                    thread_id,
+                    &metadata,
+                    status,
+                    agent_response_preview_lines,
+                )
             })
             .collect()
+    }
+}
+
+fn status_label_spans(status: &CollabAgentStatus) -> Vec<Span<'static>> {
+    match status {
+        CollabAgentStatus::PendingInit => vec![Span::from("Pending init").fg(accent_color())],
+        CollabAgentStatus::Running => vec![Span::from("Running").fg(accent_color()).bold()],
+        // Allow `.yellow()`
+        #[allow(clippy::disallowed_methods)]
+        CollabAgentStatus::Interrupted => vec![Span::from("Interrupted").yellow()],
+        CollabAgentStatus::Completed => vec![Span::from("Completed").green()],
+        CollabAgentStatus::Errored => vec![Span::from("Error").red()],
+        CollabAgentStatus::Shutdown => vec![Span::from("Shutdown")],
+        CollabAgentStatus::NotFound => vec![Span::from("Not found").red()],
     }
 }
 
@@ -657,13 +701,8 @@ fn status_summary_line(status: Option<&CollabAgentState>, fallback_error: &str) 
 
 fn status_summary_spans(status: &CollabAgentState) -> Vec<Span<'static>> {
     match status.status {
-        CollabAgentStatus::PendingInit => vec![Span::from("Pending init").fg(accent_color())],
-        CollabAgentStatus::Running => vec![Span::from("Running").fg(accent_color()).bold()],
-        // Allow `.yellow()`
-        #[allow(clippy::disallowed_methods)]
-        CollabAgentStatus::Interrupted => vec![Span::from("Interrupted").yellow()],
         CollabAgentStatus::Completed => {
-            let mut spans = vec![Span::from("Completed").green()];
+            let mut spans = status_label_spans(&status.status);
             if let Some(message) = status.message.as_ref() {
                 let message_preview = truncate_text(
                     &message.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -679,8 +718,11 @@ fn status_summary_spans(status: &CollabAgentState) -> Vec<Span<'static>> {
         CollabAgentStatus::Errored => {
             error_summary_spans(status.message.as_deref().unwrap_or("Agent errored"))
         }
-        CollabAgentStatus::Shutdown => vec![Span::from("Shutdown")],
-        CollabAgentStatus::NotFound => vec![Span::from("Not found").red()],
+        CollabAgentStatus::PendingInit
+        | CollabAgentStatus::Running
+        | CollabAgentStatus::Interrupted
+        | CollabAgentStatus::Shutdown
+        | CollabAgentStatus::NotFound => status_label_spans(&status.status),
     }
 }
 
@@ -772,6 +814,8 @@ mod tests {
                 )]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, bob_id),
         )
         .expect("spawn item renders");
@@ -792,6 +836,8 @@ mod tests {
                 )]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, bob_id),
         )
         .expect("send-input item renders");
@@ -809,6 +855,8 @@ mod tests {
                 agents_states: HashMap::new(),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, bob_id),
         )
         .expect("wait begin item renders");
@@ -835,6 +883,8 @@ mod tests {
                 ]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, bob_id),
         )
         .expect("wait end item renders");
@@ -862,6 +912,8 @@ mod tests {
                 )]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, bob_id),
         )
         .expect("close item renders");
@@ -887,6 +939,8 @@ mod tests {
                     agents_states: HashMap::new(),
                 },
                 /*cached_spawn_request*/ None,
+                UNLIMITED_AGENT_PREVIEW_ROWS,
+                UNLIMITED_AGENT_PREVIEW_ROWS,
                 |thread_id| metadata_for(thread_id, robie_id, bob_id),
             )
             .expect("wait without targets renders")
@@ -972,6 +1026,8 @@ mod tests {
                 )]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, ThreadId::new()),
         )
         .expect("spawn item renders");
@@ -1023,19 +1079,28 @@ mod tests {
                 )]),
             },
             /*cached_spawn_request*/ None,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
+            UNLIMITED_AGENT_PREVIEW_ROWS,
             |thread_id| metadata_for(thread_id, robie_id, ThreadId::new()),
         )
         .expect("resume item renders")
     }
 
-    fn agent_state(status: CollabAgentStatus, message: Option<&str>) -> CollabAgentState {
+    pub(super) fn agent_state(
+        status: CollabAgentStatus,
+        message: Option<&str>,
+    ) -> CollabAgentState {
         CollabAgentState {
             status,
             message: message.map(str::to_string),
         }
     }
 
-    fn metadata_for(thread_id: ThreadId, robie_id: ThreadId, bob_id: ThreadId) -> AgentMetadata {
+    pub(super) fn metadata_for(
+        thread_id: ThreadId,
+        robie_id: ThreadId,
+        bob_id: ThreadId,
+    ) -> AgentMetadata {
         if thread_id == robie_id {
             AgentMetadata {
                 agent_nickname: Some("Robie".to_string()),
@@ -1051,7 +1116,7 @@ mod tests {
         }
     }
 
-    fn cell_to_text(cell: &impl HistoryCell) -> String {
+    pub(super) fn cell_to_text(cell: &impl HistoryCell) -> String {
         cell.display_lines(/*width*/ 200)
             .iter()
             .map(line_to_text)
@@ -1059,7 +1124,7 @@ mod tests {
             .join("\n")
     }
 
-    fn line_to_text(line: &Line<'static>) -> String {
+    pub(super) fn line_to_text(line: &Line<'static>) -> String {
         line.spans
             .iter()
             .map(|span| span.content.as_ref())

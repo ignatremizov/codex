@@ -10,7 +10,7 @@ use crate::history_cell::HistoryRenderMode;
 use crate::legacy_core::config::Config;
 use crate::terminal_capabilities::resize_reflow_max_rows;
 use crate::thread_transcript::RawReasoningVisibility;
-use crate::thread_transcript::thread_items_to_transcript_cells_with_output_preview_line_limits;
+use crate::thread_transcript::thread_items_to_transcript_cells_with_preview_line_limits;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -649,7 +649,7 @@ fn rendered_history_rows(
     } else {
         HistoryRenderMode::Rich
     };
-    thread_items_to_transcript_cells_with_output_preview_line_limits(
+    thread_items_to_transcript_cells_with_preview_line_limits(
         Some(thread_id),
         thread.cwd.as_path(),
         items.into_iter().map(|(_, item)| item),
@@ -659,6 +659,7 @@ fn rendered_history_rows(
             command: local_settings.tui.command_output_preview_lines,
             user_shell: local_settings.tui.user_shell_output_preview_lines,
         },
+        (&local_settings.tui).into(),
     )
     .into_iter()
     .fold(rendered_rows, |rows, cell| {
