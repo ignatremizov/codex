@@ -11,7 +11,7 @@ use crate::exec_cell::OutputPreviewLineLimits;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::TranscriptCells;
-use crate::thread_transcript::thread_items_to_transcript_cells_with_output_preview_line_limits;
+use crate::thread_transcript::thread_items_to_transcript_cells_with_preview_line_limits;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ThreadItemsListResponse;
 
@@ -272,14 +272,16 @@ impl App {
             command: self.local_settings.tui.command_output_preview_lines,
             user_shell: self.local_settings.tui.user_shell_output_preview_lines,
         };
+        let agent_preview_line_limits = (&self.local_settings.tui).into();
         let project = |items: &[(String, ThreadItemPayload)], config: &Config| {
-            thread_items_to_transcript_cells_with_output_preview_line_limits(
+            thread_items_to_transcript_cells_with_preview_line_limits(
                 Some(thread_id),
                 cwd,
                 items.iter().map(|(_, item)| item.clone()),
                 visibility,
                 Some(config),
                 output_preview_line_limits,
+                agent_preview_line_limits,
             )
         };
         for (range, turn_end) in completion::group_turn_items(&items, turns) {

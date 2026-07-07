@@ -112,8 +112,8 @@ async fn config_loads_unified_exec_yield_times_from_toml() -> anyhow::Result<()>
 }
 
 #[tokio::test]
-async fn background_terminal_poll_caps_resolve_without_changing_default_yield()
--> anyhow::Result<()> {
+async fn background_terminal_poll_caps_resolve_without_changing_default_yield() -> anyhow::Result<()>
+{
     for (toml, expected) in [
         ("", None),
         ("background_terminal_max_timeout = 0", Some(5_000)),
@@ -1000,15 +1000,30 @@ async fn runtime_config_uses_tui_command_output_preview_lines() -> anyhow::Resul
     let home = tempdir()?;
     let config = load_base_toml(
         home.abs(),
-        "[tui]\ncommand_output_preview_lines = 42\nuser_shell_output_preview_lines = 77\n",
+        r#"[tui]
+command_output_preview_lines = 42
+user_shell_output_preview_lines = 77
+agent_prompt_preview_lines = 7
+agent_response_preview_lines = 12
+"#,
     )
     .await?;
     assert_eq!(
         (
             config.tui_command_output_preview_lines,
             config.tui_user_shell_output_preview_lines,
+            config.tui_agent_prompt_preview_lines,
+            config.tui_agent_response_preview_lines,
         ),
-        (42, 77)
+        (42, 77, 7, 12)
+    );
+    let defaults = load_base_config(home.abs(), ConfigToml::default()).await?;
+    assert_eq!(
+        (
+            defaults.tui_agent_prompt_preview_lines,
+            defaults.tui_agent_response_preview_lines,
+        ),
+        (50, 0)
     );
     Ok(())
 }

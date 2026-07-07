@@ -5,7 +5,7 @@ use crate::history_cell::HistoryCell;
 
 #[derive(Debug)]
 pub(crate) struct CollabHistoryCell {
-    rendered: LabeledToolCell<WebHyperlinkHistoryCell>,
+    rendered: CollabAgentHistoryCell,
     unresolved: Option<Box<Unresolved>>,
 }
 
@@ -13,33 +13,45 @@ pub(crate) struct CollabHistoryCell {
 struct Unresolved {
     item: ThreadItemPayload,
     spawn_request: Option<SpawnRequestSummary>,
+    agent_prompt_preview_lines: usize,
+    agent_response_preview_lines: usize,
     missing: Vec<ThreadId>,
 }
 
 pub(crate) fn tool_call_history_cell(
     item: &ThreadItemPayload,
     cached_spawn_request: Option<&SpawnRequestSummary>,
+    agent_prompt_preview_lines: usize,
+    agent_response_preview_lines: usize,
     metadata: impl Fn(ThreadId) -> AgentMetadata,
 ) -> Option<CollabHistoryCell> {
     let ThreadItemPayload::CollabAgentToolCall { agents_states, .. } = item else {
         return None;
     };
     let mut missing = Vec::new();
-    let rendered = render_tool_call(item, cached_spawn_request, |id| {
-        let agent = metadata(id);
-        if agent.nickname().is_none()
-            && agents_states
-                .get(&id.to_string())
-                .is_none_or(|s| s.status != CollabAgentStatus::NotFound)
-        {
-            missing.push(id);
-        }
-        agent
-    })?;
+    let rendered = render_tool_call(
+        item,
+        cached_spawn_request,
+        agent_prompt_preview_lines,
+        agent_response_preview_lines,
+        |id| {
+            let agent = metadata(id);
+            if agent.nickname().is_none()
+                && agents_states
+                    .get(&id.to_string())
+                    .is_none_or(|s| s.status != CollabAgentStatus::NotFound)
+            {
+                missing.push(id);
+            }
+            agent
+        },
+    )?;
     let unresolved = (!missing.is_empty()).then(|| {
         Box::new(Unresolved {
             item: item.clone(),
             spawn_request: cached_spawn_request.cloned(),
+            agent_prompt_preview_lines,
+            agent_response_preview_lines,
             missing,
         })
     });
@@ -63,7 +75,13 @@ impl CollabHistoryCell {
         {
             return None;
         }
-        tool_call_history_cell(&source.item, source.spawn_request.as_ref(), metadata)
+        tool_call_history_cell(
+            &source.item,
+            source.spawn_request.as_ref(),
+            source.agent_prompt_preview_lines,
+            source.agent_response_preview_lines,
+            metadata,
+        )
     }
 }
 
