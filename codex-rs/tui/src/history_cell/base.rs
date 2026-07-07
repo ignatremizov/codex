@@ -78,20 +78,6 @@ impl WebHyperlinkHistoryCell {
     pub(crate) fn new_hyperlink_lines(lines: Vec<HyperlinkLine>) -> Self {
         Self { lines }
     }
-
-    pub(crate) fn with_tool_header(self, count: usize) -> LabeledToolCell<Self> {
-        let label = self
-            .lines
-            .iter()
-            .take(count)
-            .map(|line| &line.line)
-            .join(" · ");
-        self.with_tool_label(label)
-    }
-
-    pub(crate) fn with_tool_label(self, label: String) -> LabeledToolCell<Self> {
-        LabeledToolCell { cell: self, label }
-    }
 }
 
 impl HistoryCell for WebHyperlinkHistoryCell {
