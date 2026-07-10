@@ -1186,10 +1186,9 @@ impl ModelClient {
     fn build_ws_client_metadata(
         &self,
         responses_metadata: &CodexResponsesMetadata,
-        include_internal: bool,
         use_responses_lite: bool,
     ) -> HashMap<String, String> {
-        let mut client_metadata = responses_metadata.client_metadata(include_internal);
+        let mut client_metadata = responses_metadata.client_metadata();
         if use_responses_lite {
             client_metadata.insert(
                 WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_string(),
@@ -1285,15 +1284,24 @@ impl ModelClient {
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
         let mut prefix = Vec::new();
         let tools = if model_info.use_responses_lite {
-            if !prompt.tools.is_empty() {
-                let tools = create_tools_json_for_responses_lite(prompt.tools.iter())?;
+            let (top_level_tools, additional_tools): (Vec<_>, Vec<_>) = prompt
+                .tools
+                .iter()
+                .partition(|tool| matches!(tool, ToolSpec::ToolSearch { .. }));
+            if !additional_tools.is_empty() {
+                let tools = create_tools_json_for_responses_lite(additional_tools)?;
                 prefix.push(ResponseItem::AdditionalTools {
                     id: Some(request_ids.id_by_content("at", &serde_json::to_vec(&tools)?)),
                     role: "developer".to_string(),
                     tools: Arc::from(tools),
                 });
             }
-            None
+            if top_level_tools.is_empty() {
+                None
+            } else {
+                let top_level_tools = top_level_tools.into_iter().cloned().collect::<Vec<_>>();
+                Some(create_tools_raw_json_for_responses_api(&top_level_tools)?.into())
+            }
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
@@ -1382,7 +1390,7 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = responses_metadata.client_metadata(include_internal);
+        let client_metadata = responses_metadata.client_metadata();
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,
@@ -2516,11 +2524,9 @@ impl ModelClientSession {
                 }
             }
 
-            let mut client_metadata = self.client.build_ws_client_metadata(
-                responses_metadata,
-                include_internal,
-                model_info.use_responses_lite,
-            );
+            let mut client_metadata = self
+                .client
+                .build_ws_client_metadata(responses_metadata, model_info.use_responses_lite);
             if let Some(turn_state) = self.turn_state.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
