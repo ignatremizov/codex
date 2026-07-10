@@ -703,11 +703,8 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 serde_json::to_value(&request)?["input"],
                 expected_wire_input
             );
-            let ws_client_metadata = client.build_ws_client_metadata(
-                &responses_metadata,
-                include_internal,
-                responses_lite,
-            );
+            let ws_client_metadata =
+                client.build_ws_client_metadata(&responses_metadata, responses_lite);
             let ws_request = codex_api::ResponseCreateWsRequest {
                 client_metadata: Some(ws_client_metadata),
                 ..codex_api::ResponseCreateWsRequest::from(&request)
@@ -1736,11 +1733,8 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
         TestCodexResponsesRequestKind::Turn,
     );
     responses_metadata.history_initialization = Some(HistoryInitialization::WarmFork);
-    let client_metadata = client.build_ws_client_metadata(
-        &responses_metadata,
-        /*include_internal*/ true,
-        /*use_responses_lite*/ false,
-    );
+    let client_metadata =
+        client.build_ws_client_metadata(&responses_metadata, /*use_responses_lite*/ false);
     let parent_thread_id = parent_thread_id.to_string();
     let turn_metadata: serde_json::Value = serde_json::from_str(
         client_metadata

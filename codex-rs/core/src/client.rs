@@ -1192,10 +1192,9 @@ impl ModelClient {
     fn build_ws_client_metadata(
         &self,
         responses_metadata: &CodexResponsesMetadata,
-        include_internal: bool,
         use_responses_lite: bool,
     ) -> HashMap<String, String> {
-        let mut client_metadata = responses_metadata.client_metadata(include_internal);
+        let mut client_metadata = responses_metadata.client_metadata();
         if use_responses_lite {
             client_metadata.insert(
                 WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_string(),
@@ -1297,6 +1296,12 @@ impl ModelClient {
             ));
         }
         let tools = if model_info.use_responses_lite || replay_tool.is_some() {
+            let (top_level_tools, additional_tools): (Vec<_>, Vec<_>) = prompt
+                .tools
+                .iter()
+                .partition(|tool| {
+                    replay_tool.is_none() && matches!(tool, ToolSpec::ToolSearch { .. })
+                });
             // Responses uses deferred top-level tools to decrypt historical calls.
             // Putting those tools in additional_tools would activate them. An
             // additional_tools item also permits deferral without tool_search.
@@ -1304,17 +1309,22 @@ impl ModelClient {
                 && !input
                     .iter()
                     .any(|item| matches!(item, ResponseItem::AdditionalTools { .. }));
-            if !prompt.tools.is_empty() || needs_activation {
-                let tools = create_tools_json_for_responses_lite(prompt.tools.iter())?;
+            if !additional_tools.is_empty() || needs_activation {
+                let tools = create_tools_json_for_responses_lite(additional_tools)?;
                 prefix.push(ResponseItem::AdditionalTools {
                     id: Some(request_ids.id_by_content("at", &serde_json::to_vec(&tools)?)),
                     role: "developer".to_string(),
                     tools: Arc::from(tools),
                 });
             }
-            replay_tool
-                .map(|declaration| guardian_replay_tools(declaration, input.iter()))
-                .transpose()?
+            if let Some(declaration) = replay_tool {
+                Some(guardian_replay_tools(declaration, input.iter())?)
+            } else if top_level_tools.is_empty() {
+                None
+            } else {
+                let top_level_tools = top_level_tools.into_iter().cloned().collect::<Vec<_>>();
+                Some(create_tools_raw_json_for_responses_api(&top_level_tools)?.into())
+            }
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
@@ -1403,7 +1413,7 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = responses_metadata.client_metadata(include_internal);
+        let client_metadata = responses_metadata.client_metadata();
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,
@@ -2582,7 +2592,6 @@ impl ModelClientSession {
             websocket_metadata.refresh_websocket_workspaces();
             let mut client_metadata = self.client.build_ws_client_metadata(
                 &websocket_metadata,
-                include_internal,
                 model_info.use_responses_lite,
             );
             if let Some(turn_state) = self.turn_state.get() {

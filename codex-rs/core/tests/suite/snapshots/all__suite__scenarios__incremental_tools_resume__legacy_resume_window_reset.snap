@@ -15,6 +15,8 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
+  tools (1; hash=436fd2c773918985):
+    - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 -- request 1 (turn) --
 00:additional_tools/developer (2; hash=bc31320ef10ba19b):
         - namespace/functions; hash=2d250c977a7c40db
@@ -55,8 +57,9 @@ Settings:
 07:message/user:
     Resume without moving the tool prefix.
 
-## Window 2 (after request 2: input diverged at item 03)
-Settings: same as window 1
+## Window 2 (after request 2: input diverged at item 00)
+Settings: relative to window 1
+  tools: <removed>
 -- request 3 (turn) --
 00:additional_tools/developer (2; hash=bc31320ef10ba19b):
         - namespace/functions; hash=2d250c977a7c40db
