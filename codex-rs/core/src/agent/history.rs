@@ -68,6 +68,9 @@ fn sanitize_forked_rollout_item(
         return false;
     }
     let mut retain_envelope = |envelope: &mut ResponseItemEnvelope| {
+        if !super::control::fork_goal_context::retain_without_goal_context(envelope) {
+            return false;
+        }
         let child_retention = envelope.child_retention();
         if child_retention == Some(false) {
             return false;

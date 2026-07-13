@@ -427,14 +427,16 @@ async fn thread_metadata_and_goal_recording_do_not_resolve_the_selected_model() 
     session.tx_event = tx_event;
     let (models, lookup) = GatedModelsManager::new(activation_models());
     session.services.models_manager = models;
-    let configuration = &mut session.state.get_mut().session_configuration;
-    let settings = Arc::make_mut(&mut configuration.step_settings);
-    settings.collaboration_mode = settings.collaboration_mode.with_updates(
-        Some(MODEL_B.to_owned()),
-        /*effort*/ None,
-        /*developer_instructions*/ None,
-    );
-    settings.service_tier = Some("unsupported".into());
+    {
+        let mut state = session.state.lock().await;
+        let settings = Arc::make_mut(&mut state.session_configuration.step_settings);
+        settings.collaboration_mode = settings.collaboration_mode.with_updates(
+            Some(MODEL_B.to_owned()),
+            /*effort*/ None,
+            /*developer_instructions*/ None,
+        );
+        settings.service_tier = Some("unsupported".into());
+    }
 
     // The first lookup of MODEL_B blocks until we release it.
     let local = tokio::select! {
@@ -515,7 +517,10 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
             .enable(feature)
             .expect("enable test feature");
     }
-    let configuration = &mut mutable.state.get_mut().session_configuration;
+    let configuration = &mut Arc::get_mut(&mut mutable.state)
+        .expect("unshared test state")
+        .get_mut()
+        .session_configuration;
     let config = Arc::make_mut(&mut configuration.original_config_do_not_use);
     config.model = Some(MODEL_A.to_string());
     config.features = mutable.features.clone();

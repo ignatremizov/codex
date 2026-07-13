@@ -276,13 +276,22 @@ impl Session {
         let (annotated_items, image_preparations) = self
             .prepare_conversation_items_for_history(turn_context, model_info, items)
             .await;
-        self.record_prepared_conversation_items(
-            turn_context,
-            model_info,
-            annotated_items,
-            image_preparations,
-        )
-        .await
+        match self
+            .record_prepared_conversation_items(
+                turn_context,
+                model_info,
+                annotated_items,
+                image_preparations,
+                /*acknowledgement*/ None,
+            )
+            .await
+        {
+            Ok(recorded_through) => recorded_through,
+            Err(error) => {
+                tracing::error!("failed to publish annotated conversation items: {error}");
+                0
+            }
+        }
     }
 
     pub(crate) async fn record_realtime_session_chunk(
@@ -301,9 +310,11 @@ impl Session {
             items,
             images,
             Some(RealtimeRecord::Chunk),
+            /*acknowledgement*/ None,
         )
         .await
         .map(|_| ())
+        .map_err(std::io::Error::other)
     }
 
     /// Injects items into active work, or records them without starting a turn.

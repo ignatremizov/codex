@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::prepared_history_items::PreparedHistoryItems;
 use super::session::Session;
 use super::step_context::StepContext;
+use super::thread_settings;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use crate::agent::host::AgentSessionReader;
@@ -36,6 +38,7 @@ use codex_extension_api::WorldStateContributionInput;
 use codex_features::Feature;
 use codex_file_system::FileSystemSandboxContext;
 use codex_history::ResponseItemEnvelope;
+use codex_history::RolloutItem;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_prompts::ApprovalPromptContext;
 use codex_prompts::ResolvedModelMessages;
@@ -56,6 +59,7 @@ impl Session {
         model_info: &ModelInfo,
         section: AdditionalContextState,
     ) {
+        let permit = thread_settings::acquire_persistence_lock(self).await;
         let (snapshot, updates, patch) = self
             .state
             .lock()
@@ -75,11 +79,46 @@ impl Session {
                 self.annotate_client_response_item(envelope)
             })
             .collect::<Vec<_>>();
-        if !items.is_empty() {
-            self.record_annotated_conversation_items(turn_context, model_info, items)
-                .await;
+        let (items, _) = self
+            .prepare_conversation_items_for_history(turn_context, model_info, items)
+            .await;
+        let recorded = items
+            .iter()
+            .map(|envelope| envelope.item.clone())
+            .collect::<Vec<_>>();
+        let audio_ids = super::file_audio::file_ids(&items)
+            .cloned()
+            .collect::<Vec<_>>();
+        let prepared = PreparedHistoryItems::new(
+            &self.state.lock().await.history,
+            items,
+            model_info.truncation_policy.into(),
+        );
+        let mut rollout = prepared.rollout_items();
+        rollout.extend(patch.map(RolloutItem::WorldState));
+        let result = match self.dispatch_history_publication(
+            permit,
+            rollout,
+            Vec::new(),
+            /*acknowledgement*/ None,
+            move |state| {
+                state.current_time_reminder.note_recorded_items(&recorded);
+                prepared.install(&mut state.history);
+                state.pending_audio_duration_ids.extend(audio_ids);
+                state.history.set_world_state_baseline(snapshot);
+                recorded
+            },
+        ) {
+            Ok(receiver) => self.publication_result(receiver).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(items) => {
+                self.send_raw_response_items(&turn_context.sub_id, &items)
+                    .await
+            }
+            Err(error) => tracing::error!("failed to publish input world state: {error}"),
         }
-        self.commit_world_state(snapshot, patch).await;
     }
 
     pub(super) fn host_roster_reader(

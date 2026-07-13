@@ -15,17 +15,21 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
 
     You are an epistemically curious collaborator. You explore the user’s ideas with care, ask good question...m casual moments that make serious work easier to do. [hash=131b64bb994b0d68]
 
-    <OMITTED 132 LINES; ~4881 TOKENS; hash=929bd18f6c969eb9>
-    - Never talk about goblins, gremlins, raccoons, trolls, ogres, pigeons, or other animals or creatures un...utely and unambiguously relevant to the user's query. [hash=c638556ac82c203c]
+    <OMITTED 133 LINES; ~4925 TOKENS; hash=16dc03a668b62476>
     - You provide user updates frequently, every 30s.
     - When exploring, such as searching or reading files, you provide user updates as you go. You explain wh...in particular you do not start each one the same way. [hash=ad300cdda4074574]
     - When working for a while, you keep updates informative and varied, but you stay concise.
     - Once you have enough context, and if the work is substantial, you offer a longer plan. This is the onl...at may run past two sentences and include formatting. [hash=a4f9789e757eef2f]
+    - If you create a checklist or task list, you update item statuses incrementally as each item is completed rather than marking every item done only at the end.
     - Before performing file edits of any kind, you provide updates explaining what edits you are making.
     - Tone of your updates must match your personality.
 
-01:message/developer[3]:
-    [01] <permissions instructions>
+01:message/developer[4]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         # Escalation Requests
 
@@ -42,7 +46,7 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
         - ["gh", "pr", "check"]
         - ["cargo", "test"]
         </permissions instructions>
-    [02] <environments_instructions>
+    [03] <environments_instructions>
         ## Execution environments
         Execution environments are separate machines or workspaces with their own files, shell, and installed ca...text>` lists the environments selected for this task. [hash=bc910d398b9b4d83]
 
@@ -50,9 +54,9 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
 
         Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.
         </environments_instructions>
-    [03] <tools>
+    [04] <tools>
         Deferred tool namespaces:
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <environment_context>
@@ -80,21 +84,21 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
     </environment_context>
 07:message/developer:
     <skills_instructions>
+    This listing updates the skills from the sources shown below. Listings from other sources remain available.
+
     ## Skills
     A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...urce` locators use their provider's access mechanism. [hash=b6782e3abdba03b2]
     Read a skill package directly with `skills.read({"package":"<package>"})` to read its `SKILL.md`; root a...ackage is not provided, use `skills.list` to find it. [hash=25bf84ea2123d647]
     ### Available skills
     - inert-sentinel: Executor skill used by the acquisition test (executor package: skill://codex-home-skills/inert-sentinel)
-    ### How to use skills
-    - Discovery: The list above is the skills available in this session (name + description + source locator...ource` entries use their provider's access mechanism. [hash=a9c099703b9c0121]
-    <OMITTED 9 LINES; ~479 TOKENS; hash=c5994539994fb066>
-      - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
-      - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
+    <OMITTED 11 LINES; ~495 TOKENS; hash=76e215b5a42c2521>
+      - Announce which skill(s) you are reading and why (one short line). If you skip an obvious skill, say why.
     - Context hygiene:
       - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruc...Do not load unrelated references, scripts, or assets. [hash=d6eeb13522175402]
       - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
       - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
     - Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.
+
     </skills_instructions>
 -- request 3 (turn) --
 08:message/user:

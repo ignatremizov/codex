@@ -1,0 +1,303 @@
+//! Canonical checkpoint publication, separate from model-context selection.
+
+use super::*;
+use crate::context::world_state::AdditionalContextState;
+use crate::context::world_state::PreviousSectionState;
+use crate::context::world_state::WorldStateSection;
+use crate::context_manager::updates::merge_world_state_updates;
+use codex_extension_api::RestoredSkillsInventory;
+
+impl Session {
+    pub(super) async fn publish_compacted_history<'a>(
+        &self,
+        mut items: Vec<ResponseItemEnvelope>,
+        reference_context_item: TurnContextItem,
+        mut world_state_baseline: WorldStateSnapshot,
+        rejected_audio_file_ids: std::collections::BTreeSet<String>,
+        installation: CompactedHistoryInstallation<'a>,
+    ) -> CodexResult<Option<Arc<Vec<ResponseItemEnvelope>>>> {
+        // Goal-first ordering: never acquire a contributor lease while holding publication.
+        let mut contributions = Vec::new();
+        for contributor in self.services.extensions.context_contributors() {
+            contributions.push(
+                contributor
+                    .contribute_post_compaction_context(
+                        &self.services.session_extension_data,
+                        &self.services.thread_extension_data,
+                    )
+                    .await,
+            );
+        }
+        let permit = thread_settings::acquire_persistence_lock(self).await;
+        self.check_history_publication()?;
+        let observation_clock_floor_ms = match &self.realtime_history {
+            Some(history) => history.lock().await.observation_clock.floor_ms(),
+            None => None,
+        };
+        let (compacted_item, metadata, started_item, advance_window, trace) = {
+            let mut state = self.state.lock().await;
+            let (replacement, advance_window, trace) = match installation {
+                CompactedHistoryInstallation::Complete(metadata, trace) => {
+                    let mut world_state_baseline = world_state_baseline;
+                    if let Some(previous) = state.history.world_state_baseline() {
+                        world_state_baseline.retain_input_context(previous);
+                    }
+                    let context = world_state_baseline
+                        .restore_input_context(state.history.annotated_items(), &mut items);
+                    if !context.is_empty() {
+                        items = compact::insert_initial_context_before_last_real_user_or_summary(
+                            items, context,
+                        );
+                    }
+                    (
+                        CompactedHistoryReplacement {
+                            items,
+                            world_state_baseline,
+                            metadata,
+                            started_item: None,
+                        },
+                        false,
+                        trace,
+                    )
+                }
+                CompactedHistoryInstallation::Prefix(prefix) => {
+                    let Some(replacement) = prefix.assemble_replacement(
+                        &state,
+                        items,
+                        world_state_baseline,
+                        self.services.model_client.auth_owner(),
+                    ) else {
+                        return Ok(None);
+                    };
+                    (replacement, true, None)
+                }
+            };
+            let CompactedHistoryReplacement {
+                items: replacement_items,
+                world_state_baseline: baseline,
+                metadata,
+                started_item,
+            } = replacement;
+            items = replacement_items;
+            world_state_baseline = baseline;
+            // A complete replacement keeps goal edits accepted after its input.
+            // A prepared prefix already contains current edits in its unchanged suffix.
+            if !advance_window {
+                let replacement_goal_ids = crate::context::UserGoalUpdate::message_ids(
+                    items.iter().map(|envelope| &envelope.item),
+                );
+                items.extend(
+                    state
+                        .history
+                        .annotated_items()
+                        .iter()
+                        .filter(|envelope| {
+                            crate::context::UserGoalUpdate::message_text(&envelope.item).is_some()
+                                && envelope.item.id().is_some_and(|id| {
+                                    !metadata.input_goal_ids.contains(id)
+                                        && !replacement_goal_ids.contains(id)
+                                })
+                        })
+                        .cloned(),
+                );
+            }
+            let source = state.history.annotated_items();
+            let source_mcp = source
+                .iter()
+                .filter(|envelope| {
+                    crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            // The accepted source is authoritative, including equal text at distinct positions.
+            // Retain any genuinely new replacement envelope as well, never deduplicate the source.
+            let mut retained = source_mcp.clone();
+            items.retain(|envelope| {
+                if !crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
+                {
+                    return true;
+                }
+                if !source_mcp.contains(envelope) {
+                    retained.push(envelope.clone());
+                }
+                false
+            });
+            let inventory = source
+                .iter()
+                .rev()
+                .find_map(RestoredSkillsInventory::from_envelope)
+                .or_else(|| {
+                    items
+                        .iter()
+                        .rev()
+                        .find_map(RestoredSkillsInventory::from_envelope)
+                });
+            items.retain(|envelope| RestoredSkillsInventory::from_envelope(envelope).is_none());
+            let fresh = items.iter_mut().filter(|entry| {
+                entry
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.history_sequence)
+                    .is_none()
+            });
+            self.context_ids
+                .assign_prefix_ids(fresh.map(|entry| &mut entry.item));
+            // Only newly constructed replacement items need identity. Accepted source
+            // envelopes must survive byte-for-byte, including legacy absent IDs.
+            for envelope in &mut items {
+                self.assign_missing_response_item_id(&mut envelope.item);
+            }
+            if let Some(inventory) = inventory {
+                retained.push(inventory.envelope().clone());
+            }
+            let mut contribution_context = None;
+            for contribution in &mut contributions {
+                let context = contribution.take_additional_context();
+                for entry in context.values() {
+                    entry
+                        .validate()
+                        .map_err(|message| CodexErr::InvalidRequest(message.into()))?;
+                }
+                // Deduplicate contributions against this checkpoint's earlier contributions
+                // while leaving the active client context baseline intact.
+                let section = AdditionalContextState::new(
+                    &context,
+                    self.enabled(Feature::UntrustedAsToolOutput),
+                    &self.services.session_telemetry,
+                    &self.context_ids,
+                )
+                .extending();
+                let previous = contribution_context
+                    .as_ref()
+                    .map_or(PreviousSectionState::Absent, PreviousSectionState::Known);
+                let (snapshot, updates) = section.render_diff(previous);
+                contribution_context = snapshot;
+                retained.extend(merge_world_state_updates(updates).into_iter().map(|item| {
+                    let mut envelope = ResponseItemEnvelope::new(item);
+                    if matches!(envelope.item, ResponseItem::FunctionCallOutput { .. }) {
+                        envelope
+                            .metadata
+                            .get_or_insert_default()
+                            .additional_context_tool_output = true;
+                    }
+                    envelope
+                }));
+                retained.extend(contribution.take_items().into_iter().map(|mut item| {
+                    self.assign_missing_response_item_id(&mut item);
+                    ResponseItemEnvelope::new(item)
+                }));
+            }
+            let retained_from_source = retained
+                .iter()
+                .map(|envelope| source.contains(envelope))
+                .collect::<Vec<_>>();
+            let boundary = items
+                .iter()
+                .position(|envelope| {
+                    matches!(
+                        &envelope.item,
+                        ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
+                    ) || matches!(&envelope.item, ResponseItem::Message { role, .. } if role == "user")
+                })
+                .unwrap_or(items.len());
+            // Checkpoint sampling on replacement-owned records. Original
+            // inventories retain their complete metadata, including older sampling watermarks.
+            state.history.checkpoint_sampling(&mut items);
+            for (envelope, from_source) in retained.iter_mut().zip(retained_from_source) {
+                if !from_source {
+                    state
+                        .history
+                        .checkpoint_sampling(std::slice::from_mut(envelope));
+                }
+            }
+            items.splice(boundary..boundary, retained);
+            if let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
+                matches!(
+                    envelope.item,
+                    ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
+                )
+            }) {
+                checkpoint
+                    .metadata
+                    .get_or_insert_default()
+                    .compaction_model_hash = metadata.compaction_model_hash.clone();
+            }
+            let mut projected = state.history.clone();
+            projected
+                .replace_compacted(items.clone(), metadata.reviewer_compaction_hash.as_deref());
+            projected.extend_rejected_audio_file_ids(rejected_audio_file_ids.clone());
+            let compacted_item = CompactedItem {
+                message: metadata.message.clone(),
+                replacement_history: Some(items.clone()),
+                retained_context: Some(projected.retained_context().clone()),
+                guardian_history: projected.guardian_history_checkpoint(),
+                mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
+                compaction_summary_tokens: metadata.compaction_summary_tokens,
+                window_number: Some(metadata.window_number),
+                first_window_id: Some(metadata.window_ids.first_window_id.clone()),
+                previous_window_id: metadata.window_ids.previous_window_id.clone(),
+                window_id: Some(metadata.window_ids.window_id.clone()),
+                compaction_response_id: metadata.compaction_response_id.clone(),
+                latest_token_usage_record: state.latest_token_usage_record.clone(),
+                resume_metadata: Some(CompactionResumeMetadata {
+                    rejected_audio_file_ids: projected.rejected_audio_file_ids(),
+                    observation_clock_floor_ms,
+                    ..self.compaction_resume_metadata(&state)
+                }),
+            };
+            (
+                compacted_item,
+                metadata,
+                started_item,
+                advance_window,
+                trace,
+            )
+        };
+        if let Some((turn_context, item)) = started_item {
+            // Reject stale candidates before announcing installation or touching storage.
+            self.emit_turn_item_started(turn_context, item).await;
+        }
+        let mut rollout_items = vec![RolloutItem::Compacted(Box::new(compacted_item))];
+        rollout_items.push(RolloutItem::WorldState(WorldStateItem::full(
+            world_state_baseline.clone().into_object(),
+        )));
+        rollout_items.push(RolloutItem::TurnContext(reference_context_item.clone()));
+        rollout_items.push(RolloutItem::EventMsg(
+            thread_settings::applied_event(self).await,
+        ));
+        let receiver = self.dispatch_history_publication(
+            permit,
+            rollout_items,
+            contributions,
+            /*acknowledgement*/ None,
+            move |state| {
+                if advance_window {
+                    state.install_prepared_auto_compact_window(
+                        metadata.window_number,
+                        metadata.window_ids,
+                    );
+                }
+                state
+                    .history
+                    .extend_rejected_audio_file_ids(rejected_audio_file_ids);
+                state.replace_annotated_history(
+                    items,
+                    Some(reference_context_item),
+                    HistoryReplacement::Compaction {
+                        reviewer_compaction_hash: metadata.reviewer_compaction_hash,
+                    },
+                );
+                state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
+                state.history.set_world_state_baseline(world_state_baseline);
+                state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
+                state.history.clone().into_shared_annotated_items()
+            },
+        )?;
+        let installed = self.publication_result(receiver).await?;
+        if let Some((trace, input)) = trace {
+            trace
+                .record_local_install(input.raw_items(), installed.iter().map(|entry| &entry.item));
+        }
+        Ok(Some(installed))
+    }
+}

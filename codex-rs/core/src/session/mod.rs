@@ -257,11 +257,13 @@ pub(crate) mod file_audio;
 pub(crate) use file_audio::FileAudioDurations;
 
 mod approved_plan;
+mod checkpoint_publication;
 mod code_mode_warning;
 mod compaction_replacement;
 mod config_refresh;
 pub(crate) mod context_window;
 mod daemon_recovery;
+mod durable_context;
 mod environment;
 mod executor_discovery;
 pub(crate) use executor_discovery::ExecutorDiscovery;
@@ -270,8 +272,10 @@ pub(crate) mod extension_metrics;
 mod guardian_checkpoint;
 mod handlers;
 pub(crate) mod inject;
+mod prepared_history_items;
 mod reasoning_effort;
 pub(crate) mod submission;
+mod world_state_publication;
 pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
 use submission::SubmissionOp;
@@ -2250,6 +2254,17 @@ impl Session {
         updates: SessionSettingsUpdate,
         should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
+        let permit = thread_settings::acquire_persistence_lock(self).await;
+        self.update_settings_if_with_permit(updates, should_commit, &permit)
+            .await
+    }
+
+    async fn update_settings_if_with_permit(
+        &self,
+        updates: SessionSettingsUpdate,
+        should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
+        _permit: &tokio::sync::OwnedSemaphorePermit,
+    ) -> ConstraintResult<Option<SessionSettingsCommit>> {
         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
         let windows_sandbox_changed;
         let (
@@ -3973,7 +3988,7 @@ impl Session {
                         {
                             return;
                         }
-                        Some(pending) => Some((pending, self.reserve_user_input_order().await)),
+                        Some(pending) => Some(pending),
                         None => None,
                     }
                 }
@@ -3981,10 +3996,10 @@ impl Session {
             }
         };
         match entry {
-            Some((pending, acceptance_order)) => {
+            Some(pending) => {
                 let mut accepted = AcceptedUserInputResponse {
                     response,
-                    acceptance_order,
+                    acceptance_order: self.reserve_user_input_order().await,
                     recording: None,
                 };
                 // Publish the answer before waking the cancellable tool waiter.
@@ -4293,7 +4308,7 @@ impl Session {
         (item, image_positions)
     }
 
-    /// Appends to history, persists the prepared items, then notifies raw-item observers.
+    /// Publishes canonical items before live history, then notifies raw-item observers.
     /// Execution callers supply their captured model; standalone callers need no tool runtime.
     pub(crate) async fn record_conversation_items(
         &self,
@@ -4313,23 +4328,24 @@ impl Session {
         .await;
     }
 
+    #[tracing::instrument(level = "trace", skip_all, fields(item_count = items.len()))]
     async fn record_prepared_conversation_items(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
-    ) -> u64 {
-        // Ordinary history persistence retains its existing best-effort behavior.
+        acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
+    ) -> CodexResult<u64> {
         self.record_prepared_items(
             turn_context,
             model_info,
             items,
             image_preparations,
             /*realtime*/ None,
+            acknowledgement,
         )
         .await
-        .unwrap_or_default()
     }
 
     #[expect(
@@ -4343,7 +4359,10 @@ impl Session {
         mut items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
         realtime: Option<RealtimeRecord<'_>>,
-    ) -> std::io::Result<u64> {
+        acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
+    ) -> CodexResult<u64> {
+        let permit = thread_settings::acquire_persistence_lock(self).await;
+        self.check_history_publication()?;
         // Save the originating history budget for replay.
         // Preserve any existing tool-specific override.
         let policy: codex_utils_output_truncation::TruncationPolicy =
@@ -4363,18 +4382,7 @@ impl Session {
         let has_user_turn_boundary = items
             .iter()
             .any(|envelope| crate::context_manager::is_user_turn_boundary(&envelope.item));
-        // Prepare settings before publishing review evidence so there is no await
-        // between recording the revision and handing the append to the session.
-        let prepare_before_recording = realtime.is_some() || self.preserve_review_writes;
-        let mut early_guard = if prepare_before_recording
-            && has_user_turn_boundary
-            && self.reference_context_item().await.is_none()
-        {
-            Some(thread_settings::acquire_owned_persistence_lock(self).await)
-        } else {
-            None
-        };
-        let initial_settings_pending = early_guard.is_some()
+        let initial_settings_pending = has_user_turn_boundary
             && self.reference_context_item().await.is_none()
             && self.state.lock().await.initial_settings_pending();
         let mut early_settings = if initial_settings_pending {
@@ -4386,7 +4394,8 @@ impl Session {
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
-        let mut review_write = None;
+        let audio_ids = file_audio::file_ids(&items).cloned().collect::<Vec<_>>();
+        let mut prepared = None;
         {
             let mut state = self.state.lock().await;
             let pending_orders = turn_context
@@ -4429,7 +4438,8 @@ impl Session {
                     let [envelope] = items.as_slice() else {
                         return Err(std::io::Error::other(
                             "realtime admission must contain one input",
-                        ));
+                        )
+                        .into());
                     };
                     envelope.clone()
                 };
@@ -4447,9 +4457,9 @@ impl Session {
                 items = vec![envelope];
             } else if matches!(&realtime, Some(RealtimeRecord::Chunk)) {
                 let [envelope] = items.as_slice() else {
-                    return Err(std::io::Error::other(
-                        "realtime chunk must contain one input",
-                    ));
+                    return Err(
+                        std::io::Error::other("realtime chunk must contain one input").into(),
+                    );
                 };
                 let envelope = self
                     .record_realtime_chunk_input(
@@ -4461,26 +4471,62 @@ impl Session {
                     .await?;
                 response_items = vec![envelope.item];
             } else {
+                prepared = Some(prepared_history_items::PreparedHistoryItems::new(
+                    &state.history,
+                    std::mem::take(&mut items),
+                    policy,
+                ));
+            }
+            if prepared.is_none() {
+                if initial_settings_pending {
+                    state.take_initial_settings_pending();
+                }
                 state
-                    .pending_audio_duration_ids
-                    .extend(file_audio::file_ids(&items).cloned());
-                let ((), token) = self.record_review_evidence(&mut state.history, |history| {
-                    history.record_annotated_items(&mut items, policy);
-                });
-                review_write = token;
+                    .current_time_reminder
+                    .note_recorded_items(&response_items);
             }
-            if initial_settings_pending {
-                state.take_initial_settings_pending();
-            }
-            state
-                .current_time_reminder
-                .note_recorded_items(&response_items);
         }
-        let recorded_through = items
-            .iter()
-            .filter_map(|item| item.metadata.as_ref()?.history_sequence)
-            .max()
-            .unwrap_or_default();
+        if turn_context.config.memories.disable_on_external_context
+            && let Some(item) = response_items
+                .iter()
+                .find(|item| matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. }))
+        {
+            mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
+        }
+        let recorded_through = if let Some(prepared) = prepared {
+            let rollout = early_settings
+                .into_iter()
+                .map(RolloutItem::EventMsg)
+                .chain(prepared.rollout_items())
+                .collect();
+            let recorded = response_items.clone();
+            let receiver = self.dispatch_history_publication(
+                permit,
+                rollout,
+                Vec::new(),
+                acknowledgement,
+                move |state| {
+                    let through = prepared.recorded_through();
+                    if initial_settings_pending {
+                        state.take_initial_settings_pending();
+                    }
+                    state.current_time_reminder.note_recorded_items(&recorded);
+                    prepared.install(&mut state.history);
+                    state.pending_audio_duration_ids.extend(audio_ids);
+                    through
+                },
+            )?;
+            self.publication_result(receiver).await?
+        } else {
+            if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
+                self.finish_realtime_handoff(prepared, &items[0]).await;
+            }
+            items
+                .iter()
+                .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+                .max()
+                .unwrap_or_default()
+        };
         for image in image_preparations {
             self.services
                 .analytics_events_client
@@ -4489,52 +4535,34 @@ impl Session {
                     metadata: image,
                 });
         }
-        if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
-            self.finish_realtime_handoff(prepared, &items[0]).await;
-        } else if !matches!(&realtime, Some(RealtimeRecord::Chunk)) {
-            let settings_guard = if !prepare_before_recording
-                && has_user_turn_boundary
-                && self.reference_context_item().await.is_none()
-            {
-                Some(thread_settings::acquire_persistence_lock(self).await)
-            } else {
-                None
-            };
-            let initial_settings = if settings_guard.is_some()
-                && self.reference_context_item().await.is_none()
-                && self.state.lock().await.take_initial_settings_pending()
-            {
-                Some(thread_settings::applied_event(self).await)
-            } else {
-                early_settings
-            };
-            let rollout_items = initial_settings
-                .into_iter()
-                .map(RolloutItem::EventMsg)
-                .chain(items.into_iter().map(RolloutItem::ResponseItem))
-                .collect::<Vec<_>>();
-            if let Some(write) = review_write {
-                if let Some(recording) =
-                    self.start_review_write(rollout_items, write, early_guard.take())
-                {
-                    let _ = recording.await;
-                }
-            } else {
-                self.persist_rollout_items(&rollout_items).await;
-            }
-            drop(settings_guard);
-        }
-        drop(early_guard);
-        if turn_context.config.memories.disable_on_external_context
-            && let Some(item) = response_items
-                .iter()
-                .find(|item| matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. }))
-        {
-            mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
-        }
         self.send_raw_response_items(&turn_context.sub_id, &response_items)
             .await;
         Ok(recorded_through)
+    }
+
+    pub(crate) async fn record_durable_context_items(
+        &self,
+        turn_context: &TurnContext,
+        model_info: &ModelInfo,
+        items: Vec<ResponseItem>,
+        acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
+    ) -> CodexResult<()> {
+        let (items, preparations) = self
+            .prepare_conversation_items_for_history(
+                turn_context,
+                model_info,
+                items.into_iter().map(ResponseItemEnvelope::new).collect(),
+            )
+            .await;
+        self.record_prepared_conversation_items(
+            turn_context,
+            model_info,
+            items,
+            preparations,
+            acknowledgement,
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(crate) async fn record_step_world_state_if_changed(
@@ -4549,43 +4577,49 @@ impl Session {
         {
             return Ok(Arc::new(WorldState::default()));
         }
-        let turn_context = step_context.turn.as_ref();
-        // Render model-visible state from the same step used to build and run tools.
-        let world_state = self
-            .build_world_state_for_step(step_context, /*new_window*/ false)
+        loop {
+            let before = {
+                let state = self.state.lock().await;
+                world_state_publication::ContextBaseline::capture(&state)
+            };
+            let world_state = Arc::new(
+                self.build_world_state_for_step(step_context, /*new_window*/ false)
+                    .await?,
+            );
+            let (snapshot, mut fragments, world_state_item) = {
+                let state = self.state.lock().await;
+                if !before.matches(&state) {
+                    continue;
+                }
+                state.history.render_step_world_state(&world_state)
+            };
+            // A host roster read can await arbitrary host work; do not hold the writer permit.
+            world_state.resolve_host_roster(&mut fragments).await;
+            let items = crate::context_manager::updates::merge_world_state_updates(fragments);
+            let permit = thread_settings::acquire_persistence_lock(self).await;
+            self.check_history_publication()?;
+            let baseline_matches = {
+                let state = self.state.lock().await;
+                before.matches(&state)
+            };
+            if !baseline_matches {
+                continue;
+            }
+            self.publish_world_state_context(
+                permit,
+                step_context,
+                items,
+                world_state_publication::ContextUpdate {
+                    world_state: snapshot,
+                    rollout: world_state_item
+                        .into_iter()
+                        .map(RolloutItem::WorldState)
+                        .collect(),
+                    reference_context: None,
+                },
+            )
             .await?;
-        let (world_state_snapshot, mut fragments, world_state_item) = self
-            .state
-            .lock()
-            .await
-            .history
-            .render_step_world_state(&world_state);
-        world_state.resolve_host_roster(&mut fragments).await;
-        let items = crate::context_manager::updates::merge_world_state_updates(fragments);
-        if !items.is_empty() {
-            self.record_conversation_items(turn_context, &step_context.settings.model_info, &items)
-                .await;
-        }
-
-        self.commit_world_state(world_state_snapshot, world_state_item)
-            .await;
-        Ok(Arc::new(world_state))
-    }
-
-    async fn commit_world_state(
-        &self,
-        world_state_snapshot: WorldStateSnapshot,
-        world_state_item: Option<WorldStateItem>,
-    ) {
-        self.state
-            .lock()
-            .await
-            .history
-            .set_world_state_baseline(world_state_snapshot);
-        // Record the patch after the context it describes is present in model history.
-        if let Some(world_state_item) = world_state_item {
-            self.persist_rollout_items(&[RolloutItem::WorldState(world_state_item)])
-                .await;
+            return Ok(world_state);
         }
     }
 
@@ -5062,16 +5096,12 @@ impl Session {
             .await;
         let mut response_item = prepared.remove(0);
         let items = [response_item.item.clone()];
-        // A send confirmed after the pending snapshot must not reach the rollout
-        // before this boundary; older readers assign deliveries by physical order.
-        let boundary = self
-            .code_mode_message_tasks
-            .communication_boundary
-            .acquire()
+        // Keep the physical instruction boundary after earlier confirmed sends.
+        // The publication worker owns this fence if its caller is cancelled.
+        let boundary = Arc::clone(&self.code_mode_message_tasks.communication_boundary)
+            .acquire_owned()
             .await
             .unwrap_or_else(|_| unreachable!("communication boundary remains open"));
-        // Older readers assign delivered assistant messages to the next physical
-        // communication boundary, so persist earlier confirmed sends first.
         let (order, pending) = {
             let mut state = self.state.lock().await;
             (
@@ -5086,51 +5116,55 @@ impl Session {
         for mut recording in pending {
             let _ = recording.changed().await;
         }
-        let mut delivery = communication.delivery.as_ref();
-        let mut result_write = None;
-        {
-            let mut state = self.state.lock().await;
-            state.current_time_reminder.note_recorded_items(&items);
-            state.history.record_annotated_items(
-                std::slice::from_mut(&mut response_item),
-                model_info.truncation_policy.into(),
-            );
-            // Record the item and its sender at the history write, before shutdown can cancel persistence.
-            self.services
-                .rollout_thread_trace
-                .record_history_item_accepted(
-                    &turn_context.sub_id,
-                    &response_item.item,
-                    communication
-                        .delivery
+        let permit = thread_settings::acquire_persistence_lock(self).await;
+        let prepared = prepared_history_items::PreparedHistoryItems::new(
+            &self.state.lock().await.history,
+            vec![response_item],
+            model_info.truncation_policy.into(),
+        );
+        let mut rollout = vec![RolloutItem::InterAgentCommunicationMetadata {
+            trigger_turn: communication.trigger_turn,
+        }];
+        rollout.extend(prepared.rollout_items());
+        let recorded = items.clone();
+        let delivery = communication.delivery.clone();
+        let thread_id = self.thread_id;
+        let has_writer = self.live_thread().is_some();
+        let trace = self.services.rollout_thread_trace.clone();
+        let turn_id = turn_context.sub_id.clone();
+        let result = match self.dispatch_history_publication(
+            permit,
+            rollout,
+            Vec::new(),
+            /*acknowledgement*/ None,
+            move |state| {
+                let _boundary = boundary;
+                state.current_time_reminder.note_recorded_items(&recorded);
+                prepared.install(&mut state.history);
+                trace.record_history_item_accepted(
+                    &turn_id,
+                    &recorded[0],
+                    delivery
                         .as_ref()
                         .and_then(|d| d.source_tool_call_id.as_ref()),
                 );
+                if let Some(delivery) = delivery
+                    && let Some(write) = delivery.consumed(thread_id)
+                    && has_writer
+                {
+                    write.confirm();
+                }
+            },
+        ) {
+            Ok(receiver) => self.publication_result(receiver).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            error!("failed to publish inter-agent context: {error}");
+            return;
         }
-        if let Some(delivery) = delivery.take() {
-            result_write = delivery.consumed(self.thread_id);
-        }
-        let saved = self
-            .persist_rollout_items(&[
-                RolloutItem::InterAgentCommunicationMetadata {
-                    trigger_turn: communication.trigger_turn,
-                },
-                RolloutItem::ResponseItem(response_item),
-            ])
+        self.send_raw_response_items(&turn_context.sub_id, &items)
             .await;
-        if saved
-            && self.live_thread().is_some()
-            && let Some(write) = result_write
-        {
-            write.confirm();
-        }
-        drop(boundary);
-        let [item] = items;
-        self.send_event(
-            turn_context,
-            EventMsg::RawResponseItem(RawResponseItemEvent { item }),
-        )
-        .await;
     }
 
     async fn maybe_warn_on_server_model_mismatch(
@@ -5206,187 +5240,20 @@ impl Session {
 
     pub(crate) async fn replace_compacted_history<'a>(
         &self,
-        mut items: Vec<ResponseItemEnvelope>,
+        items: Vec<ResponseItemEnvelope>,
         reference_context_item: TurnContextItem,
         world_state_baseline: WorldStateSnapshot,
         rejected_audio_file_ids: std::collections::BTreeSet<String>,
         installation: impl Into<CompactedHistoryInstallation<'a>>,
-    ) -> Option<Arc<Vec<ResponseItemEnvelope>>> {
-        let installation = installation.into();
-        let (compaction_model_hash, trace) = match &installation {
-            CompactedHistoryInstallation::Complete(metadata, trace) => {
-                (&metadata.compaction_model_hash, *trace)
-            }
-            CompactedHistoryInstallation::Prefix(prefix) => (&prefix.model_info.comp_hash, None),
-        };
-        if let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
-            matches!(
-                envelope.item,
-                ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
-            )
-        }) {
-            checkpoint
-                .metadata
-                .get_or_insert_default()
-                .compaction_model_hash = compaction_model_hash.clone();
-        }
-        // Wait for accepted updates to finish persisting, then keep later updates from
-        // overtaking the current settings snapshot while its checkpoint is written.
-        let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
-        let observation_clock_floor_ms = match &self.realtime_history {
-            Some(history) => history.lock().await.observation_clock.floor_ms(),
-            None => None,
-        };
-        let (compacted_item, world_state_baseline, started_item, installed_history) = {
-            let mut state = self.state.lock().await;
-            let complete_replacement =
-                matches!(&installation, CompactedHistoryInstallation::Complete(..));
-            let replacement = match installation {
-                CompactedHistoryInstallation::Complete(metadata, _) => {
-                    let mut world_state_baseline = world_state_baseline;
-                    if let Some(previous) = state.history.world_state_baseline() {
-                        world_state_baseline.retain_input_context(previous);
-                    }
-                    let context = world_state_baseline
-                        .restore_input_context(state.history.annotated_items(), &mut items);
-                    if !context.is_empty() {
-                        items = compact::insert_initial_context_before_last_real_user_or_summary(
-                            items, context,
-                        );
-                    }
-                    CompactedHistoryReplacement {
-                        items,
-                        world_state_baseline,
-                        metadata,
-                        started_item: None,
-                    }
-                }
-                CompactedHistoryInstallation::Prefix(prefix) => {
-                    let Some(replacement) = prefix.assemble_replacement(
-                        &mut state,
-                        items,
-                        world_state_baseline,
-                        self.services.model_client.auth_owner(),
-                    ) else {
-                        return None;
-                    };
-                    replacement
-                }
-            };
-            let CompactedHistoryReplacement {
-                mut items,
-                world_state_baseline,
-                metadata,
-                started_item,
-            } = replacement;
-            // History assigns sequences on append and on legacy replay. Only newly
-            // rendered context in this replacement should receive a prefix ID.
-            let fresh = items.iter_mut().filter(|entry| {
-                entry
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.history_sequence)
-                    .is_none()
-            });
-            self.context_ids
-                .assign_prefix_ids(fresh.map(|entry| &mut entry.item));
-            for envelope in &mut items {
-                self.assign_missing_response_item_id(&mut envelope.item);
-            }
-            // Goal edits are published outside the running task. Keep edits accepted after
-            // the compaction input snapshot, in their original order, after its replacement.
-            if complete_replacement {
-                let replacement_goal_ids = crate::context::UserGoalUpdate::message_ids(
-                    items.iter().map(|envelope| &envelope.item),
-                );
-                items.extend(
-                    state
-                        .history
-                        .annotated_items()
-                        .iter()
-                        .filter(|envelope| {
-                            crate::context::UserGoalUpdate::message_text(&envelope.item).is_some()
-                                && envelope.item.id().is_some_and(|id| {
-                                    !metadata.input_goal_ids.contains(id)
-                                        && !replacement_goal_ids.contains(id)
-                                })
-                        })
-                        .cloned(),
-                );
-            }
-            state.history.checkpoint_sampling(&mut items);
-            state
-                .history
-                .extend_rejected_audio_file_ids(rejected_audio_file_ids);
-            state.replace_annotated_history(
-                items,
-                Some(reference_context_item.clone()),
-                HistoryReplacement::Compaction {
-                    reviewer_compaction_hash: metadata.reviewer_compaction_hash,
-                },
-            );
-            // Share the installed items under the lock so display decoding sees this checkpoint.
-            let installed_history = state.history.clone().into_shared_annotated_items();
-            state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
-            state
-                .history
-                .set_world_state_baseline(world_state_baseline.clone());
-            let resume_metadata = CompactionResumeMetadata {
-                observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state)
-            };
-            let compacted_item = CompactedItem {
-                message: metadata.message,
-                replacement_history: Some(installed_history.as_ref().clone()),
-                guardian_history: state.history.guardian_history_checkpoint(),
-                retained_context: Some(state.history.retained_context().clone()),
-                mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
-                compaction_summary_tokens: metadata.compaction_summary_tokens,
-                window_number: Some(metadata.window_number),
-                first_window_id: Some(metadata.window_ids.first_window_id),
-                previous_window_id: metadata.window_ids.previous_window_id,
-                window_id: Some(metadata.window_ids.window_id),
-                compaction_response_id: metadata.compaction_response_id,
-                latest_token_usage_record: state.latest_token_usage_record.clone(),
-                resume_metadata: Some(resume_metadata),
-            };
-            (
-                compacted_item,
-                world_state_baseline,
-                started_item,
-                installed_history,
-            )
-        };
-
-        // Use the replacement captured under the state lock, including goal edits retained
-        // by the installer. A later edit or token recomputation cannot change this checkpoint.
-        if let Some((trace, input)) = trace
-            && let Some(replacement) = &compacted_item.replacement_history
-        {
-            trace.record_local_install(
-                input.raw_items(),
-                replacement.iter().map(|entry| &entry.item),
-            );
-        }
-
-        if let Some((turn_context, item)) = started_item {
-            // The prefix is now known to be valid; announce the install before checkpoint I/O.
-            self.emit_turn_item_started(turn_context, item).await;
-        }
-        let world_state_item = WorldStateItem::full(world_state_baseline.into_object());
-        let rollout_items = [
-            RolloutItem::Compacted(Box::new(compacted_item)),
-            RolloutItem::WorldState(world_state_item),
-            RolloutItem::TurnContext(reference_context_item),
-            // The frozen turn context must not override current settings in persisted metadata.
-            RolloutItem::EventMsg(thread_settings::applied_event(self).await),
-        ];
-        self.persist_rollout_items(&rollout_items).await;
-        {
-            let mut state = self.state.lock().await;
-            state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
-        }
-        Some(installed_history)
+    ) -> CodexResult<Option<Arc<Vec<ResponseItemEnvelope>>>> {
+        self.publish_compacted_history(
+            items,
+            reference_context_item,
+            world_state_baseline,
+            rejected_audio_file_ids,
+            installation.into(),
+        )
+        .await
     }
 
     fn preserve_parent_tool_declarations(&self) -> bool {
@@ -5870,7 +5737,9 @@ impl Session {
         step_context: &StepContext,
         world_state: Arc<WorldState>,
         trace: &CompactionTraceContext,
-    ) {
+    ) -> CodexResult<()> {
+        self.await_history_publication().await;
+        self.check_history_publication()?;
         let turn_context = step_context.turn.as_ref();
         let history = self.clone_history().await;
         let input_goal_ids = crate::context::UserGoalUpdate::message_ids(history.raw_items());
@@ -5912,8 +5781,9 @@ impl Session {
                     Some((trace, &history)),
                 ),
             )
-            .await;
+            .await?;
         self.recompute_token_usage(turn_context).await;
+        Ok(())
     }
 
     pub(crate) async fn reference_context_item(&self) -> Option<TurnContextItem> {
@@ -5932,12 +5802,12 @@ impl Session {
     ///
     /// This is the normal runtime path that establishes a new `reference_context_item`.
     /// Compaction also establishes that reference when it installs full initial context
-    /// into replacement history. Live world-state changes may
-    /// independently advance their in-memory baseline within a turn.
+    /// into replacement history. Live world-state changes are prepared independently,
+    /// but their in-memory baseline advances only after durable publication succeeds.
     #[instrument(level = "trace", skip_all)]
     pub(crate) async fn record_context_updates_and_set_reference_context_item(
         &self,
-        step_context: &StepContext,
+        step_context: &step_context::StepContext,
     ) -> CodexResult<Arc<WorldState>> {
         if self
             .services
@@ -5945,140 +5815,96 @@ impl Session {
             .get::<crate::codex_delegate::compaction::CompactionDecoder>()
             .is_some()
         {
-            // A decoder consumes an already-installed snapshot. Do not rediscover or append
-            // current instructions, skills, or world state after its trailing decoder prompt.
             return Ok(Arc::new(WorldState::default()));
         }
-        let previous = loop {
-            if let Some(previous) = self.reference_context_item().await {
-                break previous;
+        loop {
+            let before = {
+                let state = self.state.lock().await;
+                world_state_publication::ContextBaseline::capture(&state)
+            };
+            let turn_context_item = step_context.to_turn_context_item();
+            let turn_context_changed =
+                before.reference_context.as_ref() != Some(&turn_context_item);
+            let full_context = before.reference_context.is_none();
+            // Contributors and host callbacks precede the publication permit. Revalidate their
+            // history/reference baseline after every asynchronous preparation phase.
+            let world_state = Arc::new(
+                self.build_world_state_for_step(step_context, full_context)
+                    .await?,
+            );
+            let (snapshot, mut context_items, world_state_item) = if full_context {
+                let (updates, snapshot) = self
+                    .build_initial_context_with_world_state(step_context, &world_state)
+                    .await;
+                (
+                    snapshot.clone(),
+                    crate::context_manager::updates::merge_world_state_updates(updates),
+                    Some(WorldStateItem::full(snapshot.into_object())),
+                )
+            } else {
+                let (snapshot, mut fragments, item) = {
+                    let state = self.state.lock().await;
+                    if !before.matches(&state) {
+                        continue;
+                    }
+                    state.history.render_step_world_state(&world_state)
+                };
+                world_state.resolve_host_roster(&mut fragments).await;
+                (
+                    snapshot,
+                    crate::context_manager::updates::merge_world_state_updates(fragments),
+                    item,
+                )
+            };
+            if !full_context && turn_context_changed {
+                context_items.extend(
+                    self.build_turn_context_contribution_items(step_context)
+                        .await,
+                );
             }
-            if let Some(world_state) = self.try_publish_initial_context(step_context).await? {
+            let permit = thread_settings::acquire_persistence_lock(self).await;
+            self.check_history_publication()?;
+            let baseline_matches = {
+                let state = self.state.lock().await;
+                let matches = before.matches(&state);
+                if matches && full_context && state.history.annotated_items().is_empty() {
+                    self.context_ids.assign_prefix_ids(context_items.iter_mut());
+                }
+                matches
+            };
+            if !baseline_matches {
+                continue;
+            }
+            let only_world_state_changed = !turn_context_changed && context_items.is_empty();
+            if only_world_state_changed && world_state_item.is_none() {
                 return Ok(world_state);
             }
-            // Another publisher installed the prefix. Render this turn against its baseline.
-        };
-        let world_state = self
-            .build_world_state_for_step(step_context, /*new_window*/ false)
-            .await?;
-        let (snapshot, mut fragments, world_state_item) = self
-            .state
-            .lock()
-            .await
-            .history
-            .render_step_world_state(&world_state);
-        world_state.resolve_host_roster(&mut fragments).await;
-        let items = crate::context_manager::updates::merge_world_state_updates(fragments);
-        self.state
-            .lock()
-            .await
-            .history
-            .set_world_state_baseline(snapshot);
-        self.publish_step_context(step_context, items, world_state_item, Some(&previous))
-            .await;
-        Ok(Arc::new(world_state))
-    }
-
-    /// Render before acquiring the publication permit so extension and host reads can progress concurrently.
-    /// Only the winner appends the prefix and publishes its world-state and turn checkpoints.
-    async fn try_publish_initial_context(
-        &self,
-        step_context: &StepContext,
-    ) -> CodexResult<Option<Arc<WorldState>>> {
-        let world_state = self
-            .build_world_state_for_step(step_context, /*new_window*/ true)
-            .await?;
-        let (updates, snapshot) = self
-            .build_initial_context_with_world_state(step_context, &world_state)
-            .await;
-        let _permit = self
-            .initial_context_publication
-            .acquire()
-            .await
-            .map_err(|err| CodexErr::Fatal(format!("cannot publish initial context: {err}")))?;
-        if self.reference_context_item().await.is_some() {
-            return Ok(None);
-        }
-        let mut items = crate::context_manager::updates::merge_world_state_updates(updates);
-        {
-            let mut state = self.state.lock().await;
-            // Recovery may need to append full instructions after a surviving prefix.
-            if state.history.annotated_items().is_empty() {
-                self.context_ids.assign_prefix_ids(items.iter_mut());
+            let mut rollout = world_state_item
+                .into_iter()
+                .map(RolloutItem::WorldState)
+                .collect::<Vec<_>>();
+            let reference_context = (!only_world_state_changed).then_some(turn_context_item);
+            if let Some(context) = &reference_context {
+                rollout.push(RolloutItem::TurnContext(context.clone()));
             }
-            state.history.set_world_state_baseline(snapshot.clone());
-        }
-        self.publish_step_context(
-            step_context,
-            items,
-            Some(WorldStateItem::full(snapshot.into_object())),
-            /*previous*/ None,
-        )
-        .await;
-        Ok(Some(Arc::new(world_state)))
-    }
-
-    async fn publish_step_context(
-        &self,
-        step_context: &StepContext,
-        mut context_items: Vec<ResponseItem>,
-        world_state_item: Option<WorldStateItem>,
-        previous: Option<&TurnContextItem>,
-    ) {
-        let turn_context = step_context.turn.as_ref();
-        let turn_context_item = step_context.to_turn_context_item();
-        let turn_context_changed = previous != Some(&turn_context_item);
-        let should_inject_full_context = previous.is_none();
-        if !should_inject_full_context && turn_context_changed {
-            context_items.extend(
-                self.build_turn_context_contribution_items(step_context)
-                    .await,
-            );
-        }
-        // A snapshot can change without producing model-visible or TurnContext updates.
-        let only_world_state_changed = !turn_context_changed && context_items.is_empty();
-        if only_world_state_changed && world_state_item.is_none() {
-            return;
-        }
-        if !context_items.is_empty() {
-            self.record_conversation_items(
-                turn_context,
-                &step_context.settings.model_info,
-                &context_items,
+            if full_context {
+                rollout.push(RolloutItem::EventMsg(
+                    thread_settings::applied_event(self).await,
+                ));
+            }
+            self.publish_world_state_context(
+                permit,
+                step_context,
+                context_items,
+                world_state_publication::ContextUpdate {
+                    world_state: snapshot,
+                    rollout,
+                    reference_context,
+                },
             )
-            .await;
+            .await?;
+            return Ok(world_state);
         }
-        // Persist state only after any model-visible context generated from it.
-        if let Some(world_state_item) = world_state_item {
-            self.persist_rollout_items(&[RolloutItem::WorldState(world_state_item)])
-                .await;
-        }
-        // A snapshot-only change does not require a duplicate TurnContext record.
-        if only_world_state_changed {
-            return;
-        }
-        // Persist one `TurnContextItem` per real user turn so resume/lazy replay can recover the
-        // latest durable baseline even when this turn emitted no model-visible context diffs.
-        // Checkpoint current thread-owned settings after the first turn's context:
-        // the step may predate an acknowledged update or use executor-owned permissions.
-        // Serialize with settings updates so an older checkpoint cannot supersede a newer one.
-        let _settings_guard = if should_inject_full_context {
-            Some(thread_settings::acquire_persistence_lock(self).await)
-        } else {
-            None
-        };
-        let mut rollout_items = vec![RolloutItem::TurnContext(turn_context_item.clone())];
-        if should_inject_full_context {
-            rollout_items.push(RolloutItem::EventMsg(
-                thread_settings::applied_event(self).await,
-            ));
-        }
-        self.persist_rollout_items(&rollout_items).await;
-
-        // Advance the persisted-settings baseline even when this turn emitted no model-visible
-        // context items.
-        let mut state = self.state.lock().await;
-        state.set_reference_context_item(Some(turn_context_item));
     }
 
     /// Record reported spending without changing the context baseline or estimating usage.
@@ -6433,13 +6259,14 @@ impl Session {
                 prepared_items,
                 image_preparations,
                 realtime.as_ref().map(RealtimeRecord::Handoff),
+                /*acknowledgement*/ None,
             )
             .await
         {
             if let Some(prepared) = realtime {
                 self.reject_realtime_handoff(prepared.id).await;
             }
-            return Err(error);
+            return Err(std::io::Error::other(error));
         }
         if metadata.origin.is_user() {
             self.services

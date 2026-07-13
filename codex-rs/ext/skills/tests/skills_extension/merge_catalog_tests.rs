@@ -1239,37 +1239,61 @@ async fn v2_implicit_and_explicit_invocations_retain_their_step_catalog() -> Tes
     };
     // Put the ambiguous link first regardless of the parser's link order.
     let mentions = [ambiguous, specific];
-    for (step_store, user_input, allowed) in [
+    let fs = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
+    for (step_store, user_input, expect_body) in [
         (&harness.step_store, &mentions[..], true),
-        (&harness.step_store, &mentions[..1], true),
+        (&harness.step_store, &mentions[..1], false),
         (&next_step, &mentions[1..], false),
     ] {
-        let fragments = prepared_turn_input(
+        let input = TurnInputContext {
+            step_store,
+            turn_id: "turn-1".to_string(),
+            user_input,
+            environments: vec![codex_extension_api::TurnInputEnvironment {
+                environment_id: "env-1".to_string(),
+                cwd: workdir.clone(),
+                is_primary: true,
+                fs: &fs,
+            }],
+        };
+        prepare_turn_input_step(
             &harness.registry,
-            TurnInputContext {
-                step_store,
-                turn_id: "turn-1".to_string(),
-                user_input,
-                environments: vec![codex_extension_api::TurnInputEnvironment {
-                    environment_id: "env-1".to_string(),
-                    cwd: workdir.clone(),
-                    is_primary: true,
-                    fs: &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
-                }],
-            },
-            /*extension_metrics*/ None,
+            &input,
             &harness.session_store,
             &harness.thread_store,
             &harness.turn_store,
         )
         .await;
-        assert_eq!(fragments.len(), usize::from(allowed));
-        if allowed {
-            let rendered = fragments[0].render().expect_text();
-            assert!(rendered.contains("<name>deploy:work</name>"));
-            assert!(rendered.contains(installed.main_prompt.as_str()));
+        let (fragments, acknowledgement) = harness.registry.turn_input_contributors()[0]
+            .contribute_durable(
+                input,
+                None,
+                &harness.session_store,
+                &harness.thread_store,
+                &harness.turn_store,
+            )
+            .await
+            .into_parts();
+        assert_eq!(
+            fragments.iter().any(|fragment| {
+                let rendered = fragment.render().expect_text();
+                rendered.contains("<name>deploy:work</name>")
+                    && rendered.contains(installed.main_prompt.as_str())
+            }),
+            expect_body
+        );
+        if let Some(acknowledgement) = acknowledgement {
+            acknowledgement.acknowledge();
         }
     }
+    assert!(read_request_keys(&cloud_reads).is_empty());
+    let tools = harness.tools(&harness.step_store).await;
+    call_tool(
+        &tools,
+        "read",
+        json!({"package": cloud.id.0, "source": {"kind": "cloud"}}),
+    )
+    .await?;
     assert_eq!(
         read_request_keys(&cloud_reads),
         vec![(cloud.authority, cloud.id, cloud.main_prompt)]

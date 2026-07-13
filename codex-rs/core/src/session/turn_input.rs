@@ -74,6 +74,9 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
 }
+#[cfg(test)]
+#[path = "turn_input_admission_tests.rs"]
+mod admission_tests;
 
 /// Why input is starting a turn; shared by admission and input delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,12 +180,10 @@ impl PreparedTurnInputSettings {
             } else {
                 None
             };
+        session.refresh_turn_auth_policy().await;
         let emit_thread_settings_applied = self.thread_settings_update.is_some();
-        let _settings_guard = if emit_thread_settings_applied {
-            Some(thread_settings::acquire_persistence_lock(session).await)
-        } else {
-            None
-        };
+        let settings_guard = thread_settings::acquire_persistence_lock(session).await;
+        session.check_history_publication()?;
         let mut updates = self.thread_settings_update.unwrap_or_default();
         updates.service_tier_for_turn = service_tier;
 
@@ -194,23 +195,17 @@ impl PreparedTurnInputSettings {
             helper_admission,
             goal_daybreak: self.goal_daybreak.map(|admission| admission.0.clone()),
         };
-        let turn_context = match kind {
-            TurnStartKind::User | TurnStartKind::Recovery => Some(
-                session
-                    .new_turn_with_sub_id(submission_id.clone(), updates, options)
-                    .await?,
-            ),
-            TurnStartKind::Automatic => {
-                session
-                    .new_turn_with_sub_id_if(
-                        submission_id.clone(),
-                        updates,
-                        options,
-                        |current, proposed| kind.permits_settings(current, proposed),
-                    )
-                    .await?
-            }
-        };
+        let turn_context = session
+            .new_turn_with_sub_id_if_with_permit(
+                submission_id.clone(),
+                updates,
+                options,
+                |current, proposed| {
+                    kind != TurnStartKind::Automatic || kind.permits_settings(current, proposed)
+                },
+                &settings_guard,
+            )
+            .await?;
         let Some((turn_context, settings_snapshot)) = turn_context else {
             return Ok(None);
         };
@@ -231,7 +226,16 @@ impl PreparedTurnInputSettings {
                 .set_turn_trigger(turn_trigger);
         }
         if emit_thread_settings_applied {
-            thread_settings::emit_applied(session, submission_id, settings_snapshot).await;
+            thread_settings::emit_applied(
+                session,
+                settings_guard,
+                submission_id,
+                settings_snapshot,
+                /*reply*/ None,
+            )
+            .await?;
+        } else {
+            drop(settings_guard);
         }
         if let Some(parent_turn_id) = parent_turn_id {
             if let Some(initiating_agent_path) = initiating_agent_path {
@@ -257,9 +261,7 @@ impl PreparedTurnInputSettings {
         let Some(thread_settings_update) = self.thread_settings_update else {
             return Ok(());
         };
-        thread_settings::apply_update(session, submission_id, thread_settings_update)
-            .await
-            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))
+        thread_settings::apply_update(session, submission_id, thread_settings_update).await
     }
 }
 
@@ -616,10 +618,6 @@ pub(super) async fn start_or_steer(
     }
 }
 
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "the previous turn check and idle reservation must be atomic"
-)]
 async fn start_if_idle(
     session: &Arc<Session>,
     request: WithTurnExtensionData<TurnInputRequest>,
@@ -628,6 +626,70 @@ async fn start_if_idle(
     expected_previous_turn_id: Option<String>,
     realtime_handoff_id: Option<uuid::Uuid>,
     goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
+) -> CodexResult<TurnInputSubmission> {
+    start_if_idle_with_lease(
+        session,
+        request,
+        submission_id,
+        kind,
+        expected_previous_turn_id,
+        realtime_handoff_id,
+        goal_daybreak,
+        (),
+        |_| {},
+    )
+    .await
+}
+
+impl Session {
+    pub(crate) async fn start_turn_if_idle_with_lease(
+        self: &Arc<Self>,
+        request: TurnInputRequest,
+        goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
+        lease: impl Send,
+        on_admitted: impl FnOnce(&str) + Send,
+    ) -> CodexResult<TurnInputSubmission> {
+        let kind = match &request.input {
+            SubmittedTurnInput::UserInput { content, .. } => {
+                if content.is_empty() {
+                    TurnStartKind::Automatic
+                } else {
+                    TurnStartKind::User
+                }
+            }
+            SubmittedTurnInput::ResponseItem(_)
+            | SubmittedTurnInput::AnnotatedResponseItem(_)
+            | SubmittedTurnInput::InterAgentCommunication(_) => TurnStartKind::Automatic,
+        };
+        start_if_idle_with_lease(
+            self,
+            request.into(),
+            self.next_internal_sub_id(),
+            kind,
+            /*expected_previous_turn_id*/ None,
+            /*realtime_handoff_id*/ None,
+            goal_daybreak,
+            lease,
+            on_admitted,
+        )
+        .await
+    }
+}
+
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "the previous turn check and idle reservation must be atomic"
+)]
+async fn start_if_idle_with_lease(
+    session: &Arc<Session>,
+    request: WithTurnExtensionData<TurnInputRequest>,
+    submission_id: String,
+    kind: TurnStartKind,
+    expected_previous_turn_id: Option<String>,
+    realtime_handoff_id: Option<uuid::Uuid>,
+    goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
+    lease: impl Send,
+    on_admitted: impl FnOnce(&str) + Send,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
@@ -707,6 +769,8 @@ async fn start_if_idle(
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
     };
+    // The reserved turn now owns admission. Lifecycle callbacks may reacquire the goal lease.
+    drop(lease);
 
     if session.input_queue.has_trigger_turn_mailbox_items().await {
         session.clear_taskless_turn(&turn_state).await;
@@ -801,6 +865,7 @@ async fn start_if_idle(
     if let Some(context) = additional_context {
         turn_context.extension_data.insert(context);
     }
+    on_admitted(&submission_id);
     Ok(session
         .start_task(turn_context, task_input, RegularTask::new())
         .await)
