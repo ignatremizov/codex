@@ -280,6 +280,8 @@ async fn run_compact_task_inner_impl(
     world_state: Arc<WorldState>,
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
+    sess.await_history_publication().await;
+    sess.check_history_publication()?;
     let turn_context = Arc::clone(&step_context.turn);
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
@@ -320,6 +322,8 @@ async fn run_compact_task_inner_impl(
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
     let compaction_response = loop {
+        sess.await_history_publication().await;
+        sess.check_history_publication()?;
         // Clone is required because of the loop
         let mut turn_input = history
             .clone()
@@ -530,7 +534,7 @@ async fn run_compact_task_inner_impl(
                 reviewer_compaction_hash: None,
             },
         )
-        .await
+        .await?
         .ok_or_else(|| {
             CodexErr::Fatal("complete compaction did not install a checkpoint".into())
         })?;

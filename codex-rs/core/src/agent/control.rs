@@ -74,6 +74,7 @@ mod budget;
 mod completion;
 mod delivery;
 mod execution;
+pub(in crate::agent) mod fork_goal_context;
 mod guardian_root_evidence;
 mod inspection;
 mod interrupt;

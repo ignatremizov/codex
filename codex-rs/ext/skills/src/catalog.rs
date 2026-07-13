@@ -307,6 +307,21 @@ impl SkillCatalogEntry {
         std::iter::once(self.primary_source()).chain(self.sources.iter().cloned())
     }
 
+    /// Projects the exact provider route already selected from the current catalog.
+    pub(crate) fn project_source(&self, source: SkillSourceLocation) -> Self {
+        let mut entry = self.clone();
+        entry.id = source.package;
+        entry.authority = source.authority;
+        entry.main_prompt = source.main_prompt;
+        entry.display_path = source.display_path;
+        entry.plugin_id = source.plugin_id;
+        entry.alias_root = source.alias_root;
+        entry.enabled = source.enabled;
+        entry.prompt_visible = source.prompt_visible;
+        entry.sources.clear();
+        entry
+    }
+
     pub(crate) fn unaliased_locator(&self) -> &str {
         match &self.authority.kind {
             SkillSourceKind::Executor | SkillSourceKind::Cloud => self.id.0.as_str(),

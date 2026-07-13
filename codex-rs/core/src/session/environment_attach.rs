@@ -56,19 +56,26 @@ impl CodexThread {
 
 impl EnvironmentAttach {
     pub(super) async fn apply(self, session: &Session, submission_id: String) {
-        let _settings_guard = thread_settings::acquire_persistence_lock(session).await;
+        let permit = thread_settings::acquire_persistence_lock(session).await;
+        if let Err(error) = session.check_history_publication() {
+            let _ = self.reply.send(Err(error));
+            return;
+        }
         let result = session
             .append_environment(&self.turn_id, self.environment)
             .await;
-        if result.is_ok() {
-            thread_settings::emit_applied(
-                session,
-                submission_id,
-                session.thread_settings_snapshot().await,
-            )
-            .await;
+        if let Err(error) = result {
+            let _ = self.reply.send(Err(error));
+            return;
         }
-        let _ = self.reply.send(result);
+        let _ = thread_settings::emit_applied(
+            session,
+            permit,
+            submission_id,
+            session.thread_settings_snapshot().await,
+            Some(self.reply),
+        )
+        .await;
     }
 }
 

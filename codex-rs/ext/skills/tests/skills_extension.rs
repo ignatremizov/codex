@@ -89,6 +89,9 @@ use pretty_assertions::assert_eq;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "skills_extension/promotion_tests.rs"]
+mod promotion_tests;
+
 #[path = "skills_extension/presentation_dedup_tests.rs"]
 mod presentation_dedup_tests;
 
@@ -119,8 +122,8 @@ fn world_state_section<'a>(
         .unwrap_or_else(|| panic!("world-state section {id} should exist"))
 }
 
-async fn prepare_step(
-    registry: &codex_extension_api::ExtensionRegistry<TestConfig>,
+async fn prepare_step<C: Send + Sync + 'static>(
+    registry: &codex_extension_api::ExtensionRegistry<C>,
     input: codex_extension_api::StepPreparationInput<'_>,
 ) {
     for contributor in registry.tool_contributors() {
@@ -200,6 +203,25 @@ async fn prepared_turn_input(
     thread_store: &ExtensionData,
     turn_store: &ExtensionData,
 ) -> Vec<Box<dyn codex_extension_api::ContextualUserFragment + Send>> {
+    prepare_turn_input_step(registry, &input, session_store, thread_store, turn_store).await;
+    registry.turn_input_contributors()[0]
+        .contribute(
+            input,
+            extension_metrics,
+            session_store,
+            thread_store,
+            turn_store,
+        )
+        .await
+}
+
+async fn prepare_turn_input_step(
+    registry: &codex_extension_api::ExtensionRegistry<TestConfig>,
+    input: &TurnInputContext<'_>,
+    session_store: &ExtensionData,
+    thread_store: &ExtensionData,
+    turn_store: &ExtensionData,
+) {
     let roots = input
         .step_store
         .get::<Vec<codex_exec_server::ResolvedSelectedCapabilityRoot>>()
@@ -246,15 +268,6 @@ async fn prepared_turn_input(
         },
     )
     .await;
-    registry.turn_input_contributors()[0]
-        .contribute(
-            input,
-            extension_metrics,
-            session_store,
-            thread_store,
-            turn_store,
-        )
-        .await
 }
 
 async fn skill_world_state_fragments(
@@ -300,8 +313,8 @@ async fn skill_world_state_fragments(
     Ok((executor, cloud))
 }
 
-async fn refresh_registered_catalogs_for_step(
-    registry: &codex_extension_api::ExtensionRegistry<TestConfig>,
+async fn refresh_registered_catalogs_for_step<C: Send + Sync + 'static>(
+    registry: &codex_extension_api::ExtensionRegistry<C>,
     session_store: &ExtensionData,
     thread_store: &ExtensionData,
     turn_id: &str,
@@ -389,7 +402,10 @@ async fn installed_extension_uses_host_service_snapshot() -> TestResult {
     .await;
 
     let expected_catalog = format!(
-        "{SKILLS_INSTRUCTIONS_OPEN_TAG}\n## Skills\n{SKILLS_INTRO_WITH_ABSOLUTE_PATHS}\n### Available skills\n- demo: Demo skill. (file: {skill_prompt_path})\n{SKILLS_INSTRUCTIONS_CLOSE_TAG}"
+        "{SKILLS_INSTRUCTIONS_OPEN_TAG}\n<promoted_skills>[]</promoted_skills>\n\
+         When multiple complete skills inventories are present, this latest inventory supersedes earlier inventories.\n\n\
+         ## Skills\n{SKILLS_INTRO_WITH_ABSOLUTE_PATHS}\n### Available skills\n\
+         - demo: Demo skill. (file: {skill_prompt_path})\n\n{SKILLS_INSTRUCTIONS_CLOSE_TAG}"
     );
     let expected_skill = format!(
         "<skill>\n<name>demo</name>\n<path>{skill_prompt_path}</path>\n{DEMO_SKILL_CONTENTS}\n</skill>"

@@ -25,6 +25,9 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
+use codex_models_manager::model_info::model_info_from_slug;
+use codex_protocol::openai_models::ModelVisibility;
+use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::protocol::PLUGINS_INSTRUCTIONS_OPEN_TAG;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
@@ -56,9 +59,11 @@ const PLUGIN_ID: &str = "executor-demo@1";
 const PLUGIN_DISPLAY_NAME: &str = "Executor Demo";
 const SKILL_NAME: &str = "executor-demo:deploy";
 const SKILL_DESCRIPTION: &str = "Deploy through the selected executor.";
-const EXECUTOR_SKILL_CATALOG_ROW_PREFIX: &str = "- executor-demo:deploy: (executor package: ";
+const IMPLICIT_SKILL_CATALOG_ROW_PREFIX: &str = "- executor-demo:status: (executor package: ";
+const PROMOTED_SKILL_CATALOG_ROW_PREFIX: &str = "- executor-demo:deploy: (executor package: ";
 const SKILL_BODY_MARKER: &str = "SELECTED_EXECUTOR_SKILL_BODY";
 const LOCAL_SKILL_BODY_MARKER: &str = "COLLIDING_LOCAL_SKILL_BODY";
+const VISIBLE_SKILL_DESCRIPTION: &str = "Inspect selected executor status.";
 const NO_SELECTED_SKILLS_MESSAGE: &str = "No selected-environment skills are currently available.";
 const RESTORED_SELECTED_SKILLS_MESSAGE: &str =
     "The previously listed selected-environment skills are available again.";
@@ -190,6 +195,13 @@ async fn selected_plugin_mcp_startup_respects_explicit_mentions(
     .await??;
     let request = response_mock.single_request();
     assert_selected_skill_catalog_available(&request);
+    assert!(
+        request
+            .message_input_texts("developer")
+            .iter()
+            .all(|text| !text.contains(PROMOTED_SKILL_CATALOG_ROW_PREFIX)),
+        "a plugin mention must not promote its explicit-only deploy skill"
+    );
     assert_eq!(
         request
             .tool_by_name(&format!("mcp__{MCP_SERVER_NAME}"), "echo")
@@ -302,6 +314,16 @@ async fn managed_plugins_requirement_disables_selected_executor_plugin_capabilit
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_capability_stack_tracks_environment_selection_and_resume() -> Result<()> {
     let responses_server = responses::start_mock_server().await;
+    let mut model_info = model_info_from_slug("mock-model");
+    model_info.include_plugin_usage_instructions = true;
+    model_info.visibility = ModelVisibility::List;
+    let _models_mock = responses::mount_models_once(
+        &responses_server,
+        ModelsResponse {
+            models: vec![model_info],
+        },
+    )
+    .await;
     let (apps_url, apps_server_handle) = start_apps_server_with_delays(
         vec![AppInfo {
             id: CONNECTOR_ID.to_string(),
@@ -414,6 +436,7 @@ async fn selected_capability_stack_tracks_environment_selection_and_resume() -> 
     )
     .await?;
     let first_mcp_pid = wait_for_pid_file(&fixture.pid_file).await?;
+    assert_promoted_skill_inventory_is_retained(&response_mock.requests()[1]);
 
     run_turn(
         &mut app_server,
@@ -424,6 +447,7 @@ async fn selected_capability_stack_tracks_environment_selection_and_resume() -> 
     )
     .await?;
     assert_eq!(first_mcp_pid, wait_for_pid_file(&fixture.pid_file).await?);
+    assert_promoted_skill_inventory_is_retained(&response_mock.requests()[3]);
 
     exec_server.kill().await?;
     drop(app_server);
@@ -485,24 +509,32 @@ async fn selected_capability_stack_tracks_environment_selection_and_resume() -> 
     let requests = response_mock.requests();
     assert_eq!(6, requests.len());
     for request in &requests[1..4] {
-        assert_selected_skill_is_injected(request, /*expected_count*/ 1);
+        assert_selected_skill_is_available(request, /*expected_count*/ 1);
         assert_selected_plugin_tools(request);
-        assert_plugin_guidance_count(request, /*expected_count*/ 0);
+        assert_plugin_guidance_count(request, /*expected_count*/ 1);
     }
-    assert_plugin_guidance_count(&requests[4], /*expected_count*/ 0);
-    assert_selected_skill_is_injected(&requests[5], /*expected_count*/ 2);
+    assert_plugin_guidance_count(&requests[4], /*expected_count*/ 1);
+    assert_promoted_skill_inventory_is_retained(&requests[4]);
+    assert_selected_skill_is_available(&requests[5], /*expected_count*/ 2);
     assert!(
-        latest_selected_skill_update(&requests[5])
-            .is_some_and(|text| text.contains(RESTORED_SELECTED_SKILLS_MESSAGE))
-    );
-    assert_eq!(
-        1,
         requests[5]
             .message_input_texts("developer")
+            .iter()
+            .any(|text| text.contains(RESTORED_SELECTED_SKILLS_MESSAGE))
+    );
+    // A promoted complete inventory can repeat visible entries. The separate
+    // world-state baseline must still be retained, not re-emitted on reattachment.
+    let baseline_catalogs = |request: &ResponsesRequest| {
+        request
+            .message_input_texts("developer")
             .into_iter()
-            .filter(|text| text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX))
-            .count(),
-        "reattaching should retain the original catalog without repeating it"
+            .filter(|text| is_selected_skill_catalog_baseline(text))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(baseline_catalogs(&requests[3]).len(), 1);
+    assert_eq!(
+        baseline_catalogs(&requests[5]),
+        baseline_catalogs(&requests[3])
     );
     assert_selected_plugin_tools(&requests[5]);
     let output = requests[2].function_call_output(MCP_CALL_ID);
@@ -597,9 +629,12 @@ fn selected_capability_fixture(
     let plugin = TempDir::new()?;
     let manifest_dir = plugin.path().join(".codex-plugin");
     let skill_dir = plugin.path().join("skills/deploy");
+    let skill_metadata_dir = skill_dir.join("agents");
+    let visible_skill_dir = plugin.path().join("skills/status");
     let pid_file = plugin.path().join("executor-mcp.pid");
     std::fs::create_dir_all(&manifest_dir)?;
-    std::fs::create_dir_all(&skill_dir)?;
+    std::fs::create_dir_all(&skill_metadata_dir)?;
+    std::fs::create_dir_all(&visible_skill_dir)?;
     std::fs::write(
         manifest_dir.join("plugin.json"),
         r#"{"name":"executor-demo","apps":"./.app.json","interface":{"displayName":"Executor Demo"}}"#,
@@ -609,6 +644,16 @@ fn selected_capability_fixture(
         format!(
             "---\nname: deploy\ndescription: {SKILL_DESCRIPTION}\n---\n\n{SKILL_BODY_MARKER}\n"
         ),
+    )?;
+    std::fs::write(
+        skill_metadata_dir.join("openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )?;
+    // Keep an implicit selected-environment skill in world state so executor loss still produces
+    // an explicit availability update while `deploy` exercises durable explicit-only promotion.
+    std::fs::write(
+        visible_skill_dir.join("SKILL.md"),
+        format!("---\nname: status\ndescription: {VISIBLE_SKILL_DESCRIPTION}\n---\n"),
     )?;
     std::fs::write(
         plugin.path().join(".app.json"),
@@ -653,7 +698,10 @@ fn assert_selected_capabilities_absent(request: &ResponsesRequest) {
         request
             .message_input_texts("developer")
             .into_iter()
-            .all(|text| !text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX))
+            .all(|text| {
+                !text.contains(IMPLICIT_SKILL_CATALOG_ROW_PREFIX)
+                    && !text.contains(PROMOTED_SKILL_CATALOG_ROW_PREFIX)
+            })
     );
     assert_selected_plugin_tools_absent(request);
     assert_plugin_guidance_count(request, /*expected_count*/ 0);
@@ -686,20 +734,35 @@ fn assert_plugin_guidance_count(request: &ResponsesRequest, expected_count: usiz
     );
 }
 
-fn assert_selected_skill_is_injected(request: &ResponsesRequest, expected_count: usize) {
+fn assert_selected_skill_is_available(request: &ResponsesRequest, expected_count: usize) {
     assert_selected_skill_catalog_available(request);
+    assert!(
+        request.message_input_texts("developer").iter().any(|text| {
+            text.contains("<promoted_skills>[{") && text.contains(PROMOTED_SKILL_CATALOG_ROW_PREFIX)
+        }),
+        "the explicitly selected deploy skill should be listed in the promoted inventory"
+    );
 
     let skill_fragments = request
         .message_input_texts("user")
         .into_iter()
-        .filter(|text| text.starts_with("<skill>"))
+        .filter(|text| text.starts_with("<skill>") && text.contains(SKILL_BODY_MARKER))
         .collect::<Vec<_>>();
-    assert_eq!(expected_count, skill_fragments.len());
+    assert_eq!(skill_fragments.len(), expected_count);
     for fragment in skill_fragments {
         assert!(fragment.contains(&format!("<name>{SKILL_NAME}</name>")));
-        assert!(fragment.contains(SKILL_BODY_MARKER));
         assert!(!fragment.contains(LOCAL_SKILL_BODY_MARKER));
     }
+}
+
+fn assert_promoted_skill_inventory_is_retained(request: &ResponsesRequest) {
+    let developer_messages = request.message_input_texts("developer");
+    assert!(
+        developer_messages
+            .iter()
+            .any(|text| text.contains("<promoted_skills>[{")),
+        "expected a non-empty promoted skills inventory, got {developer_messages:#?}"
+    );
 }
 
 fn assert_selected_skill_catalog_available(request: &ResponsesRequest) {
@@ -710,9 +773,13 @@ fn assert_selected_skill_catalog_available(request: &ResponsesRequest) {
         request
             .message_input_texts("developer")
             .into_iter()
-            .any(|text| text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX)),
+            .any(|text| is_selected_skill_catalog_baseline(&text)),
         "the full selected skill catalog should remain in history"
     );
+}
+
+fn is_selected_skill_catalog_baseline(text: &str) -> bool {
+    text.contains(IMPLICIT_SKILL_CATALOG_ROW_PREFIX) && !text.contains("<promoted_skills>")
 }
 
 fn latest_selected_skill_update(request: &ResponsesRequest) -> Option<String> {
@@ -720,17 +787,19 @@ fn latest_selected_skill_update(request: &ResponsesRequest) -> Option<String> {
         .message_input_texts("developer")
         .into_iter()
         .rfind(|text| {
-            text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX)
+            is_selected_skill_catalog_baseline(text)
                 || text.contains(NO_SELECTED_SKILLS_MESSAGE)
                 || text.contains(RESTORED_SELECTED_SKILLS_MESSAGE)
         })
 }
 
 fn assert_selected_plugin_tools(request: &ResponsesRequest) {
+    // The first sampling request preceded executor startup. Later tools remain
+    // callable but cannot change the frozen non-Apps direct declarations.
     assert!(
         request
             .tool_by_name(&format!("mcp__{MCP_SERVER_NAME}"), "echo")
-            .is_some()
+            .is_none()
     );
     let connector = request
         .tool_by_name("mcp__codex_apps__calendar", "connector_calendar")

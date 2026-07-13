@@ -125,7 +125,8 @@ impl Session {
             let step = self
                 .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
                 .await?;
-            self.try_publish_initial_context(step.as_ref()).await?;
+            self.publish_context_updates(step.as_ref(), /*initial_only*/ true)
+                .await?;
         }
         Ok(turn)
     }
@@ -139,8 +140,14 @@ impl Session {
         }
         let turn = self.history_injection_context().await?;
         // The parent already prepared the images and their dimension notices.
-        self.record_prepared_conversation_items(&turn, turn.model_info(), items, Vec::new())
-            .await;
+        self.record_prepared_conversation_items(
+            &turn,
+            turn.model_info(),
+            items,
+            Vec::new(),
+            /*acknowledgement*/ None,
+        )
+        .await?;
         self.flush_rollout().await?;
         Ok(())
     }
@@ -261,14 +268,15 @@ impl Session {
         let (items, images) = self
             .prepare_input_items(turn_context, turn_context.model_info(), items)
             .await?;
-        Ok(self
-            .record_prepared_conversation_items(
-                turn_context,
-                turn_context.model_info(),
-                items,
-                images,
-            )
-            .await)
+        self.record_prepared_conversation_items(
+            turn_context,
+            turn_context.model_info(),
+            items,
+            images,
+            /*acknowledgement*/ None,
+        )
+        .await
+        .map_err(std::io::Error::other)
     }
 
     pub(crate) fn annotate_client_response_item(
@@ -326,8 +334,16 @@ impl Session {
         source: HistorySource<'_>,
     ) -> u64 {
         let (items, images) = self.prepare_history_media(turn, model, items, source).await;
-        self.record_prepared_conversation_items(turn, model, items, images)
+        match self
+            .record_prepared_conversation_items(turn, model, items, images, /*acknowledgement*/ None)
             .await
+        {
+            Ok(recorded_through) => recorded_through,
+            Err(error) => {
+                tracing::error!("failed to publish annotated conversation items: {error}");
+                0
+            }
+        }
     }
 
     pub(crate) async fn record_input_item(
@@ -356,9 +372,11 @@ impl Session {
             images,
             sealed_chunk.then_some(RealtimeRecord::Chunk),
             Some(origin),
+            /*acknowledgement*/ None,
         )
         .await
         .map(|_| ())
+        .map_err(std::io::Error::other)
     }
 
     /// Injects items into active work, or records them without starting a turn.

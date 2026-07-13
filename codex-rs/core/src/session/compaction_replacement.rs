@@ -37,7 +37,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
     /// The caller holds session state through assembly and history replacement.
     pub(super) fn assemble_replacement(
         self,
-        state: &mut SessionState,
+        state: &SessionState,
         mut items: Vec<ResponseItemEnvelope>,
         mut world_state_baseline: WorldStateSnapshot,
         auth_owner: Option<AuthOwner>,
@@ -81,7 +81,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
         }
         // Prefix replacement already retains all edits in the live suffix.
         let input_goal_ids = Default::default();
-        let (window_number, window_ids) = state.advance_auto_compact_window();
+        let (window_number, window_ids) = state.prepare_auto_compact_window();
         Some(CompactedHistoryReplacement {
             items,
             world_state_baseline,

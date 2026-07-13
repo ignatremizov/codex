@@ -384,6 +384,9 @@ impl StepContext {
 mod dynamic_tools_tests;
 mod guardian_tests;
 
+#[path = "checkpoint_publication_tests.rs"]
+mod checkpoint_publication_tests;
+
 fn user_message(text: &str) -> ResponseItem {
     ResponseItem::Message {
         status: None,
@@ -4087,7 +4090,8 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
             world_state,
             &codex_rollout_trace::CompactionTraceContext::disabled(),
         )
-        .await;
+        .await
+        .expect("publish window");
 
     let live_history = session.clone_history().await;
     assert_eq!(
@@ -6020,6 +6024,14 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     assert!(futures::poll!(update.as_mut()).is_pending());
     let committed = session.thread_settings_snapshot().await;
     let history_before = session.clone_history().await;
+    let mut restoration = Box::pin(session.update_settings(SessionSettingsUpdate {
+        step_settings: StepSettingsUpdate {
+            service_tier: Some(None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    assert!(futures::poll!(restoration.as_mut()).is_pending());
     let (window_number, window_ids) = session.advance_auto_compact_window().await;
     let mut checkpoint = Box::pin(tokio::task::unconstrained(
         session.replace_compacted_history(
@@ -6051,21 +6063,14 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
 
     // Direct runtime restoration may overlap postcommit work. Both checkpoints must wait
     // for the accepted event, then capture current settings rather than its older commit.
-    let restored = session
-        .update_settings(SessionSettingsUpdate {
-            step_settings: StepSettingsUpdate {
-                service_tier: Some(None),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+    drop(refresh_guard);
+    update.await.expect("accepted settings update");
+    let restored = restoration
         .await
         .expect("restore current settings")
         .snapshot;
     assert_ne!(committed, restored);
-    drop(refresh_guard);
-    update.await.expect("accepted settings update");
-    let _ = checkpoint.await;
+    checkpoint.await.expect("publish checkpoint");
     settings_checkpoint
         .await
         .expect("checkpoint current settings");
@@ -6154,10 +6159,18 @@ async fn standalone_settings_invalidate_continuation_before_delivering_acceptanc
     )));
     assert!(futures::poll!(submissions.as_mut()).is_pending());
     assert_eq!(session.state.lock().await.last_started_turn_id, None);
-    accepted
-        .try_recv()
-        .expect("receive acceptance before the event is delivered")
-        .expect("settings accepted");
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 1), async {
+        tokio::select! {
+            result = &mut accepted => {
+                result
+                    .expect("receive acceptance before the event is delivered")
+                    .expect("settings accepted");
+            }
+            _ = submissions.as_mut() => panic!("submission loop exited before acceptance"),
+        }
+    })
+    .await
+    .expect("acceptance must not wait for blocked event delivery");
     let mut checkpoint = Box::pin(session.checkpoint_thread_settings());
     assert!(futures::poll!(checkpoint.as_mut()).is_pending());
     rx.recv().await.expect("release event delivery");
@@ -6312,6 +6325,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             ),
         )
         .await
+        .expect("publish complete compaction")
         .expect("complete compaction installation");
     let live_history = session.clone_history().await.annotated_items().to_vec();
     assert_eq!(installed_history.as_slice(), live_history.as_slice());
@@ -6488,19 +6502,18 @@ async fn session_settings_commit_keeps_snapshot_across_postcommit_wait() {
         assert!(std::future::Future::poll(first_update.as_mut(), &mut context).is_pending());
     }
     let expected = session.thread_settings_snapshot().await;
-    let later_commit = session
-        .update_settings(SessionSettingsUpdate {
-            step_settings: StepSettingsUpdate {
-                service_tier: Some(None),
-                ..Default::default()
-            },
+    let mut later_update = Box::pin(session.update_settings(SessionSettingsUpdate {
+        step_settings: StepSettingsUpdate {
+            service_tier: Some(None),
             ..Default::default()
-        })
-        .await
-        .expect("later settings update");
+        },
+        ..Default::default()
+    }));
+    assert!(futures::poll!(later_update.as_mut()).is_pending());
     drop(refresh_guard);
 
     let commit = first_update.await.expect("first settings update");
+    let later_commit = later_update.await.expect("later settings update");
     let configuration_snapshot = commit
         .configuration
         .thread_settings_snapshot(&session.services.turn_environments.selections());
@@ -7077,9 +7090,9 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         tx_event,
         parent_observer_event_tx: OnceLock::new(),
         agent_status: agent_status_tx,
-        state: Mutex::new(state),
-        initial_context_publication: Semaphore::new(/*permits*/ 1),
+        state: Arc::new(Mutex::new(state)),
         thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
+        history_publication: Default::default(),
         code_mode_message_tasks: Default::default(),
         managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
         features: config.features.clone(),
@@ -9387,9 +9400,9 @@ where
         tx_event,
         parent_observer_event_tx: OnceLock::new(),
         agent_status: agent_status_tx,
-        state: Mutex::new(state),
-        initial_context_publication: Semaphore::new(/*permits*/ 1),
+        state: Arc::new(Mutex::new(state)),
         thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
+        history_publication: Default::default(),
         code_mode_message_tasks: Default::default(),
         managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
         features: config.features.clone(),

@@ -104,6 +104,7 @@ async fn guardian_saves_forwarded_user_instructions_after_interruption() -> anyh
         turn.model_info(),
         vec![delivery],
         Vec::new(),
+        /*acknowledgement*/ None,
     );
     assert!(
         tokio::task::unconstrained(recording)
@@ -111,6 +112,7 @@ async fn guardian_saves_forwarded_user_instructions_after_interruption() -> anyh
             .is_none()
     );
     flush.await?;
+    session.await_history_publication().await;
     session.drain_code_mode_messages().await;
     live.flush().await?;
 

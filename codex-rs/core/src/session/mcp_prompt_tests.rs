@@ -9,7 +9,7 @@ use codex_login::CodexAuth;
 use codex_protocol::AgentPath;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::turn_input::TurnStartOptions;
-use codex_protocol::user_input::UserInput;
+use codex_user_input::ResolvedUserInput;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -20,6 +20,27 @@ fn inventory(server: &str, body: &str) -> ResponseItemEnvelope {
         server.to_string(),
         body.to_string(),
     )))
+}
+
+#[tokio::test]
+async fn inventory_retry_deduplication_preserves_a_later_reversion() {
+    let (session, turn) = make_session_and_context().await;
+    let first = inventory("docs", "first inventory");
+    let second = inventory("docs", "second inventory");
+    for item in [first.clone(), second.clone(), first.clone(), first.clone()] {
+        session
+            .record_mcp_use_items(turn.model_info(), vec![item])
+            .await;
+    }
+    let expected = [(1, first.clone()), (2, second), (3, first)].map(|(sequence, mut envelope)| {
+        envelope.metadata = Some(CodexHarnessMetadata {
+            history_sequence: Some(sequence),
+            sampled_through_sequence: Some(0),
+            ..Default::default()
+        });
+        envelope
+    });
+    assert_eq!(session.clone_history().await.annotated_items(), &expected);
 }
 
 fn tool(server: &str, name: &str) -> ToolInfo {
@@ -96,10 +117,7 @@ async fn active_boundary_preserves_annotated_input_order_without_follow_up() {
     let state = Arc::clone(&active.turn_state);
     *session.active_turn.lock().await = Some(active);
     let before = TurnInput::UserInput {
-        content: vec![UserInput::Text {
-            text: "before".to_string(),
-            text_elements: Vec::new(),
-        }],
+        content: vec![ResolvedUserInput::text("before".to_string())],
         client_id: None,
         metadata: super::super::UserInputMetadata {
             acceptance_order: Some(7),
@@ -340,7 +358,14 @@ async fn new_context_window_retains_each_explicit_envelope_once_with_either_gene
                 .await
                 .expect("world state"),
         );
-        session.start_new_context_window(&step, world).await;
+        session
+            .start_new_context_window(
+                &step,
+                world,
+                &codex_rollout_trace::CompactionTraceContext::disabled(),
+            )
+            .await
+            .expect("publish window");
         let actual = session
             .clone_history()
             .await
