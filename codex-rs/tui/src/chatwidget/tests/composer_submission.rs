@@ -2132,7 +2132,7 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         },
     );
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-    assert_matches!(ops.try_recv(), Ok(Op::RunUserShellCommand { command }) if command == "pwd");
+    assert_matches!(ops.try_recv(), Ok(Op::RunUserShellCommand { command, .. }) if command == "pwd");
 }
 
 #[tokio::test]
