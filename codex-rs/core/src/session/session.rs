@@ -92,12 +92,11 @@ pub(crate) struct Session {
     /// transferring ownership of the private session's event receiver.
     pub(crate) parent_observer_event_tx: OnceLock<Sender<Event>>,
     pub(super) agent_status: watch::Sender<AgentStatus>,
-    pub(super) state: Mutex<SessionState>,
-    /// Serializes initial prefix publication until its reference context is installed.
-    pub(super) initial_context_publication: Semaphore,
-    /// Orders settings, retained context and realtime carryover with compaction checkpoints.
+    pub(super) state: Arc<Mutex<SessionState>>,
+    /// Orders settings and history publication, including initial context and compaction checkpoints.
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
+    pub(super) history_publication: super::durable_context::HistoryPublication,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
     /// Serializes rebuild/apply cycles for the running proxy; each cycle
     /// rebuilds from the current SessionState while holding this lock.
@@ -2219,9 +2218,9 @@ impl Session {
                 tx_event: tx_event.clone(),
                 parent_observer_event_tx: OnceLock::new(),
                 agent_status,
-                state: Mutex::new(state),
-                initial_context_publication: Semaphore::new(/*permits*/ 1),
+                state: Arc::new(Mutex::new(state)),
                 thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
+                history_publication: Default::default(),
                 code_mode_message_tasks: CodeModeMessageTasks::default(),
                 managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
                 features: config.features.clone(),
@@ -2394,6 +2393,18 @@ impl Session {
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
             Box::pin(sess.record_initial_history(initial_history)).await;
             Box::pin(sess.record_inherited_items(inherited_items)).await?;
+            if let Some(inventory) = sess
+                .state
+                .lock()
+                .await
+                .history
+                .annotated_items()
+                .iter()
+                .rev()
+                .find_map(codex_extension_api::RestoredSkillsInventory::from_envelope)
+            {
+                sess.services.thread_extension_data.insert(inventory);
+            }
             if restore_child_window {
                 sess.state.lock().await.restore_auto_compact_window(
                     /*window_number*/ 0,

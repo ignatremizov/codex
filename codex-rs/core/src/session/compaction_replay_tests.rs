@@ -54,7 +54,7 @@ async fn audio_checkpoint_orders_realtime_carryover_for_cold_replay() -> anyhow:
     assert!(futures::poll!(&mut carryover).is_pending());
     drop(permit);
     let (installed, saved) = tokio::join!(checkpoint, carryover);
-    assert!(installed);
+    assert!(installed?);
     saved?;
 
     let live = session.clone_history().await;
@@ -78,7 +78,8 @@ async fn audio_checkpoint_orders_realtime_carryover_for_cold_replay() -> anyhow:
 }
 
 #[tokio::test]
-async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_producer() {
+async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_producer()
+-> anyhow::Result<()> {
     let (session, turn) = make_session_and_context().await;
     let step = StepContext::for_test(Arc::new(turn));
     let checkpoint = ResponseItemEnvelope {
@@ -113,16 +114,17 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
         )
         .await
     };
-    assert!(!rewrite(&stale).await);
+    assert!(!rewrite(&stale).await?);
     let mut stale_durations = current.clone();
     Arc::make_mut(&mut stale_durations.file_audio_durations);
-    assert!(!rewrite(&stale_durations).await);
+    assert!(!rewrite(&stale_durations).await?);
     assert_eq!(session.current_window().await, window);
-    assert!(rewrite(&current).await);
+    assert!(rewrite(&current).await?);
     assert_eq!(
         session.clone_history().await.annotated_items(),
         &current.annotated_items()[1..]
     );
+    Ok(())
 }
 
 #[tokio::test]

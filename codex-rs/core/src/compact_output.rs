@@ -119,6 +119,15 @@ pub(super) fn compacted_history_prefix(
         ResponseItemEnvelope::is_always_retained,
         /*window_features*/ None,
     );
+    selected.extend(
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, envelope)| {
+                crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
+            })
+            .map(|(position, envelope)| (position, envelope.clone())),
+    );
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {

@@ -385,6 +385,8 @@ async fn run_remote_compaction_request_v2(
     let interrupt_request = cancellation.child_token();
     let interrupt_at_boundary = SamplingInterrupt::enabled(turn_context);
     loop {
+        sess.await_history_publication().await;
+        sess.check_history_publication()?;
         let trace = InferenceTraceContext::disabled();
         let send = client_session.open_model_response(
             prompt,
@@ -630,6 +632,7 @@ fn build_v2_compacted_history(
                 || pending_sequence.is_some_and(|first| is_retained_pending_mail(item, first))
         },
         ResponseItemEnvelope::is_always_retained,
+        /*retain_mcp_inventory*/ true,
         RETAINED_MESSAGE_TOKEN_BUDGET,
         image_budget,
         audio_durations,
@@ -666,6 +669,7 @@ pub(crate) fn retained_client_items(
                 || window_features.is_some_and(|features| should_retain_client_item(item, features))
         },
         is_pinned,
+        window_features.is_some(),
         RETAINED_MESSAGE_TOKEN_BUDGET,
         RetainedImageBudget::Disabled,
         audio_durations,
@@ -784,6 +788,7 @@ fn truncate_retained_messages(
         &items,
         |item| !active.contains(item),
         ResponseItemEnvelope::is_always_retained,
+        /*retain_mcp_inventory*/ true,
         max_tokens,
         image_budget,
         audio_durations,
@@ -797,6 +802,7 @@ fn select_retained_items(
     items: &[ResponseItemEnvelope],
     should_retain: impl Fn(&ResponseItemEnvelope) -> bool,
     is_pinned: fn(&ResponseItemEnvelope) -> bool,
+    retain_mcp_inventory: bool,
     max_tokens: usize,
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
@@ -804,7 +810,8 @@ fn select_retained_items(
     let mut remaining = max_tokens;
     let mut selected = BTreeMap::new();
     for group in newest_history_item_groups(items, is_pinned) {
-        if McpServerUseInstructions::matches_response_item(&group.source.item)
+        if (retain_mcp_inventory
+            && McpServerUseInstructions::matches_response_item(&group.source.item))
             || (is_pinned(group.source)
                 && group.source.has_explicit_retention_pin()
                 && should_retain(group.source))
@@ -1343,6 +1350,7 @@ mod tests {
                 &items,
                 destination,
                 destination,
+                /*retain_mcp_inventory*/ false,
                 /*max_tokens*/ 0,
                 RetainedImageBudget::Disabled,
                 &FileAudioDurations::default(),

@@ -39,7 +39,8 @@ async fn explicit_statusline_mention_loads_the_bundled_skill() -> Result<()> {
         request
             .message_input_texts("developer")
             .iter()
-            .all(|message| !message.contains("- create-statusline:"))
+            .any(|message| message.contains("- create-statusline:")),
+        "explicit invocation should promote the bundled skill into the inventory"
     );
     insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
         "A user requests the bundled statusline skill by name.",

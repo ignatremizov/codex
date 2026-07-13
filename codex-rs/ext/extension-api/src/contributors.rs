@@ -30,6 +30,7 @@ pub use approval_review::ApprovalDecision;
 pub use approval_review::ApprovalDecisionInput;
 pub use approval_review::GuardianV2Enabled;
 pub use approval_review::SynchronousApprovalReviewer;
+pub use context::PostCompactionContextContribution;
 pub use context::TurnContextContributionInput;
 pub use mcp::McpServerContribution;
 pub use mcp::McpServerContributionContext;
@@ -62,6 +63,8 @@ pub use tool_lifecycle::ToolStartInput;
 pub use tool_lifecycle::ToolTimingBoundary;
 pub use tool_lifecycle::ToolTimingInput;
 pub use turn_input::TurnInputContext;
+pub use turn_input::TurnInputContribution;
+pub use turn_input::TurnInputContributionAcknowledgement;
 pub use turn_input::TurnInputEnvironment;
 pub use turn_lifecycle::CatalogRefreshInput;
 pub use turn_lifecycle::CloudCatalogRefreshInput;
@@ -130,6 +133,17 @@ pub trait ContextContributor: Send + Sync {
     /// Identifies the implementation in telemetry. Keep the name independent of instance data.
     fn trace_name(&self) -> &'static str {
         std::any::type_name::<Self>()
+    }
+
+    /// Snapshots extension-owned checkpoint context; retain authority through publication.
+    fn contribute_post_compaction_context<'a>(
+        &'a self,
+        _session_store: &'a ExtensionData,
+        _thread_store: &'a ExtensionData,
+    ) -> ExtensionFuture<'a, PostCompactionContextContribution> {
+        Box::pin(std::future::ready(
+            PostCompactionContextContribution::default(),
+        ))
     }
 
     /// Returns thread-scoped context using the supplied extension state.
@@ -336,7 +350,39 @@ pub trait TurnInputContributor: Send + Sync {
         session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
         turn_store: &'a ExtensionData,
-    ) -> ExtensionFuture<'a, Vec<Box<dyn ContextualUserFragment + Send>>>;
+    ) -> ExtensionFuture<'a, Vec<Box<dyn ContextualUserFragment + Send>>> {
+        let _ = (
+            input,
+            extension_metrics,
+            session_store,
+            thread_store,
+            turn_store,
+        );
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
+    /// Returns fragments and a commit acknowledgment, without committing extension state.
+    fn contribute_durable<'a>(
+        &'a self,
+        input: TurnInputContext<'a>,
+        extension_metrics: Option<Arc<dyn ExtensionMetrics>>,
+        session_store: &'a ExtensionData,
+        thread_store: &'a ExtensionData,
+        turn_store: &'a ExtensionData,
+    ) -> ExtensionFuture<'a, TurnInputContribution> {
+        Box::pin(async move {
+            TurnInputContribution::new(
+                self.contribute(
+                    input,
+                    extension_metrics,
+                    session_store,
+                    thread_store,
+                    turn_store,
+                )
+                .await,
+            )
+        })
+    }
 }
 
 /// Contributor for host-owned configuration changes.

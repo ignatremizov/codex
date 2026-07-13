@@ -84,7 +84,9 @@ impl Session {
         }
         if change.reasoning_effort.is_some() {
             // Take the persistence permit only after releasing the active turn.
-            let _guard = thread_settings::acquire_persistence_lock(self).await;
+            let permit = thread_settings::acquire_persistence_lock(self).await;
+            self.check_history_publication()
+                .map_err(|error| error.to_string())?;
             let snapshot = {
                 let mut state = self.state.lock().await;
                 let config = &mut state.session_configuration;
@@ -95,7 +97,15 @@ impl Session {
                 }
                 config.thread_settings_snapshot(&config.environments)
             };
-            thread_settings::emit_applied(self, new_submission_id(), snapshot).await;
+            thread_settings::emit_applied(
+                self,
+                permit,
+                new_submission_id(),
+                snapshot,
+                /*reply*/ None,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
         }
         Ok(outcome)
     }

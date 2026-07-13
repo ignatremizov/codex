@@ -225,6 +225,23 @@ impl<'a> ActiveInputContext<'a> {
             }
         }
     }
+
+    /// Reconcile late accepted context with a prepared replacement, preserving source order.
+    pub(crate) fn restore_for_checkpoint(
+        mut self,
+        history: &[ResponseItemEnvelope],
+        replacement: &mut [ResponseItemEnvelope],
+    ) -> Vec<ResponseItemEnvelope> {
+        for item in replacement {
+            if let Some(original) = item.id().and_then(|id| self.0.remove(id)) {
+                item.item.clone_from(&original.item);
+            }
+        }
+        history
+            .iter()
+            .filter_map(|item| self.0.remove(item.id()?).cloned())
+            .collect()
+    }
 }
 
 fn message(role: &'static str, key: &str, text: String) -> ResponseItem {

@@ -1,6 +1,7 @@
 //! Live attribution for input committed to a turn's history.
 
 use super::turn_context::TurnContext;
+use codex_extension_api::ExtensionData;
 use codex_extension_api::NativeRealtimeOrigin;
 
 pub(super) fn voice_origin(media_call_id: Option<&str>) -> NativeRealtimeOrigin {
@@ -42,12 +43,16 @@ impl InputOrigin {
 
     /// Call under the history lock, or before publishing a recovered turn.
     pub(super) fn record(self, turn: &TurnContext) {
-        let next = match turn.extension_data.get::<Self>().as_deref() {
+        self.record_in_extension_data(&turn.extension_data);
+    }
+
+    pub(super) fn record_in_extension_data(self, data: &ExtensionData) {
+        let next = match data.get::<Self>().as_deref() {
             Some(current) if current.source() != self.source() => Self::UNKNOWN,
             Some(Self::Accepted(_)) => return,
             Some(Self::Transcript(_)) | None => self,
         };
-        turn.extension_data.insert(next);
+        data.insert(next);
     }
 
     pub(super) fn for_tools(turn: &TurnContext) -> NativeRealtimeOrigin {
