@@ -43,6 +43,23 @@ use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
+#[tokio::test]
+async fn runtime_config_preserves_zero_user_shell_command_timeout_ms() -> anyhow::Result<()> {
+    let toml = "user_shell_command_timeout_ms = 0";
+    let parsed: ConfigToml = toml::from_str(toml)?;
+    assert_eq!(parsed.user_shell_command_timeout_ms, Some(0));
+    let codex_home = tempdir()?;
+    std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), toml)?;
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .without_project_context()
+        .build()
+        .await?;
+    assert_eq!(config.user_shell_command_timeout_ms(), 0);
+    Ok(())
+}
+
 #[test]
 fn config_toml_deserializes_unified_exec_yield_times() -> anyhow::Result<()> {
     let config: ConfigToml = toml::from_str(
