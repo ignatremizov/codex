@@ -7,7 +7,7 @@ async fn ps_retention_is_independent_of_local_display_limit_and_chunk_boundaries
     chat.local_settings.tui.command_output_preview_lines = 1;
     chat.track_unified_exec_process_begin("call", Some("process"), "printf output");
     for chunk in ["first", " line\r", "\nsecond\n", "third\nfourth\nfifth\n"] {
-        chat.track_unified_exec_output_chunk("call", chunk.as_bytes());
+        chat.track_unified_exec_output_chunk("call", chunk);
     }
     let expected = vec!["first line", "second", "third", "fourth", "fifth"];
     assert_eq!(
@@ -93,7 +93,7 @@ async fn ps_zero_limit_remains_bounded_and_exposes_storage_omissions() {
     chat.local_settings.tui.command_output_preview_lines = 0;
     chat.track_unified_exec_process_begin("call", Some("process"), "printf output");
     for n in 0..100_000 {
-        chat.track_unified_exec_output_chunk("call", format!("output line {n}\n").as_bytes());
+        chat.track_unified_exec_output_chunk("call", &format!("output line {n}\n"));
     }
     let retained = &chat.unified_exec_processes[0].recent_chunks;
     assert!(retained.retained_lines() <= 100);

@@ -426,8 +426,9 @@ impl ChatWidget {
             if prior.is_none() {
                 self.restore_realtime_transcripts_before_turn(&turn.id);
             }
-            let restore_running =
-                turn.status == TurnStatus::InProgress && (prior.is_none() || was_active);
+            let restore_running = replay_kind != ReplayKind::ReplayOnlyThreadSnapshot
+                && turn.status == TurnStatus::InProgress
+                && (prior.is_none() || was_active);
             // A Cloud receipt can precede TurnStarted. Once replay takes over
             // the turn, its lifecycle governs when the queue can resume.
             if admitted {
@@ -695,6 +696,16 @@ impl ChatWidget {
                     Some(replay_kind),
                 );
             }
+            if !replay_kind.preserves_live_processes() {
+                self.finalize_replayed_process_tracking();
+            }
+        }
+        if !replay_kind.preserves_live_processes() {
+            // Process-local terminals cannot survive a cold or replay-only boundary. Persisted
+            // in-progress command items remain useful audit history, but must not repopulate
+            // `/ps` or the live footer. A cold resume may subsequently receive genuinely live
+            // buffered events; replay-only callers finalize once more after their event buffer.
+            self.finalize_replayed_process_tracking();
         }
     }
 
@@ -841,6 +852,17 @@ impl ChatWidget {
             item @ ThreadItemPayload::CommandExecution {
                 status: codex_app_server_protocol::CommandExecutionStatus::InProgress,
                 ..
+            } if from_replay
+                && replay_kind
+                    .is_some_and(|replay_kind| !replay_kind.preserves_live_processes()) =>
+            {
+                // A replay-only command cannot still own a process. Materialize the saved start
+                // as an active cell so the replay boundary can finalize it into audit history.
+                self.handle_command_execution_started_now(item);
+            }
+            item @ ThreadItemPayload::CommandExecution {
+                status: codex_app_server_protocol::CommandExecutionStatus::InProgress,
+                ..
             } => self.on_command_execution_started(
                 item,
                 render_source,
@@ -963,7 +985,11 @@ impl ChatWidget {
             ThreadItemPayload::Sleep(_) => {}
         }
 
-        if matches!(replay_kind, Some(ReplayKind::ThreadSnapshot)) && turn_id.is_empty() {
+        if matches!(
+            replay_kind,
+            Some(ReplayKind::ThreadSnapshot | ReplayKind::ReplayOnlyThreadSnapshot)
+        ) && turn_id.is_empty()
+        {
             self.request_redraw();
         }
     }

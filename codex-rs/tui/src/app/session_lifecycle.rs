@@ -942,9 +942,21 @@ impl App {
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
         }
+        let replay_kind = if is_replay_only {
+            ReplayKind::ReplayOnlyThreadSnapshot
+        } else {
+            ReplayKind::ThreadSnapshot
+        };
         self.save_dot_bookmark();
         let rendered = self
-            .render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
+            .render_thread_snapshot(
+                tui,
+                app_server,
+                thread_id,
+                snapshot,
+                !is_replay_only,
+                replay_kind,
+            )
             .await;
         // Rendering can fail to clear the terminal after installing the destination.
         self.recap = recap;
