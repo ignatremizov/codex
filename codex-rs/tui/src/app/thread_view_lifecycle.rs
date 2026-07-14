@@ -143,6 +143,7 @@ impl App {
         thread_id: ThreadId,
         snapshot: ThreadEventSnapshot,
         resume_restored_queue: bool,
+        replay_kind: ReplayKind,
     ) -> Result<()> {
         let retain_side_view = self.side_retention_enabled(tui);
         let preserve_screen = self.prepare_screen_for_selection(tui, thread_id);
@@ -198,9 +199,17 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        self.replay_thread_snapshot(snapshot, resume_restored_queue);
-        self.app_event_tx
-            .send(AppEvent::RestoreBackgroundTerminals(thread_id));
+        let replay_kind = if self.chat_widget.is_external_writer_view() {
+            ReplayKind::ThreadSnapshot
+        } else {
+            replay_kind
+        };
+        self.replay_thread_snapshot_with_kind(snapshot, resume_restored_queue, replay_kind);
+        if replay_kind == ReplayKind::ThreadSnapshot {
+            self.chat_widget
+                .event_sender()
+                .send(AppEvent::RestoreBackgroundTerminals(thread_id));
+        }
         self.adopt_selected_permission_profile();
         archived_thread::show_cached_read_only_thread(self, thread_id);
         if retain_side_view {

@@ -3343,6 +3343,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 other,
                 snapshot,
                 /*resume_restored_queue*/ false,
+                ReplayKind::ThreadSnapshot,
             )
             .await?;
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -8069,6 +8070,7 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
         thread_id,
         snapshot,
         /*resume_restored_queue*/ false,
+        ReplayKind::ThreadSnapshot,
     )
     .await?;
     loop {
@@ -10596,6 +10598,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
             input_state: None,
         },
         /*resume_restored_queue*/ false,
+        ReplayKind::ThreadSnapshot,
     )
     .await?;
     assert_ne!(app.pending_thread_switch_resets, 0);

@@ -743,9 +743,19 @@ impl App {
             && let Some(snapshot) = self.snapshot_for_replay(id).await
         {
             self.recap.seed_from_turns(&snapshot.turns, Instant::now());
+            let replay_kind = if self.thread_unavailable(id) {
+                ReplayKind::ReplayOnlyThreadSnapshot
+            } else {
+                ReplayKind::ThreadSnapshot
+            };
             if let Err(err) = self
                 .render_thread_snapshot(
-                    tui, app_server, id, snapshot, /*resume_restored_queue*/ false,
+                    tui,
+                    app_server,
+                    id,
+                    snapshot,
+                    /*resume_restored_queue*/ false,
+                    replay_kind,
                 )
                 .await
             {
