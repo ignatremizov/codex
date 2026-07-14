@@ -1896,6 +1896,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                 other,
                 snapshot,
                 /*resume_restored_queue*/ false,
+                ReplayKind::ThreadSnapshot,
             )
             .await?;
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -8666,6 +8667,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
             active_turn_timing: None,
         },
         /*resume_restored_queue*/ false,
+        ReplayKind::ThreadSnapshot,
     )
     .await?;
     assert_eq!(app.pending_thread_switch_resets, 1);

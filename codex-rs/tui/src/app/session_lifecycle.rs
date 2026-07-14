@@ -951,8 +951,20 @@ impl App {
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
         }
-        self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
-            .await?;
+        let replay_kind = if is_replay_only {
+            ReplayKind::ReplayOnlyThreadSnapshot
+        } else {
+            ReplayKind::ThreadSnapshot
+        };
+        self.render_thread_snapshot(
+            tui,
+            app_server,
+            thread_id,
+            snapshot,
+            !is_replay_only,
+            replay_kind,
+        )
+        .await?;
         if let Some(old) = previous_thread_id
             && old != thread_id
             && self.abandoned_side_threads.contains(&old)
@@ -1018,6 +1030,7 @@ impl App {
         thread_id: ThreadId,
         snapshot: ThreadEventSnapshot,
         resume_restored_queue: bool,
+        replay_kind: ReplayKind,
     ) -> Result<()> {
         let retain_side_view = self.side_retention_enabled(tui);
         let side_parent = |id| {
@@ -1085,9 +1098,17 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        self.replay_thread_snapshot(snapshot, resume_restored_queue);
-        self.app_event_tx
-            .send(AppEvent::RestoreBackgroundTerminals(thread_id));
+        // A foreign writer keeps the live terminal lifecycle in its read-only view.
+        let replay_kind = if self.chat_widget.is_external_writer_view() {
+            ReplayKind::ThreadSnapshot
+        } else {
+            replay_kind
+        };
+        self.replay_thread_snapshot_with_kind(snapshot, resume_restored_queue, replay_kind);
+        if replay_kind == ReplayKind::ThreadSnapshot {
+            self.app_event_tx
+                .send(AppEvent::RestoreBackgroundTerminals(thread_id));
+        }
         if let Some(thread_id) = self.chat_widget.thread_id()
             && let Some(active) = self
                 .chat_widget
