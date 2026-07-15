@@ -395,7 +395,9 @@ async fn managed_force_shutdown_exits_with_blocked_rollout_writer() -> Result<()
     let config = std::fs::read_to_string(&config_path)?;
     std::fs::write(
         config_path,
-        format!("{config}\n[features.multi_agent_v2]\nenabled = true\n"),
+        format!(
+            "{config}\n[features.multi_agent_v2]\nenabled = true\nmessage_delivery = \"encrypted\"\n"
+        ),
     )?;
     let socket_path = home.path().join("control/server.sock");
     let mut server = spawn_server(home.path(), &socket_path)?;
@@ -458,7 +460,7 @@ async fn managed_restart_preserves_child_result_received_during_drain() -> Resul
                     "spawn-child",
                     "collaboration",
                     "spawn_agent",
-                    r#"{"task_name":"child","message":"Return the report","fork_turns":"none"}"#,
+                    r#"{"task_name":"child","message":"Return the report","task_message":"Return the report","fork_turns":"none"}"#,
                 ),
                 responses::ev_completed("spawn-child"),
             ]),
@@ -940,7 +942,9 @@ async fn wait_for_requests(
     mock: &core_test_support::streaming_sse::StreamingSseServer,
     count: usize,
 ) -> Result<()> {
-    timeout(Duration::from_secs(5), mock.wait_for_request_count(count)).await?;
+    timeout(Duration::from_secs(5), mock.wait_for_request_count(count))
+        .await
+        .with_context(|| format!("model did not receive request {count}"))?;
     Ok(())
 }
 

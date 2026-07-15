@@ -544,8 +544,8 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         vec![StreamingSseChunk {
             gate: None,
             body: patch_response(
-            "patch-first",
-            "*** Begin Patch\n*** Add File: before.txt\n+root\n*** Add File: nested/before.txt\n+nested\n*** End Patch",
+                "patch-first",
+                "*** Begin Patch\n*** Add File: before.txt\n+root\n*** Add File: nested/before.txt\n+nested\n*** End Patch",
             ),
         }],
         vec![StreamingSseChunk {
@@ -706,7 +706,8 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     let request: serde_json::Value = serde_json::from_slice(&requests[2])?;
     let items = request["input"].as_array().expect("model input array");
     assert_eq!(
-        items.iter()
+        items
+            .iter()
             .filter(|item| item["type"] == "message" && item["role"] == "user")
             .filter_map(|item| item["content"].as_array())
             .flatten()
@@ -1014,7 +1015,7 @@ async fn cancelled_spawn_discards_provisional_child(caller: SpawnCaller) -> anyh
         ),
         SpawnCaller::NativeV2 => (
             "collaboration",
-            json!({"message":"child startup task", "task_name":"worker", "fork_turns":"all"}),
+            json!({"message":"child startup task", "task_message":"child startup task", "task_name":"worker", "fork_turns":"all"}),
         ),
     };
     responses::mount_sse_once(

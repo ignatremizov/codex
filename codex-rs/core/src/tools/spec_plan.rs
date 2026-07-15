@@ -1514,6 +1514,12 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             .multi_agent_v2
             .expose_spawn_agent_service_tier;
         if multi_agent_v2_enabled(turn_context) {
+            let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
+            let message_delivery = if v3 {
+                crate::config::MultiAgentMessageDelivery::Encrypted
+            } else {
+                turn_context.config.multi_agent_v2.message_delivery
+            };
             let model_messages = ResolvedModelMessages::from_model(context.model_info);
             let spawn_agent_description =
                 model_messages.multi_agent_tool_description_override("spawn_agent");
@@ -1575,6 +1581,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .multi_agent_v2
                                 .usage_hint_text
                                 .clone(),
+                            message_delivery,
                         },
                         spawn_agent_description.map(str::to_owned),
                     ),
@@ -1587,7 +1594,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 native_review,
             );
             if !turn_context.config.multi_agent_v2.disable_direct_message {
-                let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
                 let send_message_description = if v3 {
                     Some(
                         "Send a message to an agent. An idle worker starts a new turn in its existing conversation. Messages to /root follow its wake policy.",
@@ -1597,7 +1603,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 };
                 registry.register_trusted_with_native_review(
                     multi_agent_v2_handler(
-                        SendMessageHandlerV2,
+                        SendMessageHandlerV2::new(message_delivery),
                         tool_namespace,
                         send_message_description,
                     ),
@@ -1607,7 +1613,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 if !v3 {
                     registry.register_trusted_with_native_review(
                         multi_agent_v2_handler(
-                            FollowupTaskHandlerV2,
+                            FollowupTaskHandlerV2::new(message_delivery),
                             tool_namespace,
                             model_messages.multi_agent_tool_description_override("followup_task"),
                         ),
@@ -1671,6 +1677,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     expose_spawn_agent_model_overrides: true,
                     expose_service_tier,
                     usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
+                    message_delivery: turn_context.config.multi_agent_v2.message_delivery,
                 }),
                 exposure,
             );

@@ -92,7 +92,12 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let mut args = json!({ "message": "hello", "task_name": "worker", "fork_turns": "none" });
+    let mut args = json!({
+        "message": "hello",
+        "task_message": "hello",
+        "task_name": "worker",
+        "fork_turns": "none",
+    });
     if different_root_tier.is_some() {
         args["service_tier"] = json!(tier);
         args["fork_turns"] = json!("all");
@@ -182,6 +187,23 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
             }),
         )
         .await?;
+    let after_spawn = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.wait_for_request(/*connection_index*/ 0, /*request_index*/ 2),
+    )
+    .await
+    .context("root should receive the spawn result")?
+    .body_json();
+    let output = after_spawn["input"]
+        .as_array()
+        .context("root follow-up input")?
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "spawn-worker")
+        .and_then(|item| item["output"].as_str())
+        .context("worker spawn output")?;
+    let receipt: Value = serde_json::from_str(output)
+        .with_context(|| format!("worker spawn was not accepted: {output}"))?;
+    assert_eq!(receipt, json!({"task_name": "/root/worker"}));
     let child_thread_id =
         tokio::time::timeout(Duration::from_secs(5), created_threads.recv()).await??;
     let child = test.thread_manager.get_thread(child_thread_id).await?;

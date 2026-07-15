@@ -31,7 +31,7 @@ async fn bedrock_catalog_selects_v2_and_rejects_unadvertised_flex(
                     CALL_ID,
                     "collaboration",
                     "spawn_agent",
-                    r#"{"message":"Do the task","task_name":"worker","service_tier":"flex"}"#,
+                    r#"{"message":"Do the task","task_message":"Do the task","task_name":"worker","service_tier":"flex"}"#,
                 ),
                 responses::ev_completed("spawn"),
             ]),
@@ -67,12 +67,11 @@ async fn bedrock_catalog_selects_v2_and_rejects_unadvertised_flex(
     );
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
-    let declarations = requests[0].inputs_of_type("additional_tools");
+    assert!(requests[0].inputs_of_type("additional_tools").is_empty());
+    let declarations = requests[0].body_json();
     for tool in ["spawn_agent", "followup_task"] {
         assert!(
-            declarations
-                .iter()
-                .any(|item| responses::namespace_child_tool(item, "collaboration", tool).is_some()),
+            responses::namespace_child_tool(&declarations, "collaboration", tool).is_some(),
             "default Bedrock catalog should expose collaboration.{tool}",
         );
     }

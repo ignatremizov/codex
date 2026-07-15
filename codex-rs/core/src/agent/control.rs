@@ -9,7 +9,6 @@ use crate::agent::types::AgentMetadata;
 use crate::agent::types::LiveAgent;
 use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
-use crate::agent_communication::MessageDelivery;
 use crate::config::Config;
 use crate::config::RolloutBudgetConfig;
 use crate::context::ContextualUserFragment;
@@ -45,6 +44,7 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
+#[cfg(test)]
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::ReadThreadParams;
 use codex_user_input::ResolvedUserInput;
@@ -52,7 +52,6 @@ use futures::StreamExt;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Weak;
-use tracing::Instrument;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -147,7 +146,24 @@ impl LocalAgentControl {
         start_options: TurnStartOptions,
     ) -> CodexResult<String> {
         let state = self.runtime.upgrade()?;
+        let submission = self.runtime.registry.mailbox_submission(agent_id);
         let thread = state.get_thread(agent_id).await?;
+        let _submission_permit = Arc::clone(&submission.semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|err| {
+                CodexErr::Fatal(format!("mailbox submission semaphore closed: {err}"))
+            })?;
+        let current_thread = state.get_thread(agent_id).await?;
+        if !Arc::ptr_eq(&thread, &current_thread)
+            || !self
+                .runtime
+                .registry
+                .submission_is_current(agent_id, &submission)
+        {
+            return Err(CodexErr::ThreadNotFound(agent_id));
+        }
+        let last_task_message = non_empty_task_message(render_input_preview(&input));
         let result = match thread
             .start_or_steer_resolved_turn(
                 TurnInputRequest::<ResolvedUserInput>::user_input(input).on_start(start_options),
@@ -168,32 +184,17 @@ impl LocalAgentControl {
             )),
             Err(err) => Err(err),
         };
-        self.handle_thread_request_result(agent_id, &state, result)
-            .await
-    }
-
-    pub(crate) async fn send_inter_agent_communication(
-        &self,
-        agent_id: ThreadId,
-        communication: InterAgentCommunication,
-        agent_communication_context: AgentCommunicationContext,
-        start_options: TurnStartOptions,
-    ) -> CodexResult<String> {
-        let state = self.runtime.upgrade()?;
-        if communication.trigger_turn {
-            let thread = state.get_thread(agent_id).await?;
-            thread
-                .ensure_execution_capacity_for_turn_start(self)
-                .await?;
+        let result = self
+            .handle_thread_request_result(agent_id, &state, &thread, result)
+            .await;
+        if result.is_ok() {
+            self.runtime.registry.update_last_task_message(
+                agent_id,
+                &submission,
+                last_task_message,
+            );
         }
-        self.send_inter_agent_communication_after_capacity_check(
-            agent_id,
-            &state,
-            communication,
-            agent_communication_context,
-            start_options,
-        )
-        .await
+        result
     }
 
     pub(crate) async fn emit_sub_agent_activity(
@@ -246,110 +247,17 @@ impl LocalAgentControl {
         Ok(())
     }
 
-    async fn send_inter_agent_communication_after_capacity_check(
-        &self,
-        agent_id: ThreadId,
-        state: &Arc<ThreadManagerState>,
-        communication: InterAgentCommunication,
-        context: AgentCommunicationContext,
-        start_options: TurnStartOptions,
-    ) -> CodexResult<String> {
-        self.submit_inter_agent_communication(
-            agent_id,
-            state,
-            communication,
-            context,
-            start_options,
-        )
-        .await
-    }
-
-    async fn submit_inter_agent_communication(
-        &self,
-        agent_id: ThreadId,
-        state: &Arc<ThreadManagerState>,
-        communication: InterAgentCommunication,
-        context: AgentCommunicationContext,
-        start_options: TurnStartOptions,
-    ) -> CodexResult<String> {
-        let terminal_result = context.kind == AgentCommunicationKind::Result;
-        let publish = || {
-            Some(MessageDelivery::publish(
-                &context,
-                state.extensions.message_lifecycle_contributors(),
-                terminal_result.then_some(&self.runtime.unconfirmed_results),
-            ))
-        };
-        let log_content = crate::agent_communication::send_log_content(&communication);
-        let (thread, guard) = {
-            // Choose the loaded submission queue or the eviction mailbox while reload is fenced.
-            let threads = state.threads.read().await;
-            let thread = threads.get(&agent_id);
-            let guard = thread
-                .filter(|_| terminal_result)
-                .and_then(|thread| Arc::clone(&thread.residency_gate).try_read_owned().ok());
-            if !communication.trigger_turn
-                && (thread.is_none() || (terminal_result && guard.is_none()))
-            {
-                // A reporting child already holds membership until it publishes the result.
-                let _membership = (!terminal_result)
-                    .then(|| self.runtime.admit_start())
-                    .transpose()?;
-                if thread.is_none() {
-                    self.runtime.ensure_agent_known(agent_id)?;
-                }
-                let submission_id = Uuid::now_v7().to_string();
-                self.runtime.mailboxes.enqueue(
-                    agent_id,
-                    Some(submission_id.clone()),
-                    vec![crate::PendingAgentMessage::new(communication, publish())],
-                )?;
-                drop(threads);
-                crate::agent_communication::emit_agent_communication_send(
-                    &submission_id,
-                    &context,
-                    log_content.as_deref(),
-                    agent_id,
-                );
-                return Ok(submission_id);
-            }
-            (
-                thread.cloned().ok_or(CodexErr::ThreadNotFound(agent_id))?,
-                guard,
-            )
-        };
-        let guard = match guard {
-            Some(guard) => {
-                self.runtime.touch_v2_recipient(&thread);
-                Some(guard)
-            }
-            None => self.runtime.pin_v2_residency(&thread).await?,
-        };
-        let delivery = publish();
-        let result = submit_loaded_agent_communication(
-            agent_id,
-            communication,
-            context,
-            log_content.as_deref(),
-            start_options,
-            |op, parent_turn_id, root_turn_id| {
-                state.send_pinned_op(&thread, op, parent_turn_id, root_turn_id, guard, delivery)
-            },
-        )
-        .await;
-        self.handle_thread_request_result(agent_id, state, result)
-            .await
-    }
-
     /// Interrupt the current task for an existing agent thread.
     pub(crate) async fn interrupt_agent(&self, agent_id: ThreadId, op: Op) -> CodexResult<String> {
         let state = self.runtime.upgrade()?;
+        let thread = state.get_thread(agent_id).await?;
         self.handle_thread_request_result(
             agent_id,
             &state,
+            &thread,
             state
-                .send_op(
-                    agent_id, op, /*parent_turn_id*/ None, /*root_turn_id*/ None,
+                .send_op_to_thread(
+                    &thread, op, /*parent_turn_id*/ None, /*root_turn_id*/ None,
                     /*message_delivery*/ None,
                 )
                 .await,
@@ -361,13 +269,17 @@ impl LocalAgentControl {
         &self,
         agent_id: ThreadId,
         state: &Arc<ThreadManagerState>,
+        thread: &Arc<crate::codex_thread::CodexThread>,
         result: CodexResult<T>,
     ) -> CodexResult<T> {
         if result
             .as_ref()
             .is_err_and(|err| matches!(err.details(), CodexErrorDetails::InternalAgentDied))
+            && state
+                .remove_thread_if_matches(&agent_id, thread)
+                .await
+                .is_some()
         {
-            let _ = state.remove_thread(&agent_id).await;
             self.forget_v2_residency(agent_id);
             self.runtime.registry.release_spawned_thread(agent_id);
         }
@@ -619,6 +531,7 @@ impl LocalAgentControl {
             agent_path,
             agent_nickname,
             agent_role,
+            last_task_message: None,
         })
     }
 
@@ -735,27 +648,30 @@ fn agent_matches_prefix(agent_path: Option<&AgentPath>, prefix: &AgentPath) -> b
     })
 }
 
-pub(crate) fn render_input_preview(input: &[UserInput]) -> String {
+pub(crate) fn render_input_preview(input: &[ResolvedUserInput]) -> String {
     input
         .iter()
         .map(|item| match item {
-            UserInput::Text { text, .. } => text.clone(),
-            UserInput::Image { .. } => "[image]".to_string(),
-            UserInput::LocalImage { path, .. } => {
+            ResolvedUserInput::Text { text, .. } => text.clone(),
+            ResolvedUserInput::Image { .. } => "[image]".to_string(),
+            ResolvedUserInput::LocalImage { path, .. } => {
                 format!("[local_image:{}]", path.display())
             }
-            UserInput::Audio { .. } => "[audio]".to_string(),
-            UserInput::LocalAudio { path } => {
+            ResolvedUserInput::Audio { .. } => "[audio]".to_string(),
+            ResolvedUserInput::LocalAudio { path, .. } => {
                 format!("[local_audio:{}]", path.display())
             }
-            UserInput::Skill { name, path, .. } => {
+            ResolvedUserInput::Skill { name, path, .. } => {
                 format!("[skill:${name}]({})", path.display())
             }
-            UserInput::Mention { name, path, .. } => format!("[mention:${name}]({path})"),
-            _ => "[input]".to_string(),
+            ResolvedUserInput::Mention { name, path, .. } => format!("[mention:${name}]({path})"),
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn non_empty_task_message(message: String) -> Option<String> {
+    (!message.is_empty()).then_some(message)
 }
 
 fn thread_spawn_depth(session_source: &SessionSource) -> Option<i32> {
@@ -765,43 +681,6 @@ fn thread_spawn_depth(session_source: &SessionSource) -> Option<i32> {
     }
 }
 
-/// Share loaded-recipient submission while callers retain residency and failure handling.
-async fn submit_loaded_agent_communication<F>(
-    agent_id: ThreadId,
-    communication: InterAgentCommunication,
-    context: AgentCommunicationContext,
-    log_content: Option<&str>,
-    start_options: TurnStartOptions,
-    submit: impl FnOnce(Op, Option<String>, Option<String>) -> F,
-) -> CodexResult<String>
-where
-    F: std::future::Future<Output = CodexResult<String>>,
-{
-    let (parent_turn_id, root_turn_id) = if communication.trigger_turn {
-        (
-            start_options.parent_turn_id.clone(),
-            start_options.root_turn_id.clone(),
-        )
-    } else {
-        (None, None)
-    };
-    let submission_id = submit(
-        Op::InterAgentCommunication {
-            communication,
-            start_options,
-        },
-        parent_turn_id,
-        root_turn_id,
-    )
-    .await?;
-    crate::agent_communication::emit_agent_communication_send(
-        &submission_id,
-        &context,
-        log_content,
-        agent_id,
-    );
-    Ok(submission_id)
-}
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;
