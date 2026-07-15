@@ -5,6 +5,7 @@ use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_core::TurnStartOptions;
+use codex_core::config::MultiAgentMessageDelivery;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::models::ContentItem;
@@ -460,6 +461,7 @@ async fn cyber_access_program_is_inherited_by_child_turns() -> Result<()> {
                         .features
                         .enable(Feature::MultiAgentV2)
                         .expect("enable v2 tools");
+                    config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::Encrypted;
                 }
             })
             .build_with_auto_env(&server)
@@ -657,8 +659,13 @@ async fn saved_daybreak_rejection_records_child_input(
                 "spawn-worker",
                 "collaboration",
                 "spawn_agent",
-                &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
-                    .to_string(),
+                &json!({
+                    "task_name": "worker",
+                    "message": "inspect",
+                    "task_message": "inspect",
+                    "fork_turns": "none",
+                })
+                .to_string(),
             )
         } else {
             responses::ev_assistant_message("done", "Done.")
@@ -829,8 +836,13 @@ async fn saved_daybreak_uses_existing_websocket_requests() -> Result<()> {
                     "spawn-worker",
                     "collaboration",
                     "spawn_agent",
-                    &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
-                        .to_string(),
+                    &json!({
+                        "task_name": "worker",
+                        "message": "inspect",
+                        "task_message": "inspect",
+                        "fork_turns": "none",
+                    })
+                    .to_string(),
                 ),
                 responses::ev_completed("parent-spawn"),
             ],
@@ -991,6 +1003,7 @@ async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     let mut spawn = json!({"message": "inspect the repository", "model": child_model});
     if is_v2 {
         spawn["task_name"] = json!("worker");
+        spawn["task_message"] = json!("inspect the repository");
         spawn["fork_turns"] = json!("none");
     }
     let summary = json!({"type": "response.output_item.done", "item": {

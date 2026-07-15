@@ -1807,6 +1807,12 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             .features
             .enabled(Feature::HideModelCatalogInContext);
         if multi_agent_v2_enabled(turn_context) {
+            let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
+            let message_delivery = if v3 {
+                crate::config::MultiAgentMessageDelivery::Encrypted
+            } else {
+                turn_context.config.multi_agent_v2.message_delivery
+            };
             let model_messages = ResolvedModelMessages::from_model(context.model_info);
             let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
             let disable_direct_message = turn_context.config.multi_agent_v2.disable_direct_message;
@@ -1916,6 +1922,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .multi_agent_v2
                                 .usage_hint_text
                                 .clone(),
+                            message_delivery,
                         },
                         description("spawn_agent").map(str::to_owned),
                     ),
@@ -1929,7 +1936,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             if !disable_direct_message {
                 registry.register_trusted_with_native_review(
                     multi_agent_v2_handler(
-                        SendMessageHandlerV2,
+                        SendMessageHandlerV2::new(message_delivery),
                         tool_namespace,
                         description("send_message"),
                     ),
@@ -1939,7 +1946,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 if !v3 {
                     registry.register_trusted_with_native_review(
                         multi_agent_v2_handler(
-                            FollowupTaskHandlerV2,
+                            FollowupTaskHandlerV2::new(message_delivery),
                             tool_namespace,
                             model_messages.multi_agent_tool_description_override("followup_task"),
                         ),
@@ -2009,6 +2016,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     expose_environment_ids: false,
                     expose_service_tier,
                     usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
+                    message_delivery: turn_context.config.multi_agent_v2.message_delivery,
                 }),
                 exposure,
             );

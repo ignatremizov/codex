@@ -2,6 +2,7 @@ use anyhow::Result;
 use codex_analytics::AnalyticsEventsClient;
 use codex_core::TurnInputRequest;
 use codex_core::config::AgentRoleConfig;
+use codex_core::config::MultiAgentMessageDelivery;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::models::PermissionProfile;
@@ -173,6 +174,7 @@ fn configure_multi_agent_v2_with_role(
             nickname_candidates: None,
         },
     );
+    config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::Encrypted;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -806,6 +808,19 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
                 .expect("enable test feature");
         }
         config.multi_agent_v2.max_concurrent_threads_per_session = 4;
+        // Both the root and its reloaded descendants use the fixture's inline task messages.
+        config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::Plaintext;
+        let user_config = toml::from_str(
+            r#"
+[features.multi_agent_v2]
+message_delivery = "plaintext"
+"#,
+        )
+        .expect("plaintext multi-agent config should parse");
+        config.config_layer_stack = config
+            .config_layer_stack
+            .with_user_config(&config.codex_home.join("config.toml"), user_config)
+            .expect("plaintext multi-agent config should be valid");
     };
     let initial = test_codex()
         .with_config(move |config| {
@@ -887,11 +902,15 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
         .await;
     let mut created = initial.thread_manager.subscribe_thread_created();
     initial.submit_turn("start the team").await?;
-    let mut next_child =
-        async || tokio::time::timeout(Duration::from_secs(10), created.recv()).await;
-    let worker = next_child().await??;
-    let first = next_child().await??;
-    let second = next_child().await??;
+    let mut next_child = async |task_name: &str| {
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 10), created.recv())
+            .await
+            .with_context(|| format!("timed out waiting for {task_name} to spawn"))?
+            .with_context(|| format!("failed to receive thread creation for {task_name}"))
+    };
+    let worker = next_child("worker").await?;
+    let first = next_child("first").await?;
+    let second = next_child("second").await?;
     for id in [first, second, worker] {
         let child = initial.thread_manager.get_thread(id).await?;
         wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;

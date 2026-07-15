@@ -5,6 +5,7 @@ use crate::suite::abort_lifecycle::AbortGate;
 use crate::suite::settings_commits::COMMITTED_MODEL;
 use crate::suite::settings_commits::PauseAfterCommit;
 use codex_core::config::Config;
+use codex_core::config::MultiAgentMessageDelivery;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
@@ -67,7 +68,7 @@ async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Resu
                 None,
                 vec![call(
                     "spawn_agent",
-                    r#"{"task_name":"worker","message":"Work","fork_turns":"none"}"#,
+                    r#"{"task_name":"worker","message":"Work","task_message":"Work","fork_turns":"none"}"#,
                 )],
             ),
             chunk(Some(spawn_gate), vec![ev_completed("spawn")]),
@@ -517,7 +518,10 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
             config.features.enable(Feature::Collab).unwrap();
             config.features.enable(Feature::MultiAgentV2).unwrap();
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
+            // All queued mail may already be visible when the resumed worker waits.
+            config.multi_agent_v2.min_wait_timeout_ms = 1;
             config.multi_agent_v2.hide_spawn_agent_metadata = true;
+            config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::Encrypted;
         })
         .build_with_auto_env(&server)
         .await?;
@@ -597,7 +601,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
         })
         .await?;
     entered_rx.await?;
-    mount_root_collaboration_call(
+    let followup = mount_root_collaboration_call(
         &server,
         "drain the note",
         "followup",
@@ -641,7 +645,11 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
     .await;
     test.submit_turn("drain the note").await?;
     ThreadIdle::wait(&test.codex).await;
-    mount_root_collaboration_call(
+    assert_eq!(
+        followup.function_call_output_text("followup").as_deref(),
+        Some("")
+    );
+    let after_followup = mount_root_collaboration_call(
         &server,
         "send after followup",
         "after-followup",
@@ -651,6 +659,12 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
     .await;
     test.submit_turn("send after followup").await?;
     ThreadIdle::wait(&test.codex).await;
+    assert_eq!(
+        after_followup
+            .function_call_output_text("after-followup")
+            .as_deref(),
+        Some("")
+    );
     release_tx.send(())?;
     wait_for_event(&resumed, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     ThreadIdle::wait(&resumed).await;
