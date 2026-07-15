@@ -84,8 +84,8 @@ async fn native_child_inherits_environments_attached_during_one_tool_call() -> R
     let mcp = tokio::spawn(async move { axum::serve(listener, router).await });
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
-        .enable_feature(Feature::MultiAgentV2)
         .enable_feature(Feature::UnifiedExec)
+        .with_extra_config("[features.multi_agent_v2]\nenabled = true\nmessage_delivery = \"plaintext\"")
         .with_sandbox_mode("danger-full-access")
         .with_extra_config(&format!(
             "[mcp_servers.workspaces]\nurl = \"{url}/mcp\"\nrequired = true\ndefault_tools_approval_mode = \"approve\""
@@ -186,7 +186,8 @@ async fn native_child_inherits_environments_attached_during_one_tool_call() -> R
         .await?;
 
     let (call, reply) = timeout(TIMEOUT, calls.recv())
-        .await?
+        .await
+        .context("worker did not reach its MCP selection call")?
         .context("child MCP call")?;
     let caller = &call["_meta"]["x-codex-turn-metadata"];
     let child = caller["thread_id"].as_str().context("calling thread ID")?;

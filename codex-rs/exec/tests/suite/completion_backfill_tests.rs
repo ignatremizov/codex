@@ -102,7 +102,8 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
             "-c",
             "features.multi_agent=true",
             "-c",
-            "features.multi_agent_v2=true",
+            // This fixture sends an encrypted spawn message without a visible audit prompt.
+            "features.multi_agent_v2={ enabled = true, message_delivery = \"encrypted\" }",
             "-c",
             "features.enable_request_compression=false",
         ])
