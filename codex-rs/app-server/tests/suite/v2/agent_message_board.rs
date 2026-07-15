@@ -110,8 +110,8 @@ async fn board_tools_share_multi_agent_namespace(
         return Ok(());
     }
 
-    // Reuse the real WebSocket server to exercise the detached executable's callback.
-    // Its second agent is a native child, so ordinary direct-input injection is forbidden.
+    // Reuse the real WebSocket server to exercise delivery from the detached
+    // executable to a native child through the board's callback.
     let (mut app_process, address) = websocket::spawn_websocket_server(codex_home.path()).await?;
     let mut ws = websocket::connect_websocket(address).await?;
     websocket::send_initialize_request(&mut ws, /*id*/ 1, "board-notifications").await?;
@@ -170,7 +170,7 @@ async fn board_tools_share_multi_agent_namespace(
                     "spawn-notification-recipient",
                     namespace,
                     "spawn_agent",
-                    r#"{"task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
+                    r#"{"task_name":"worker","message":"Say ready.","task_message":"Say ready.","fork_turns":"none"}"#,
                 ),
                 responses::ev_completed("spawn-recipient"),
             ]),
@@ -314,7 +314,7 @@ async fn board_tools_share_multi_agent_namespace(
                     "consume-notification",
                     namespace,
                     "followup_task",
-                    r#"{"target":"/root/worker","message":"Read the notification."}"#,
+                    r#"{"target":"/root/worker","message":"Read the notification.","task_message":"Read the notification."}"#,
                 ),
                 responses::ev_completed("resume-recipient"),
             ]),
