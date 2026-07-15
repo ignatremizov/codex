@@ -846,7 +846,12 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     skip_if_no_network!(Ok(()));
 
     let spawn_args = if multi_agent_v2 {
-        json!({"task_name": "worker", "message": "Inspect the example", "fork_turns": fork_turns})
+        json!({
+            "task_name": "worker",
+            "message": "Inspect the example",
+            "task_message": "Inspect the example",
+            "fork_turns": fork_turns,
+        })
     } else {
         json!({"message": "Inspect the example"})
     };
@@ -905,7 +910,7 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
         .enable_feature(Feature::StandaloneWebSearch)
         .with_root_config("web_search = \"live\"")
         .with_extra_config(&format!(
-            "[agents]\nmax_depth = 3\n[features.multi_agent_v2]\nenabled = {multi_agent_v2}"
+            "[agents]\nmax_depth = 3\nallow_history_forks = true\n[features.multi_agent_v2]\nenabled = {multi_agent_v2}"
         ))
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()

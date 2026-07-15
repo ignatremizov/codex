@@ -182,6 +182,8 @@ async fn start_active_tree(
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("enable multi-agent v2 for the suspension test");
+            config.multi_agent_v2.message_delivery =
+                codex_core::config::MultiAgentMessageDelivery::Encrypted;
         });
     if let Some(gate) = finishing {
         let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();

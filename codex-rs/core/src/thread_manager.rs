@@ -2091,7 +2091,11 @@ impl ThreadManager {
             .unwrap_or(&self.state.session_source);
         let source = self
             .state
-            .source_for_spawn(session_source, source_thread_id, source_rollout_path.as_deref())
+            .source_for_spawn(
+                session_source,
+                source_thread_id,
+                source_rollout_path.as_deref(),
+            )
             .await;
         let instructions = self
             .state
@@ -2447,6 +2451,24 @@ impl ThreadManagerState {
             .ok()
             .and_then(|thread| thread.rollout_path)
             .is_some_and(|path| same_rollout_source(&path, source_path))
+    }
+
+    pub(crate) async fn remove_thread_if_matches(
+        &self,
+        thread_id: &ThreadId,
+        expected: &Arc<CodexThread>,
+    ) -> Option<Arc<CodexThread>> {
+        let mut threads = self.threads.write().await;
+        if threads
+            .get(thread_id)
+            .is_some_and(|thread| Arc::ptr_eq(thread, expected))
+        {
+            threads.remove(thread_id).inspect(|thread| {
+                thread.session.services.mcp_runtime.revoke_ema();
+            })
+        } else {
+            None
+        }
     }
 
     pub(crate) async fn effective_multi_agent_version_for_spawn(

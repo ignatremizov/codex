@@ -109,34 +109,39 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let mut created = test.thread_manager.subscribe_thread_created();
     let mut child_id = None;
 
-    let (idle_tool, idle_arguments, wake_tool, wake_message) = if version == MultiAgentVersion::V3 {
+    let mut spawn_arguments = json!({
+        "task_name": "worker", "fork_turns": "none",
+        "message": "Check who owns the API migration."
+    });
+    let (idle_tool, idle_arguments, wake_tool, wake_arguments) = if version == MultiAgentVersion::V3
+    {
         (
             "list_agents",
             json!({"path_prefix": "/root/worker"}),
             "send_message",
-            "Continue the migration using the new API.",
+            json!({"target": "worker", "message": "Continue the migration using the new API."}),
         )
     } else {
+        spawn_arguments["task_message"] = spawn_arguments["message"].clone();
         (
             "send_message",
-            json!({"target": "worker", "message": "Use the new API for the migration."}),
+            json!({"target": "worker", "message": "Use the new API for the migration.",
+                "task_message": "Use the new API for the migration."}),
             "followup_task",
-            "Continue the migration with the queued note.",
+            json!({"target": "worker", "message": "Continue the migration with the queued note.",
+                "task_message": "Continue the migration with the queued note."}),
         )
     };
     for (tool, arguments, answer) in [
         (
             "spawn_agent",
-            json!({
-                "task_name": "worker", "fork_turns": "none",
-                "message": "Check who owns the API migration."
-            }),
+            spawn_arguments,
             "Mira owns the API migration.",
         ),
         (idle_tool, idle_arguments, ""),
         (
             wake_tool,
-            json!({"target": "worker", "message": wake_message}),
+            wake_arguments,
             "I will continue with Mira using the new API.",
         ),
     ] {

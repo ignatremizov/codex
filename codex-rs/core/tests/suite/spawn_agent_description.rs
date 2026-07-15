@@ -5,6 +5,7 @@ use anyhow::Result;
 use codex_core::config::AgentRoleConfig;
 use codex_core::config::Config;
 use codex_features::Feature;
+use codex_features::MultiAgentMessageDelivery;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
 use codex_models_manager::manager::RefreshStrategy;
@@ -256,6 +257,7 @@ async fn spawn_model_catalog_is_bounded_and_error_lists_available_models(
                 )
                 .expect("configure world-state listing");
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
+            config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::Encrypted;
         })
         .build_with_auto_env(&server)
         .await?;
