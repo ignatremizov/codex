@@ -7,14 +7,17 @@ use codex_protocol::protocol::CollabAgentInteractionEndEvent;
 use codex_protocol::protocol::CollabAgentSpawnEndEvent;
 use codex_protocol::protocol::CollabCloseBeginEvent;
 use codex_protocol::protocol::CollabCloseEndEvent;
+use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::SubAgentActivityEvent;
 use codex_protocol::protocol::SubAgentActivityKind;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::collections::btree_map::Entry;
 
 use super::super::TraceReducer;
 use crate::model::AgentThreadId;
+use crate::model::ConversationItem;
 use crate::model::ConversationItemId;
 use crate::model::ConversationItemKind;
 use crate::model::ConversationPart;
@@ -34,7 +37,12 @@ pub(in crate::reducer) struct PendingAgentInteractionEdge {
     pub(in crate::reducer) source: TraceAnchor,
     pub(in crate::reducer) target_thread_id: String,
     pub(in crate::reducer) message_author: String,
+    /// User-facing audit content retained while this pending edge is merged.
     pub(in crate::reducer) message_content: String,
+    /// True when `message_content` is only a fallback copy of the transport content.
+    pub(in crate::reducer) message_content_from_delivery_match: bool,
+    /// Transport content used to correlate the sender-side tool with receiver-side history.
+    pub(in crate::reducer) delivery_match_content: String,
     /// Spawn-only fallback for children that fail before their task message is model-visible.
     pub(in crate::reducer) unresolved_spawn_thread_id: Option<String>,
     pub(in crate::reducer) started_at_unix_ms: i64,
@@ -62,6 +70,27 @@ pub(in crate::reducer) struct NativeToolDelivery {
     receiver_thread_id: AgentThreadId,
     activity_at_unix_ms: Option<i64>,
     wire_item_id: Option<ResponseItemId>,
+}
+
+struct InterAgentMessageFields {
+    author_agent_path: String,
+    recipient_agent_path: String,
+    delivery_match_content: String,
+    delivery_match_alternate_content: Option<String>,
+    audit_content: Option<String>,
+}
+
+struct InterAgentMessageItem {
+    thread_id: String,
+    author_agent_path: String,
+    delivery_match_content: String,
+    delivery_match_alternate_content: Option<String>,
+    audit_content: Option<String>,
+}
+
+struct InterAgentMessageTarget {
+    item_id: ConversationItemId,
+    audit_content: Option<String>,
 }
 
 /// Builds the stable edge id for the spawn relationship between two threads.
@@ -313,6 +342,14 @@ impl TraceReducer {
             };
             // The successful tool identifies the recipient even when it never samples again.
             // Keep acceptance on the history item. Only actual receiver inputs enrich this edge.
+            let mut message_content = tool
+                .raw_invocation_payload_id
+                .as_ref()
+                .and_then(|id| self.rollout.raw_payloads.get(id))
+                .map(|payload| self.payload_reader.read_json(payload))
+                .transpose()?
+                .as_ref()
+                .and_then(invocation_audit_content);
             let mut carried_item_ids = Vec::new();
             if let Some(wire_id) = delivery.wire_item_id {
                 let key = (receiver.clone(), wire_id);
@@ -322,6 +359,10 @@ impl TraceReducer {
                         .conversation_items
                         .get_mut(&receipt.item_id)
                         .context("accepted agent message missing from conversation items")?;
+                    if message_content.is_none() {
+                        message_content = inter_agent_message_fields(item)
+                            .and_then(|fields| fields.audit_content);
+                    }
                     item.produced_by.push(ProducerRef::InteractionEdge {
                         edge_id: edge_id.clone(),
                     });
@@ -343,6 +384,7 @@ impl TraceReducer {
                     tool_call_id: call_id.clone(),
                 },
                 target,
+                message_content,
                 started_at_unix_ms: tool.execution.started_at_unix_ms,
                 ended_at_unix_ms: delivery
                     .activity_at_unix_ms
@@ -416,6 +458,8 @@ impl TraceReducer {
             target_thread_id: child_thread_id.clone(),
             message_author,
             message_content: payload.prompt.clone(),
+            message_content_from_delivery_match: false,
+            delivery_match_content: payload.prompt.clone(),
             unresolved_spawn_thread_id: Some(child_thread_id),
             started_at_unix_ms: tool_call.execution.started_at_unix_ms,
             ended_at_unix_ms: Some(wall_time_unix_ms),
@@ -457,7 +501,9 @@ impl TraceReducer {
             },
             target_thread_id,
             message_author,
+            delivery_match_content: message_content.clone(),
             message_content,
+            message_content_from_delivery_match: false,
             unresolved_spawn_thread_id: None,
             started_at_unix_ms: tool_call.execution.started_at_unix_ms,
             ended_at_unix_ms,
@@ -512,6 +558,7 @@ impl TraceReducer {
             target: TraceAnchor::Thread {
                 thread_id: target_thread_id,
             },
+            message_content: None,
             started_at_unix_ms,
             ended_at_unix_ms,
             carried_item_ids: Vec::new(),
@@ -549,7 +596,9 @@ impl TraceReducer {
             source,
             target_thread_id: observed.parent_thread_id,
             message_author,
+            delivery_match_content: observed.message.clone(),
             message_content: observed.message,
+            message_content_from_delivery_match: false,
             unresolved_spawn_thread_id: None,
             started_at_unix_ms: observed.wall_time_unix_ms,
             ended_at_unix_ms: Some(observed.wall_time_unix_ms),
@@ -568,23 +617,24 @@ impl TraceReducer {
         if self.is_interaction_edge_target_item(item_id) {
             return Ok(());
         }
-        let Some((thread_id, message_author, message_content)) =
-            self.inter_agent_message_item(item_id)
-        else {
+        let Some(message_item) = self.inter_agent_message_item(item_id) else {
             return Ok(());
         };
         let Some(pending_index) = self
             .pending_agent_interaction_edges
             .iter()
             .position(|pending| {
-                pending.target_thread_id == thread_id
-                    && pending.message_author == message_author
-                    && pending.message_content == message_content
+                pending.target_thread_id == message_item.thread_id
+                    && pending.message_author == message_item.author_agent_path
+                    && (pending.delivery_match_content == message_item.delivery_match_content
+                        || message_item.delivery_match_alternate_content.as_deref()
+                            == Some(pending.delivery_match_content.as_str()))
             })
         else {
             return Ok(());
         };
-        let pending = self.pending_agent_interaction_edges.remove(pending_index);
+        let mut pending = self.pending_agent_interaction_edges.remove(pending_index);
+        apply_delivery_audit_content(&mut pending, message_item.audit_content);
         self.upsert_agent_interaction_edge_for_item(pending, item_id.clone())
     }
 
@@ -592,12 +642,14 @@ impl TraceReducer {
         &mut self,
         pending: PendingAgentInteractionEdge,
     ) -> Result<()> {
-        if let Some(item_id) = self.find_unlinked_inter_agent_message_item(
+        let mut pending = pending;
+        if let Some(target) = self.find_unlinked_inter_agent_message_item(
             &pending.target_thread_id,
             &pending.message_author,
-            &pending.message_content,
+            &pending.delivery_match_content,
         ) {
-            return self.upsert_agent_interaction_edge_for_item(pending, item_id);
+            apply_delivery_audit_content(&mut pending, target.audit_content);
+            return self.upsert_agent_interaction_edge_for_item(pending, target.item_id);
         }
 
         if let Some(existing) = self
@@ -610,6 +662,9 @@ impl TraceReducer {
                 || existing.target_thread_id != pending.target_thread_id
                 || existing.message_author != pending.message_author
                 || existing.message_content != pending.message_content
+                || existing.message_content_from_delivery_match
+                    != pending.message_content_from_delivery_match
+                || existing.delivery_match_content != pending.delivery_match_content
                 || existing.unresolved_spawn_thread_id != pending.unresolved_spawn_thread_id
             {
                 bail!(
@@ -641,6 +696,7 @@ impl TraceReducer {
     pub(in crate::reducer) fn resolve_pending_spawn_edge_fallbacks(&mut self) -> Result<()> {
         let pending_edges = std::mem::take(&mut self.pending_agent_interaction_edges);
         for pending in pending_edges {
+            let message_content = pending_edge_message_content(&pending);
             let Some(child_thread_id) = pending.unresolved_spawn_thread_id else {
                 continue;
             };
@@ -666,6 +722,7 @@ impl TraceReducer {
                 target: TraceAnchor::Thread {
                     thread_id: child_thread_id,
                 },
+                message_content,
                 started_at_unix_ms: pending.started_at_unix_ms,
                 ended_at_unix_ms: pending.ended_at_unix_ms,
                 carried_item_ids: Vec::new(),
@@ -680,6 +737,7 @@ impl TraceReducer {
         pending: PendingAgentInteractionEdge,
         target_item_id: ConversationItemId,
     ) -> Result<()> {
+        let message_content = pending_edge_message_content(&pending);
         self.upsert_interaction_edge(InteractionEdge {
             edge_id: pending.edge_id,
             kind: pending.kind,
@@ -687,6 +745,7 @@ impl TraceReducer {
             target: TraceAnchor::ConversationItem {
                 item_id: target_item_id.clone(),
             },
+            message_content,
             started_at_unix_ms: pending.started_at_unix_ms,
             ended_at_unix_ms: pending.ended_at_unix_ms,
             carried_item_ids: vec![target_item_id],
@@ -710,6 +769,18 @@ impl TraceReducer {
                 (Some(existing_ended), Some(edge_ended)) => Some(existing_ended.max(edge_ended)),
                 (None, ended) | (ended, None) => ended,
             };
+            match (&existing.message_content, edge.message_content) {
+                (Some(existing_message), Some(edge_message))
+                    if existing_message != &edge_message =>
+                {
+                    bail!(
+                        "interaction edge {} was observed with conflicting message content",
+                        edge.edge_id
+                    );
+                }
+                (None, Some(edge_message)) => existing.message_content = Some(edge_message),
+                (Some(_), Some(_)) | (Some(_), None) | (None, None) => {}
+            }
             extend_unique(&mut existing.carried_item_ids, edge.carried_item_ids);
             extend_unique(
                 &mut existing.carried_raw_payload_ids,
@@ -728,48 +799,46 @@ impl TraceReducer {
         &self,
         thread_id: &str,
         message_author: &str,
-        message_content: &str,
-    ) -> Option<ConversationItemId> {
+        delivery_match_content: &str,
+    ) -> Option<InterAgentMessageTarget> {
         self.rollout
             .threads
             .get(thread_id)?
             .conversation_item_ids
             .iter()
-            .find(|item_id| {
-                !self.is_interaction_edge_target_item(item_id)
-                    && self
-                        .inter_agent_message_item(item_id)
-                        .is_some_and(|(_, author, content)| {
-                            author == message_author && content == message_content
-                        })
+            .find_map(|item_id| {
+                if self.is_interaction_edge_target_item(item_id) {
+                    return None;
+                }
+                let message_item = self.inter_agent_message_item(item_id)?;
+                (message_item.author_agent_path == message_author
+                    && (message_item.delivery_match_content == delivery_match_content
+                        || message_item.delivery_match_alternate_content.as_deref()
+                            == Some(delivery_match_content)))
+                .then(|| InterAgentMessageTarget {
+                    item_id: item_id.clone(),
+                    audit_content: message_item.audit_content,
+                })
             })
-            .cloned()
     }
 
     fn inter_agent_message_item(
         &self,
         item_id: &ConversationItemId,
-    ) -> Option<(String, String, String)> {
+    ) -> Option<InterAgentMessageItem> {
         let item = self.rollout.conversation_items.get(item_id)?;
-        let delivery = item.agent_message.as_ref()?;
+        let fields = inter_agent_message_fields(item)?;
         let thread = self.rollout.threads.get(&item.thread_id)?;
-        if delivery.recipient != thread.agent_path {
+        if fields.recipient_agent_path != thread.agent_path {
             return None;
         }
-        let content = match item.body.parts.as_slice() {
-            [ConversationPart::Text { text }] => text,
-            [ConversationPart::Encoded { label, value }] if label == "encrypted_content" => value,
-            [
-                ConversationPart::Text { .. },
-                ConversationPart::Encoded { label, value },
-            ] if label == "encrypted_content" => value,
-            _ => return None,
-        };
-        Some((
-            item.thread_id.clone(),
-            delivery.author.clone(),
-            content.clone(),
-        ))
+        Some(InterAgentMessageItem {
+            thread_id: item.thread_id.clone(),
+            author_agent_path: fields.author_agent_path,
+            delivery_match_content: fields.delivery_match_content,
+            delivery_match_alternate_content: fields.delivery_match_alternate_content,
+            audit_content: fields.audit_content,
+        })
     }
 
     fn agent_path_for_thread(&self, thread_id: &str) -> Result<String> {
@@ -827,6 +896,167 @@ fn push_unique(items: &mut Vec<String>, item: &str) {
     if !items.iter().any(|existing| existing == item) {
         items.push(item.to_string());
     }
+}
+
+fn non_empty_edge_message_content(message_content: &str) -> Option<String> {
+    (!message_content.trim().is_empty()).then(|| message_content.to_string())
+}
+
+fn invocation_audit_content(invocation: &Value) -> Option<String> {
+    let arguments = invocation.get("payload")?.get("arguments")?.as_str()?;
+    let arguments = serde_json::from_str::<Value>(arguments).ok()?;
+    non_empty_edge_message_content(arguments.get("task_message")?.as_str()?)
+}
+
+fn pending_edge_message_content(pending: &PendingAgentInteractionEdge) -> Option<String> {
+    if pending.message_content_from_delivery_match {
+        None
+    } else {
+        non_empty_edge_message_content(&pending.message_content)
+    }
+}
+
+fn apply_delivery_audit_content(
+    pending: &mut PendingAgentInteractionEdge,
+    audit_content: Option<String>,
+) {
+    if pending.message_content_from_delivery_match {
+        pending.message_content = audit_content
+            .filter(|content| !content.trim().is_empty())
+            .unwrap_or_default();
+        pending.message_content_from_delivery_match = false;
+    }
+}
+
+fn inter_agent_message_fields(item: &ConversationItem) -> Option<InterAgentMessageFields> {
+    if item.role != ConversationRole::Assistant || item.kind != ConversationItemKind::Message {
+        return None;
+    }
+
+    if let Some(agent_message) = &item.agent_message {
+        let mut plaintext_content = None;
+        let mut encrypted_content = None;
+        for part in &item.body.parts {
+            match part {
+                ConversationPart::Text { text } => {
+                    if plaintext_content.replace(text.clone()).is_some() {
+                        return None;
+                    }
+                }
+                ConversationPart::Encoded { label, value } if label == "encrypted_content" => {
+                    if encrypted_content.replace(value.clone()).is_some() {
+                        return None;
+                    }
+                }
+                ConversationPart::Code { .. }
+                | ConversationPart::Encoded { .. }
+                | ConversationPart::Json { .. }
+                | ConversationPart::PayloadRef { .. }
+                | ConversationPart::Summary { .. } => return None,
+            }
+        }
+        let (delivery_match_content, delivery_match_alternate_content, audit_content) =
+            match encrypted_content {
+                Some(encrypted_content) => (encrypted_content, None, None),
+                None => {
+                    let plaintext_content = plaintext_content?;
+                    let payload = plaintext_agent_message_payload(
+                        &plaintext_content,
+                        &agent_message.author,
+                        &agent_message.recipient,
+                    );
+                    let audit_content =
+                        non_empty_edge_message_content(payload.unwrap_or(&plaintext_content));
+                    let alternate_content = payload.map(str::to_string);
+                    (plaintext_content, alternate_content, audit_content)
+                }
+            };
+        return Some(InterAgentMessageFields {
+            author_agent_path: agent_message.author.clone(),
+            recipient_agent_path: agent_message.recipient.clone(),
+            delivery_match_content,
+            delivery_match_alternate_content,
+            audit_content,
+        });
+    }
+
+    // Legacy/unencoded deliveries are assistant messages whose text is serialized
+    // `InterAgentCommunication`. Treat only that exact transport shape as an edge
+    // target; ordinary assistant JSON must not be mistaken for cross-thread delivery.
+    if let [ConversationPart::Text { text }] = item.body.parts.as_slice() {
+        let communication = serde_json::from_str::<InterAgentCommunication>(text).ok()?;
+        let author_agent_path = communication.author.to_string();
+        let recipient_agent_path = communication.recipient.to_string();
+        let alternate_content = if communication.encrypted_content.is_none() {
+            plaintext_agent_message_payload(
+                &communication.content,
+                &author_agent_path,
+                &recipient_agent_path,
+            )
+            .map(str::to_string)
+        } else {
+            None
+        };
+        let audit_content = non_empty_edge_message_content(
+            alternate_content
+                .as_deref()
+                .unwrap_or(&communication.content),
+        );
+        let delivery_match_content = communication
+            .encrypted_content
+            .unwrap_or_else(|| communication.content.clone());
+        return Some(InterAgentMessageFields {
+            author_agent_path,
+            recipient_agent_path,
+            delivery_match_content,
+            delivery_match_alternate_content: alternate_content,
+            audit_content,
+        });
+    }
+
+    let author_agent_path =
+        encoded_part_value(&item.body.parts, "agent_message.author")?.to_string();
+    let recipient_agent_path =
+        encoded_part_value(&item.body.parts, "agent_message.recipient")?.to_string();
+    let delivery_match_content =
+        encoded_part_value(&item.body.parts, "encrypted_content")?.to_string();
+    Some(InterAgentMessageFields {
+        author_agent_path,
+        recipient_agent_path,
+        delivery_match_content,
+        delivery_match_alternate_content: None,
+        audit_content: None,
+    })
+}
+
+fn plaintext_agent_message_payload<'a>(
+    content: &'a str,
+    author: &str,
+    recipient: &str,
+) -> Option<&'a str> {
+    ["MESSAGE", "NEW_TASK"]
+        .into_iter()
+        .find_map(|message_type| {
+            let prefix = format!(
+                "Message Type: {message_type}\nTask name: {recipient}\nSender: {author}\nPayload:\n"
+            );
+            content.strip_prefix(&prefix)
+        })
+}
+
+fn encoded_part_value<'a>(parts: &'a [ConversationPart], label: &str) -> Option<&'a str> {
+    parts.iter().find_map(|part| {
+        if let ConversationPart::Encoded {
+            label: part_label,
+            value,
+        } = part
+            && part_label == label
+        {
+            Some(value.as_str())
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(test)]
