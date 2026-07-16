@@ -1878,7 +1878,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .features
                                 .enabled(Feature::ModelCatalogInContext),
                             agent_type_description,
-                            expose_agent_type: !turn_context.config.agent_roles.is_empty(),
+                            expose_agent_type:
+                                crate::agent::role::spawn_tool_spec::has_available_roles(
+                                    &turn_context.config.agent_roles,
+                                ),
                             hide_agent_type_model_reasoning: hide_spawn_agent_metadata,
                             expose_spawn_agent_model_overrides: turn_context
                                 .config
@@ -1896,7 +1899,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     // Spawn composes the selected description with inheritance and usage guidance.
                     /*description_override*/
                     None,
-                    model_messages.multi_agent_tool_parameters_override("spawn_agent"),
                 );
                 registry.register_trusted_with_native_review(spawn, exposure, native_review);
             }
@@ -1906,7 +1908,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                         SendMessageHandlerV2,
                         tool_namespace,
                         description("send_message"),
-                        model_messages.multi_agent_tool_parameters_override("send_message"),
                     ),
                     exposure,
                     native_review,
@@ -1917,7 +1918,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                             FollowupTaskHandlerV2,
                             tool_namespace,
                             model_messages.multi_agent_tool_description_override("followup_task"),
-                            model_messages.multi_agent_tool_parameters_override("followup_task"),
                         ),
                         exposure,
                         native_review,
@@ -1930,7 +1930,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                         WaitAgentHandlerV2::new(context.wait_agent_timeouts),
                         tool_namespace,
                         description("wait_agent"),
-                        model_messages.multi_agent_tool_parameters_override("wait_agent"),
                     ),
                     exposure,
                 );
@@ -1945,7 +1944,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     stop,
                     tool_namespace,
                     description(stop.name()),
-                    model_messages.multi_agent_tool_parameters_override(stop.name()),
                 ),
                 exposure,
                 native_review,
@@ -1955,7 +1953,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     ListAgentsHandlerV2,
                     tool_namespace,
                     model_messages.multi_agent_tool_description_override("list_agents"),
-                    model_messages.multi_agent_tool_parameters_override("list_agents"),
                 ),
                 exposure,
             );
@@ -1985,7 +1982,9 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                         .features
                         .enabled(Feature::ModelCatalogInContext),
                     agent_type_description,
-                    expose_agent_type: !turn_context.config.agent_roles.is_empty(),
+                    expose_agent_type: crate::agent::role::spawn_tool_spec::has_available_roles(
+                        &turn_context.config.agent_roles,
+                    ),
                     hide_agent_type_model_reasoning: false,
                     expose_spawn_agent_model_overrides: true,
                     expose_environment_ids: false,
