@@ -2277,6 +2277,7 @@ async fn run_ratatui_app(
     }
 
     let local_settings = local_settings.for_tui(&tui);
+    crate::diff_render::set_diff_background_settings(&local_settings.tui);
     crate::markdown_render::preferences::init(local_settings.tui.rendering);
     crate::markdown_render::preferences::set_document_links(
         local_settings.workspace_enabled(&config)
