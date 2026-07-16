@@ -19,18 +19,7 @@ use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ensure_reasoning_effort_supported;
-use codex_protocol::openai_models::find_model;
 use codex_protocol::protocol::MultiAgentVersion;
-
-pub(crate) const MAX_SPAWN_AGENT_MODEL_OVERRIDES: usize = 16;
-
-pub(crate) fn model_supports_multi_agent_backend(
-    model: &ModelPreset,
-    multi_agent_version: MultiAgentVersion,
-) -> bool {
-    !multi_agent_version.uses_v2_runtime()
-        || model.multi_agent_version != Some(MultiAgentVersion::Disabled)
-}
 
 /// Selects the existing spawn tool's role-inheritance rules.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -398,15 +387,27 @@ fn find_spawn_agent_model_name(
     requested_model: &str,
     multi_agent_version: MultiAgentVersion,
 ) -> Result<String, String> {
-    let eligible = available_models
-        .iter()
-        .filter(|model| model_supports_multi_agent_backend(model, multi_agent_version));
-    find_model(eligible, requested_model, MAX_SPAWN_AGENT_MODEL_OVERRIDES)
+    let eligible = available_models.iter().filter(|model| {
+        spawn_agent_model_supported(multi_agent_version, model.multi_agent_version)
+    });
+    eligible
+        .clone()
+        .find(|model| model.model == requested_model)
         .map(|model| model.model.clone())
-        .map_err(|available| {
-            let available = available.join(", ");
+        .ok_or_else(|| {
+            let available = eligible
+                .map(|model| model.model.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "Unknown model `{requested_model}` for spawn_agent. Available models: {available}"
             )
         })
+}
+
+pub(crate) fn spawn_agent_model_supported(
+    agent_version: MultiAgentVersion,
+    model_version: Option<MultiAgentVersion>,
+) -> bool {
+    agent_version != MultiAgentVersion::V3 || model_version != Some(MultiAgentVersion::Disabled)
 }

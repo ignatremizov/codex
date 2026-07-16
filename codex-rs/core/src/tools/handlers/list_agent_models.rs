@@ -1,8 +1,9 @@
 //! Exposes current spawn choices without embedding them in the tool schema.
 
 use super::multi_agents_common::function_arguments;
-use super::multi_agents_spec::spawn_agent_models_description;
+use super::multi_agents_spec::render_spawn_agent_models;
 use super::parse_arguments;
+use crate::agent::child_config::spawn_agent_model_supported;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
@@ -18,6 +19,7 @@ use codex_tools::ToolSpec;
 use std::collections::BTreeMap;
 
 pub(crate) const LIST_AGENT_MODELS_TOOL_NAME: &str = "list_agent_models";
+const MAX_LISTED_MODELS: usize = 16;
 
 pub(crate) struct ListAgentModelsHandler;
 
@@ -74,11 +76,14 @@ pub(crate) async fn agent_model_listing(
         .models_manager
         .list_models(refresh, turn.config.http_client_factory())
         .await;
+    models.retain(|model| {
+        spawn_agent_model_supported(turn.multi_agent_version, model.multi_agent_version)
+    });
     for model in &mut models {
         model.service_tiers.retain(|tier| {
             turn.config.multi_agent_v2.expose_spawn_agent_service_tier
                 && turn.config.features.service_tier_enabled(&tier.id)
         });
     }
-    spawn_agent_models_description(&models, turn.multi_agent_version)
+    render_spawn_agent_models(&models, MAX_LISTED_MODELS)
 }

@@ -167,11 +167,14 @@ async fn model_catalog_flag_controls_refresh(
     Ok(())
 }
 
-#[test_case(false, true; "schema")]
-#[test_case(true, false; "context")]
-#[test_case(true, true; "hidden")]
+#[test_case(MultiAgentVersion::V2, false, false; "schema")]
+#[test_case(MultiAgentVersion::V2, true, false; "context")]
+#[test_case(MultiAgentVersion::V2, true, true; "hidden")]
+#[test_case(MultiAgentVersion::V3, false, false; "v3 schema")]
+#[test_case(MultiAgentVersion::V3, true, false; "v3 context")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
+async fn spawn_model_catalog_is_bounded_and_error_lists_available_models(
+    version: MultiAgentVersion,
     model_catalog_in_context: bool,
     hide_model_catalog_in_context: bool,
 ) -> Result<()> {
@@ -195,6 +198,9 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
                 Vec::new(),
             );
             model.priority = index;
+            if index == 1 {
+                model.multi_agent_version = Some(version);
+            }
             model
         })
         .collect::<Vec<_>>();
@@ -210,6 +216,11 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     mount_models_once(&server, ModelsResponse { models }).await;
 
     const CALL_ID: &str = "unknown-spawn-model";
+    let args = serde_json::json!({
+        "message": "Do the task",
+        "task_name": "worker",
+        "model": "missing-model",
+    });
     let responses = mount_sse_sequence(
         &server,
         vec![
@@ -219,12 +230,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
                     CALL_ID,
                     MULTI_AGENT_V2_NAMESPACE,
                     SPAWN_AGENT_TOOL_NAME,
-                    &serde_json::json!({
-                        "message": "Do the task",
-                        "task_name": "worker",
-                        "model": "missing-model",
-                    })
-                    .to_string(),
+                    &args.to_string(),
                 ),
                 ev_completed("resp1"),
             ]),
@@ -255,6 +261,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
         .await?;
     wait_for_model_available(&test.thread_manager.get_models_manager(), "picker-model-01").await;
     test.submit_turn("hello").await?;
+    assert_eq!(test.codex.multi_agent_version(), Some(version));
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
@@ -267,20 +274,24 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     let show_catalog = model_catalog_in_context && !hide_model_catalog_in_context;
     assert_eq!(catalog.is_some(), show_catalog);
     assert_eq!(description.contains("<model_catalog>"), show_catalog);
-    let expected = (1..=16)
-        .map(|index| format!("picker-model-{index:02}"))
-        .collect::<Vec<_>>();
     let listing = catalog.as_deref().unwrap_or(&description);
     let listed = listing
         .lines()
         .filter_map(|line| line.strip_prefix("- `"))
         .filter_map(|line| line.split_once('`').map(|(slug, _)| slug.to_string()))
         .collect::<Vec<_>>();
-    if model_catalog_in_context && hide_model_catalog_in_context {
-        assert!(listed.is_empty());
+    let expected = if model_catalog_in_context && hide_model_catalog_in_context {
+        Vec::new()
+    } else if version == MultiAgentVersion::V3 {
+        (1..=5)
+            .map(|index| format!("picker-model-{index:02}"))
+            .collect()
     } else {
-        assert_eq!(listed, expected);
-    }
+        std::iter::once("disabled-model".to_string())
+            .chain((1..=4).map(|index| format!("picker-model-{index:02}")))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed, expected);
     if model_catalog_in_context {
         assert!(!listing.contains(&"x".repeat(251)));
     } else {
@@ -290,13 +301,27 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     let (output, _) = requests[1]
         .function_call_output_content_and_success(CALL_ID)
         .expect("spawn_agent error output");
+    let output = output.expect("spawn_agent error text");
+    let available = output
+        .strip_prefix("Unknown model `missing-model` for spawn_agent. Available models: ")
+        .expect("error lists the available model slugs")
+        .split(", ")
+        .collect::<Vec<_>>();
     assert_eq!(
-        output,
-        Some(format!(
-            "Unknown model `missing-model` for spawn_agent. Available models: {}",
-            expected.join(", ")
-        ))
+        available.contains(&"disabled-model"),
+        version == MultiAgentVersion::V2
     );
+    // V2 can use other catalog runtime tags. The five-entry preview is independent of
+    // accepted model overrides and the error's complete listing.
+    for model in (1..=17)
+        .map(|index| format!("picker-model-{index:02}"))
+        .chain(std::iter::once("hidden-model".to_string()))
+    {
+        assert!(
+            available.contains(&model.as_str()),
+            "missing model {model}: {output}"
+        );
+    }
     Ok(())
 }
 
@@ -554,6 +579,7 @@ async fn built_in_and_configured_agent_roles_are_discoverable(
     )
     .await;
     let test = test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
                 .features
