@@ -57,7 +57,10 @@ pub(super) async fn check(
             .is_ok_and(|status| status.backend.is_some());
     }
     startup.flush_pending_events().await?;
-    let local_settings = crate::local_settings::LocalSettings::from(config);
+    let local_settings = crate::local_settings::LocalSettings::from_layers(
+        &config.codex_home,
+        &config.config_layer_stack,
+    )?;
     let keymap = RuntimeKeymap::from_config_with_features(
         &local_settings.tui.keymap,
         crate::dictation::keymap_features(&local_settings),

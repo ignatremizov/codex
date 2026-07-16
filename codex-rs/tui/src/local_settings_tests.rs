@@ -36,10 +36,10 @@ async fn command_preview_preferences_load_and_reload_locally() -> anyhow::Result
             })
             .build()
             .await?;
-        let local = previous.as_ref().map_or_else(
-            || LocalSettings::from(&config),
-            |previous| previous.reloaded(&config),
-        );
+        let local = match &previous {
+            Some(previous) => previous.reloaded(&config.config_layer_stack)?,
+            None => LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+        };
         assert_eq!(
             (
                 local.tui.command_output_preview_lines,
