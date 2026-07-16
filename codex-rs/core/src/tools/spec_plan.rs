@@ -342,7 +342,8 @@ fn apply_mcp_tool_exposure_policy(
                 omitted
             });
         if encrypted {
-            let supported_connector = server.is_some_and(codex_mcp::ResolvedMcpServer::is_host_owned_apps)
+            let supported_connector = server
+                .is_some_and(codex_mcp::ResolvedMcpServer::is_host_owned_apps)
                 && codex_connectors::connector_supports_encrypted_arguments(
                     &mcp.config().plugins,
                     tool.connector_id.as_deref(),
@@ -757,6 +758,24 @@ pub(crate) fn finalize_tool_router(
             }
         }
     }
+    // Internal workers can inherit MAv2 configuration without using the board.
+    if turn_context.multi_agent_version == MultiAgentVersion::V2
+        && !agents.disable_native_tools
+        && agents.disable_direct_message
+        && !turn_context.session_source.is_internal()
+    {
+        let post_tool = ToolName::new(
+            turn_context.config.multi_agent_v2.tool_namespace.clone(),
+            "post",
+        );
+        if !router.exposes_tool(&post_tool) {
+            return Err(CodexErrorDetails::InvalidRequest(
+                "disable_direct_message requires an available agent message board in this session"
+                    .to_owned(),
+            )
+            .into());
+        }
+    }
     Ok(router)
 }
 
@@ -977,12 +996,8 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
             next_thread_spawn_depth(&turn_context.session_source),
             turn_context.config.agent_max_depth,
         ),
-        MultiAgentVersion::V2 => {
-            !turn_context.config.multi_agent_v2.disable_native_tools
-                && model_allows_delegation(turn_context, model_info)
-        }
+        MultiAgentVersion::V2 => !turn_context.config.multi_agent_v2.disable_native_tools,
         MultiAgentVersion::V3 => {
-            // Even workers without delegation support need to report results and stop themselves.
             !turn_context.config.multi_agent_v2.disable_native_tools
                 && (turn_context.session_source.get_agent_path().is_none()
                     || model_info.multi_agent_version != Some(MultiAgentVersion::Disabled))
@@ -1845,7 +1860,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             } else {
                 NativeReview::Disabled
             };
-            if model_allows_delegation(turn_context, context.model_info) {
+            if !v3 || model_allows_delegation(turn_context, context.model_info) {
                 let agent_type_description =
                     agent_type_description(turn_context, context.default_agent_type_description);
                 let hide_spawn_agent_metadata =
@@ -1865,13 +1880,22 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 let spawn = multi_agent_v2_handler(
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {
-                            available_models: turn_context.available_models.clone(),
+                            available_models: turn_context
+                                .available_models
+                                .iter()
+                                .filter(|model| {
+                                    crate::agent::child_config::spawn_agent_model_supported(
+                                        turn_context.multi_agent_version,
+                                        model.multi_agent_version,
+                                    )
+                                })
+                                .cloned()
+                                .collect(),
                             expose_service_tier,
                             expose_environment_ids: turn_context
                                 .config
                                 .multi_agent_v2
                                 .expose_spawn_agent_environment_ids,
-                            multi_agent_version: turn_context.multi_agent_version,
                             hide_model_catalog_in_context,
                             model_catalog_in_context: turn_context
                                 .config
@@ -1940,11 +1964,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 InterruptAgentHandler
             };
             registry.register_trusted_with_native_review(
-                multi_agent_v2_handler(
-                    stop,
-                    tool_namespace,
-                    description(stop.name()),
-                ),
+                multi_agent_v2_handler(stop, tool_namespace, description(stop.name())),
                 exposure,
                 native_review,
             );
@@ -1975,7 +1995,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             registry.add_with_exposure(
                 SpawnAgentHandler::new(SpawnAgentToolOptions {
                     available_models: turn_context.available_models.clone(),
-                    multi_agent_version: turn_context.multi_agent_version,
                     hide_model_catalog_in_context,
                     model_catalog_in_context: turn_context
                         .config

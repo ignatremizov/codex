@@ -1,7 +1,4 @@
-use crate::agent::child_config::MAX_SPAWN_AGENT_MODEL_OVERRIDES;
-use crate::agent::child_config::model_supports_multi_agent_backend;
 use codex_protocol::openai_models::ModelPreset;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -21,6 +18,7 @@ const SPAWN_AGENT_MODEL_CATALOG_GUIDANCE: &str =
 const SPAWN_AGENT_TYPE_OVERRIDE_DESCRIPTION_V1: &str = "Agent type override for the new agent. Omit to inherit the parent agent type with a full-history fork; otherwise, `default` is used.";
 const SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION: &str =
     "Model override for the new agent. Omit unless an explicit override is needed.";
+const MAX_MODEL_OVERRIDES_IN_SPAWN_AGENT_DESCRIPTION: usize = 5;
 const MAX_REASONING_EFFORT_CHARS_IN_SPAWN_AGENT_DESCRIPTION: usize = 64;
 
 #[derive(Debug, Clone)]
@@ -32,7 +30,6 @@ pub struct SpawnAgentToolOptions {
     pub expose_spawn_agent_model_overrides: bool,
     pub expose_service_tier: bool,
     pub expose_environment_ids: bool,
-    pub multi_agent_version: MultiAgentVersion,
     pub model_catalog_in_context: bool,
     pub hide_model_catalog_in_context: bool,
     pub usage_hint_text: Option<String>,
@@ -48,7 +45,6 @@ impl Default for SpawnAgentToolOptions {
             expose_spawn_agent_model_overrides: false,
             expose_service_tier: false,
             expose_environment_ids: false,
-            multi_agent_version: MultiAgentVersion::Disabled,
             model_catalog_in_context: false,
             hide_model_catalog_in_context: false,
             usage_hint_text: None,
@@ -76,9 +72,7 @@ impl Default for WaitAgentTimeoutOptions {
 pub fn create_spawn_agent_tool_v1(options: SpawnAgentToolOptions) -> ToolSpec {
     let available_models_description = (!options.model_catalog_in_context
         && !options.hide_agent_type_model_reasoning)
-        .then(|| {
-            spawn_agent_models_description(&options.available_models, options.multi_agent_version)
-        });
+        .then(|| spawn_agent_models_description(&options.available_models));
     let inherited_model_guidance =
         (!options.hide_agent_type_model_reasoning).then_some(SPAWN_AGENT_INHERITED_MODEL_GUIDANCE);
     let return_value_description =
@@ -122,9 +116,7 @@ pub fn create_spawn_agent_tool_v2(
 ) -> ToolSpec {
     let available_models_description = (!options.model_catalog_in_context
         && options.expose_spawn_agent_model_overrides)
-        .then(|| {
-            spawn_agent_models_description(&options.available_models, options.multi_agent_version)
-        });
+        .then(|| spawn_agent_models_description(&options.available_models));
     let inherited_model_guidance = if options.model_catalog_in_context {
         options
             .expose_spawn_agent_model_overrides
@@ -863,15 +855,15 @@ Note that passing `fork_turns="none"` will not pass any surrounding context to t
     tool_description
 }
 
-pub(crate) fn spawn_agent_models_description(
-    models: &[ModelPreset],
-    multi_agent_version: MultiAgentVersion,
-) -> String {
+fn spawn_agent_models_description(models: &[ModelPreset]) -> String {
+    render_spawn_agent_models(models, MAX_MODEL_OVERRIDES_IN_SPAWN_AGENT_DESCRIPTION)
+}
+
+pub(crate) fn render_spawn_agent_models(models: &[ModelPreset], limit: usize) -> String {
     let visible_models: Vec<&ModelPreset> = models
         .iter()
         .filter(|model| model.show_in_picker)
-        .filter(|model| model_supports_multi_agent_backend(model, multi_agent_version))
-        .take(MAX_SPAWN_AGENT_MODEL_OVERRIDES)
+        .take(limit)
         .collect();
     if visible_models.is_empty() {
         return "No picker-visible model overrides are currently loaded.".to_string();
