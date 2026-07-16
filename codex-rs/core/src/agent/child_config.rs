@@ -20,16 +20,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::MultiAgentVersion;
 
-pub(crate) const MAX_SPAWN_AGENT_MODEL_OVERRIDES: usize = 16;
-
-pub(crate) fn model_supports_multi_agent_backend(
-    model: &ModelPreset,
-    multi_agent_version: MultiAgentVersion,
-) -> bool {
-    !multi_agent_version.uses_v2_runtime()
-        || model.multi_agent_version != Some(MultiAgentVersion::Disabled)
-}
-
 /// Selects the existing spawn tool's role-inheritance rules.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpawnConfigVersion {
@@ -382,19 +372,15 @@ fn find_spawn_agent_model_name(
     requested_model: &str,
     multi_agent_version: MultiAgentVersion,
 ) -> Result<String, String> {
-    available_models
-        .iter()
-        .find(|model| {
-            model.model == requested_model
-                && model_supports_multi_agent_backend(model, multi_agent_version)
-        })
+    let eligible = available_models.iter().filter(|model| {
+        spawn_agent_model_supported(multi_agent_version, model.multi_agent_version)
+    });
+    eligible
+        .clone()
+        .find(|model| model.model == requested_model)
         .map(|model| model.model.clone())
         .ok_or_else(|| {
-            let available = available_models
-                .iter()
-                .filter(|model| model.show_in_picker)
-                .filter(|model| model_supports_multi_agent_backend(model, multi_agent_version))
-                .take(MAX_SPAWN_AGENT_MODEL_OVERRIDES)
+            let available = eligible
                 .map(|model| model.model.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -402,6 +388,13 @@ fn find_spawn_agent_model_name(
                 "Unknown model `{requested_model}` for spawn_agent. Available models: {available}"
             )
         })
+}
+
+pub(crate) fn spawn_agent_model_supported(
+    agent_version: MultiAgentVersion,
+    model_version: Option<MultiAgentVersion>,
+) -> bool {
+    agent_version != MultiAgentVersion::V3 || model_version != Some(MultiAgentVersion::Disabled)
 }
 
 fn validate_spawn_agent_reasoning_effort(
