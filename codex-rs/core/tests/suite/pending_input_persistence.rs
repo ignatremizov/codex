@@ -132,6 +132,8 @@ impl ThreadStore for GatedCheckpointStore {
         fn create_thread(params: CreateThreadParams) -> ();
         fn resume_thread(params: ResumeThreadParams) -> Arc<Vec<RolloutItem>>;
         fn append_items(params: AppendThreadItemsParams) -> ();
+        // The test gate covers standalone turn flushes, not canonical publication.
+        fn append_items_and_flush(params: AppendThreadItemsParams) -> ();
         fn discard_thread(thread_id: ThreadId) -> ();
         fn load_history(params: LoadThreadHistoryParams) -> StoredThreadHistory;
         fn read_thread(params: ReadThreadParams) -> StoredThread;
@@ -440,7 +442,9 @@ async fn hosted_corrections_stay_in_order_between_turns(
         }]))
         .await?;
     // The first flush follows the final answer while the turn is still active.
-    flush.wait().await;
+    timeout(Duration::from_secs(10), flush.wait())
+        .await
+        .context("first turn did not reach its pre-terminal flush")?;
     assert!(worker.has_active_turn().await);
     let mail = |text: &str| {
         InterAgentCommunication::new(
@@ -461,19 +465,25 @@ async fn hosted_corrections_stay_in_order_between_turns(
         .await?;
     // Hold the terminal flush after the active turn clears, before the task starts.
     *store.next_flush.lock().await = Some(flush.clone());
-    flush.wait().await;
-    flush.wait().await;
+    timeout(Duration::from_secs(10), flush.wait())
+        .await
+        .context("first turn did not release its pre-terminal flush")?;
+    timeout(Duration::from_secs(10), flush.wait())
+        .await
+        .context("first turn did not reach its terminal flush")?;
     assert!(!worker.has_active_turn().await);
     worker
         .inject_response_items(vec![mail("Use stable").to_model_input_item()])
         .await?;
     store.armed.store(true, Ordering::SeqCst);
-    flush.wait().await;
-    wait_for_successful_turn(&worker).await;
-    let checkpoint = checkpoint_requests
-        .recv()
+    timeout(Duration::from_secs(10), flush.wait())
         .await
-        .expect("follow-up checkpoint");
+        .context("first turn did not release its terminal flush")?;
+    wait_for_successful_turn(&worker).await;
+    let checkpoint = timeout(Duration::from_secs(10), checkpoint_requests.recv())
+        .await
+        .context("follow-up did not reach its input checkpoint")?
+        .expect("checkpoint channel should stay open");
     match completion {
         InferenceCompletion::Response => checkpoint.complete.send(()).expect("release checkpoint"),
         InferenceCompletion::Interrupt => {
@@ -534,8 +544,8 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         vec![StreamingSseChunk {
             gate: None,
             body: patch_response(
-            "patch-first",
-            "*** Begin Patch\n*** Add File: before.txt\n+root\n*** Add File: nested/before.txt\n+nested\n*** End Patch",
+                "patch-first",
+                "*** Begin Patch\n*** Add File: before.txt\n+root\n*** Add File: nested/before.txt\n+nested\n*** End Patch",
             ),
         }],
         vec![StreamingSseChunk {
@@ -696,7 +706,8 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     let request: serde_json::Value = serde_json::from_slice(&requests[2])?;
     let items = request["input"].as_array().expect("model input array");
     assert_eq!(
-        items.iter()
+        items
+            .iter()
             .filter(|item| item["type"] == "message" && item["role"] == "user")
             .filter_map(|item| item["content"].as_array())
             .flatten()

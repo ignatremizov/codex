@@ -88,21 +88,25 @@ fn repeated_remote_compaction_preserves_each_explicit_envelope_once(
     if retain_client_developer_messages {
         expected.insert(1, client);
     }
-    expected.push(ResponseItemEnvelope::new(checkpoint.clone()));
+    expected.push(ResponseItemEnvelope {
+        item: checkpoint.clone(),
+        metadata: Some(CodexHarnessMetadata {
+            compaction_without_file_error_sources: true,
+            ..Default::default()
+        }),
+    });
+    let mut compacted_prefix_len = 0;
     for _ in 0..2 {
-        let (items, metadata) = history
-            .into_iter()
-            .map(|envelope| (envelope.item, envelope.metadata))
-            .unzip();
-        let (compacted, retained_images) = build_v2_compacted_history(
-            items,
-            metadata,
+        let (compacted, sanitization) = build_v2_compacted_history(
+            &history,
+            compacted_prefix_len,
             checkpoint.clone(),
+            /*quote_guardian_replies*/ false,
             &features,
-            RetainedImageBudget::Enabled,
         );
         assert_eq!(compacted, expected);
-        assert_eq!(retained_images, 0);
+        assert_eq!(sanitization, CompactedMediaSanitization::default());
+        compacted_prefix_len = compacted.len();
         history = compacted;
     }
 }
@@ -110,7 +114,14 @@ fn repeated_remote_compaction_preserves_each_explicit_envelope_once(
 #[test_case(0; "zero generic budget")]
 #[test_case(1; "exhausted generic budget")]
 fn explicit_inventory_bypasses_budget_without_losing_attached_notice(max_tokens: usize) {
+    use codex_protocol::turn_input::InjectedResponseItem;
+    use codex_protocol::turn_input::ItemRetention;
+
     let first = explicit_inventory("first", "linear", r#"["first"]"#);
+    let pinned_user = ResponseItemEnvelope::from(InjectedResponseItem {
+        item: message("user", "image-bearing request").item,
+        retention: ItemRetention::Always,
+    });
     let notice = message(
         "developer",
         "<image_resize_notice>generated</image_resize_notice>",
@@ -119,16 +130,21 @@ fn explicit_inventory_bypasses_budget_without_losing_attached_notice(max_tokens:
     let newest = message("user", "new");
     let history = vec![
         first.clone(),
+        pinned_user.clone(),
         notice.clone(),
         second.clone(),
         newest.clone(),
     ];
-    let mut expected = vec![first, notice, second];
+    let mut expected = vec![first, pinned_user, notice, second];
     if max_tokens > 0 {
         expected.push(newest);
     }
     assert_eq!(
-        truncate_retained_messages(history, max_tokens, RetainedImageBudget::Enabled),
+        truncate_retained_messages_for_remote_compaction_with_audio(
+            history,
+            max_tokens,
+            &FileAudioDurations::default()
+        ),
         expected,
     );
 }
@@ -154,7 +170,7 @@ fn oversized_retained_output_preserves_older_explicit_inventory() {
         }),
     };
     assert_eq!(
-        truncate_retained_messages_for_remote_compaction(
+        truncate_retained_messages_for_remote_compaction_with_audio(
             vec![
                 inventory.clone(),
                 message("user", "older budgeted text"),
@@ -162,6 +178,7 @@ fn oversized_retained_output_preserves_older_explicit_inventory() {
                 newest.clone(),
             ],
             /*max_tokens*/ 64,
+            &FileAudioDurations::default()
         ),
         vec![inventory, newest],
     );

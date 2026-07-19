@@ -434,6 +434,7 @@ async fn thread_resume_paginated_model_context_preserves_original_metadata() -> 
             compaction_response_id: None,
             latest_token_usage_record: None,
             resume_metadata: None,
+            ..Default::default()
         })),
     )
     .await?;
@@ -4731,9 +4732,15 @@ async fn thread_resume_emits_restored_token_usage_before_next_turn() -> Result<(
     Ok(())
 }
 
-async fn append_compaction_with_context(path: &Path, cwd: &Path, turn_id: &str) -> Result<()> {
+async fn append_compaction_with_context(
+    path: &Path,
+    cwd: &Path,
+    turn_id: &str,
+    media_sanitized: bool,
+) -> Result<()> {
     let checkpoint = serde_json::from_value(json!({
         "message": "summary", "replacement_history": [], "window_number": 1,
+        "replacement_history_media_sanitized_prefix_len": media_sanitized.then_some(0),
     }))?;
     append_rollout_item_to_path(path, &RolloutItem::Compacted(checkpoint)).await?;
     let context = serde_json::from_value(json!({
@@ -4780,7 +4787,13 @@ async fn cold_paginated_resume_restores_usage_without_loading_turns(compacted: b
     )
     .await?;
     if compacted {
-        append_compaction_with_context(&path, codex_home.path(), canonical_turn_id).await?;
+        append_compaction_with_context(
+            &path,
+            codex_home.path(),
+            canonical_turn_id,
+            /*media_sanitized*/ true,
+        )
+        .await?;
     }
     append_rollout_item_to_path(
         &path,
@@ -4903,7 +4916,13 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
     )?;
     let path = rollout_path(codex_home.path(), filename_ts, &conversation_id);
     if rolled_back {
-        append_compaction_with_context(&path, codex_home.path(), "rolled-back-turn").await?;
+        append_compaction_with_context(
+            &path,
+            codex_home.path(),
+            "rolled-back-turn",
+            /*media_sanitized*/ false,
+        )
+        .await?;
         append_rollout_item_to_path(
             &path,
             &RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {

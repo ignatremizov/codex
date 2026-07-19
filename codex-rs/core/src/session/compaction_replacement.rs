@@ -28,6 +28,7 @@ pub(crate) struct PrefixCompactionInstallation<'a> {
 
 pub(super) struct CompactedHistoryReplacement<'a> {
     pub(super) items: Vec<ResponseItemEnvelope>,
+    pub(super) unsummarized_suffix: Vec<ResponseItemEnvelope>,
     pub(super) world_state_baseline: WorldStateSnapshot,
     pub(super) metadata: CompactedHistoryMetadata,
     pub(super) started_item: Option<(&'a TurnContext, &'a TurnItem)>,
@@ -73,7 +74,6 @@ impl<'a> PrefixCompactionInstallation<'a> {
                 .into_iter()
                 .map(ResponseItemEnvelope::new),
         );
-        items.extend_from_slice(suffix);
         // Volatile sections must refresh in the new window even if their
         // previous messages and comparison state survived in the suffix.
         for section_id in self.reset_world_state_sections {
@@ -84,6 +84,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
         let (window_number, window_ids) = state.prepare_auto_compact_window();
         Some(CompactedHistoryReplacement {
             items,
+            unsummarized_suffix: suffix.to_vec(),
             world_state_baseline,
             metadata: CompactedHistoryMetadata {
                 input_goal_ids,

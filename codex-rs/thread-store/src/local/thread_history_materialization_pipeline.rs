@@ -100,10 +100,10 @@ pub(super) async fn apply_batches(
                     store,
                     thread_id,
                     Some(rollout_path),
-                    start_offset,
-                    next_offset,
+                    start_offset..next_offset,
                     initial_ordinal,
                     projections,
+                    super::super::thread_history::ProjectionMode::Append,
                 )
                 .await?;
                 start_offset = next_offset;

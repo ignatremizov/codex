@@ -39,6 +39,27 @@ pub fn plan_token_truncation(s: &str, max_tokens: usize) -> Option<TextTruncatio
     })
 }
 
+/// Plans a head/tail edit whose complete output fits the approximate token budget.
+pub fn plan_bounded_token_truncation(s: &str, max_tokens: usize) -> Option<TextTruncation> {
+    let mut content_budget = max_tokens;
+    loop {
+        let edit = plan_token_truncation(s, content_budget)?;
+        let retained_bytes = s.len() - edit.removed.len();
+        let output_bytes = retained_bytes.saturating_add(edit.marker.len());
+        let output_tokens = output_bytes.div_ceil(APPROX_BYTES_PER_TOKEN);
+        if output_tokens <= max_tokens {
+            return Some(edit);
+        }
+        if content_budget == 0 {
+            return Some(TextTruncation {
+                removed: 0..s.len(),
+                marker: String::new(),
+            });
+        }
+        content_budget = content_budget.saturating_sub(output_tokens - max_tokens);
+    }
+}
+
 /// Retain at most `max_bytes` from a string's ends and add a character-count
 /// marker outside that budget.
 ///

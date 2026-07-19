@@ -148,6 +148,27 @@ pub(super) fn compacted_history_prefix(
             if selected.contains_key(&position) {
                 continue;
             }
+            if crate::compacted_history_retention::contains_atomic_compacted_media(content) {
+                let mut envelope = items[position].clone();
+                if tokens <= remaining {
+                    selected.insert(position, envelope);
+                    remaining -= tokens;
+                    continue;
+                }
+                if let crate::compacted_history_retention::RetainedMessageTruncation::Retained(
+                    item,
+                ) = crate::compacted_history_retention::truncate_retained_message_to_token_budget(
+                    envelope.item,
+                    remaining,
+                ) {
+                    envelope.item = *item;
+                    if let Some(metadata) = &mut envelope.metadata {
+                        metadata.mark_retained_sources_incomplete();
+                    }
+                    selected.insert(position, envelope);
+                }
+                break;
+            }
             let mut harness_metadata = message.harness_metadata.cloned();
             if let Some(metadata) = &mut harness_metadata {
                 metadata.file_audio_transcripts.clear();

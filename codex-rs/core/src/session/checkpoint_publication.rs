@@ -1,8 +1,8 @@
 //! Canonical checkpoint publication, separate from model-context selection.
 
 use super::*;
-use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::ActiveInputContext;
+use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::PreviousSectionState;
 use crate::context::world_state::WorldStateSection;
 use crate::context_manager::updates::merge_world_state_updates;
@@ -17,7 +17,10 @@ impl Session {
         rejected_audio_file_ids: std::collections::BTreeSet<String>,
         installation: CompactedHistoryInstallation<'a>,
     ) -> CodexResult<Option<Arc<Vec<ResponseItemEnvelope>>>> {
-        let audio_only = matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. });
+        let audio_only = matches!(
+            &installation,
+            CompactedHistoryInstallation::AudioBudget { .. }
+        );
         // Goal-first ordering: never acquire a contributor lease while holding publication.
         let mut contributions = Vec::new();
         if !audio_only {
@@ -38,21 +41,25 @@ impl Session {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let (compacted_item, metadata, started_item, advance_window, trace) = {
+        let (compacted_item, metadata, started_item, advance_window, trace, compacted_prefix_len) = {
             let mut state = self.state.lock().await;
+            let mut audio_prefix_len = None;
             let (replacement, advance_window, trace) = match installation {
                 CompactedHistoryInstallation::AudioBudget {
                     snapshot,
+                    compacted_prefix_len,
                     turn_context,
                     started_item,
                 } => {
                     if !state.history.same_audio_input(snapshot) {
                         return Ok(None);
                     }
+                    audio_prefix_len = Some(compacted_prefix_len);
                     let (window_number, window_ids) = state.prepare_auto_compact_window();
                     (
                         CompactedHistoryReplacement {
                             items,
+                            unsummarized_suffix: Vec::new(),
                             world_state_baseline,
                             metadata: CompactedHistoryMetadata {
                                 input_goal_ids: Default::default(),
@@ -76,7 +83,7 @@ impl Session {
                         world_state_baseline.retain_input_context(previous);
                     }
                     let context = ActiveInputContext::from_history(&state.history)
-                        .restore_for_checkpoint(state.history.annotated_items(), &mut items);
+                        .restore_for_checkpoint(state.history.annotated_items(), &items);
                     if !context.is_empty() {
                         items = compact::insert_initial_context_before_last_real_user_or_summary(
                             items, context,
@@ -85,6 +92,7 @@ impl Session {
                     (
                         CompactedHistoryReplacement {
                             items,
+                            unsummarized_suffix: Vec::new(),
                             world_state_baseline,
                             metadata,
                             started_item: None,
@@ -107,6 +115,7 @@ impl Session {
             };
             let CompactedHistoryReplacement {
                 items: replacement_items,
+                mut unsummarized_suffix,
                 world_state_baseline: baseline,
                 metadata,
                 started_item,
@@ -142,7 +151,9 @@ impl Session {
                 let source_mcp = source
                     .iter()
                     .filter(|envelope| {
-                        crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
+                        crate::context::McpServerUseInstructions::matches_response_item(
+                            &envelope.item,
+                        )
                     })
                     .cloned()
                     .collect::<Vec<_>>();
@@ -150,8 +161,9 @@ impl Session {
                 // Retain any genuinely new replacement envelope as well, never deduplicate the source.
                 let mut retained = source_mcp.clone();
                 items.retain(|envelope| {
-                    if !crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
-                    {
+                    if !crate::context::McpServerUseInstructions::matches_response_item(
+                        &envelope.item,
+                    ) {
                         return true;
                     }
                     if !source_mcp.contains(envelope) {
@@ -249,6 +261,10 @@ impl Session {
                 }
                 items.splice(boundary..boundary, retained);
             }
+            // An audio-only rewrite retains the previous media boundary. A
+            // semantic checkpoint certifies its new prefix before adding the live suffix.
+            let prefix_len = audio_prefix_len.unwrap_or(items.len());
+            crate::context::sanitize_compacted_media_envelopes(&mut items, prefix_len);
             if let Some(compaction_model_hash) = &metadata.compaction_model_hash
                 && let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
                     matches!(
@@ -262,6 +278,7 @@ impl Session {
                     .get_or_insert_default()
                     .compaction_model_hash = Some(compaction_model_hash.clone());
             }
+            items.extend(unsummarized_suffix.iter().cloned());
             let mut projected = state.history.clone();
             projected.extend_rejected_audio_file_ids(rejected_audio_file_ids.clone());
             projected
@@ -273,7 +290,7 @@ impl Session {
                 guardian_history: if state.session_configuration.trusted_guardian_reviewer {
                     None
                 } else {
-                    projected.guardian_history_checkpoint()
+                    projected.compacted_guardian_history_checkpoint(&items[prefix_len..])
                 },
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
                 compaction_summary_tokens: metadata.compaction_summary_tokens,
@@ -282,12 +299,16 @@ impl Session {
                 previous_window_id: metadata.window_ids.previous_window_id.clone(),
                 window_id: Some(metadata.window_ids.window_id.clone()),
                 compaction_response_id: metadata.compaction_response_id.clone(),
-                latest_token_usage_record: state.latest_token_usage_record.clone(),
+                latest_token_usage_record: state.latest_token_usage_record.clone().map(Box::new),
                 resume_metadata: Some(CompactionResumeMetadata {
                     rejected_audio_file_ids: projected.rejected_audio_file_ids(),
                     observation_clock_floor_ms,
                     ..self.compaction_resume_metadata(&state)
                 }),
+                replacement_history_media_sanitized_prefix_len: Some(
+                    u64::try_from(prefix_len).unwrap_or(u64::MAX),
+                ),
+                replacement_history_media_repair: false,
             };
             (
                 compacted_item,
@@ -295,6 +316,7 @@ impl Session {
                 started_item,
                 advance_window,
                 trace,
+                prefix_len,
             )
         };
         if let Some((turn_context, item)) = started_item {
@@ -333,6 +355,9 @@ impl Session {
                 );
                 state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
                 state.history.set_world_state_baseline(world_state_baseline);
+                state
+                    .history
+                    .set_compacted_prefix_len(Some(compacted_prefix_len));
                 state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
                 state.history.clone().into_shared_annotated_items()
             },

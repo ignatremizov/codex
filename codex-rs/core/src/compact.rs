@@ -12,7 +12,10 @@ use crate::compact_pending_input::is_retained_pending_mail;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
+#[cfg(test)]
 use crate::context::McpServerUseInstructions;
+use crate::context::compacted_image_omission_text;
+use crate::context::standalone_compacted_image_omission_message;
 use crate::context::world_state::ActiveInputContext;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
@@ -62,6 +65,7 @@ use codex_rollout_trace::InferenceTraceContext;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
 use tracing::error;
+use tracing::info;
 
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
@@ -302,6 +306,15 @@ async fn run_compact_task_inner_impl(
         &[initial_input_for_turn.into()],
         turn_context.model_info().truncation_policy.into(),
     );
+    let media_sanitization = history.sanitize_compacted_media_prefix();
+    if media_sanitization.changed() {
+        info!(
+            turn_id = %turn_context.sub_id,
+            omitted_image_count = media_sanitization.omitted_image_count,
+            omitted_inline_media_bytes = media_sanitization.omitted_inline_media_bytes,
+            "removed previously compacted media before local compaction"
+        );
+    }
     let mut fallback_instructions = sess.get_prompt_base_instructions().await;
     if let Some(text) = history
         .raw_items()
@@ -452,10 +465,10 @@ async fn run_compact_task_inner_impl(
         .map(|(_, message)| message)
         .collect();
     let active_input_context = ActiveInputContext::from_history(&history_snapshot);
-    let mut new_history = compacted_history_prefix(
+    let mut new_history = local_compacted_history_prefix(
         &active_input_context,
         history_snapshot.annotated_items(),
-        COMPACT_USER_MESSAGE_MAX_TOKENS,
+        history_snapshot.compacted_prefix_len().unwrap_or_default(),
         &history_snapshot.file_audio_durations,
     );
     let rollout_path = sess.current_rollout_path().await.ok().flatten();
@@ -572,6 +585,8 @@ pub(crate) struct CompactionAnalyticsAttempt {
 pub(crate) struct CompactionAnalyticsDetails {
     pub(crate) active_context_tokens_before: Option<i64>,
     pub(crate) retained_image_count: Option<usize>,
+    pub(crate) omitted_image_count: Option<usize>,
+    pub(crate) omitted_inline_media_bytes: Option<u64>,
     pub(crate) compaction_summary_tokens: Option<i64>,
     pub(crate) cached_input_tokens: Option<i64>,
     pub(crate) cache_write_input_tokens: Option<i64>,
@@ -610,6 +625,8 @@ impl CompactionAnalyticsAttempt {
         let CompactionAnalyticsDetails {
             active_context_tokens_before,
             retained_image_count,
+            omitted_image_count,
+            omitted_inline_media_bytes,
             compaction_summary_tokens,
             cached_input_tokens,
             cache_write_input_tokens,
@@ -638,6 +655,8 @@ impl CompactionAnalyticsAttempt {
                 active_context_tokens_before,
                 active_context_tokens_after,
                 retained_image_count,
+                omitted_image_count,
+                omitted_inline_media_bytes,
                 compaction_summary_tokens,
                 cached_input_tokens,
                 cache_write_input_tokens,
@@ -822,6 +841,13 @@ pub(crate) fn build_compacted_history(
     )
 }
 
+#[path = "compact_media_retention.rs"]
+mod media_retention;
+#[cfg(test)]
+use media_retention::build_compacted_history_preserving_mcp_context;
+#[cfg(test)]
+use media_retention::build_local_compacted_history;
+use media_retention::local_compacted_history_prefix;
 fn build_compacted_history_with_limit(
     active: &ActiveInputContext<'_>,
     items: &[ResponseItemEnvelope],

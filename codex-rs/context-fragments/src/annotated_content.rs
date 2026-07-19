@@ -5,7 +5,7 @@ use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
-use codex_utils_string::plan_token_truncation;
+use codex_utils_string::plan_bounded_token_truncation;
 
 /// Content, classification and attribution travel together through edits and truncation.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,14 +31,16 @@ pub fn truncate_annotated_text(
             ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => None,
         })
         .collect();
-    let Some(truncation) = plan_token_truncation(&text, max_tokens) else {
+    let Some(truncation) = plan_bounded_token_truncation(&text, max_tokens) else {
         return parts;
     };
-    let mut notice = Some(AnnotatedContent::text(
-        truncation.marker,
-        ContentItemKind("unknown".to_string()),
-        ContentItemMetadata::harness(),
-    ));
+    let mut notice = (!truncation.marker.is_empty()).then(|| {
+        AnnotatedContent::text(
+            truncation.marker,
+            ContentItemKind("unknown".to_string()),
+            ContentItemMetadata::harness(),
+        )
+    });
     let mut result = Vec::with_capacity(parts.len() + 2);
     let mut offset = 0;
     for part in parts {

@@ -180,7 +180,7 @@ impl WorldStateSnapshot {
     }
 }
 
-/// Full active envelopes from live history, including tool outputs shortened for the prompt.
+/// Full active envelopes from live history, independent of the sampling projection.
 #[derive(Default)]
 pub(crate) struct ActiveInputContext<'a>(HashMap<ResponseItemId, &'a ResponseItemEnvelope>);
 
@@ -211,6 +211,15 @@ impl<'a> ActiveInputContext<'a> {
         item.id().is_some_and(|id| self.0.contains_key(id))
     }
 
+    /// Restore active tool outputs shortened in the copy prepared for sampling.
+    pub(crate) fn restore_full_items(&self, items: &mut [ResponseItemEnvelope]) {
+        for item in items {
+            if let Some(&original) = item.id().and_then(|id| self.0.get(id)) {
+                item.clone_from(original);
+            }
+        }
+    }
+
     pub(crate) fn retain(
         &self,
         items: &[ResponseItemEnvelope],
@@ -220,8 +229,8 @@ impl<'a> ActiveInputContext<'a> {
             return;
         }
         for (index, item) in items.iter().enumerate() {
-            if let Some(&original) = item.id().and_then(|id| self.0.get(id)) {
-                selected.insert(index, original.clone());
+            if self.contains(item) {
+                selected.insert(index, item.clone());
             }
         }
     }
@@ -230,11 +239,12 @@ impl<'a> ActiveInputContext<'a> {
     pub(crate) fn restore_for_checkpoint(
         mut self,
         history: &[ResponseItemEnvelope],
-        replacement: &mut [ResponseItemEnvelope],
+        replacement: &[ResponseItemEnvelope],
     ) -> Vec<ResponseItemEnvelope> {
         for item in replacement {
-            if let Some(original) = item.id().and_then(|id| self.0.remove(id)) {
-                item.item.clone_from(&original.item);
+            if let Some(id) = item.id() {
+                // The selected envelope carries any media omissions or file rejections.
+                self.0.remove(id);
             }
         }
         history

@@ -133,6 +133,7 @@ fn preserves_context_compaction_payload_in_thread_history() {
             compaction_response_id: None,
             latest_token_usage_record: None,
             resume_metadata: None,
+            ..Default::default()
         })),
         RolloutItem::EventMsg(turn_completed("turn-compact")),
     ];
@@ -164,10 +165,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                 decode_error: Some("decoder failed".into()),
                 available_skills: vec!["test-tui".into()],
             };
-            builder.handle_event_for_history_mode(
-                &turn_started("turn-1"),
-                mode,
-            );
+            builder.handle_event_for_history_mode(&turn_started("turn-1"), mode);
             builder.handle_event_for_history_mode(
                 &EventMsg::ItemStarted(ItemStartedEvent {
                     thread_id,
@@ -251,15 +249,13 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
             let items = builder.finish().remove(0).items;
             let mut expected_items = vec![expected];
             if mode == ThreadHistoryMode::Legacy {
-                expected_items.push(ThreadItem::untimed(
-                    ThreadItemPayload::ContextCompaction {
-                        id: "item-1".to_string(),
-                        summary: Some("summary".to_string()),
-                        message: Some("complete compacted prompt".to_string()),
-                        decode_error: Some("decoder failed".into()),
-                        available_skills: vec!["test-tui".into()],
-                    },
-                ));
+                expected_items.push(ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
+                    id: "item-1".to_string(),
+                    summary: Some("summary".to_string()),
+                    message: Some("complete compacted prompt".to_string()),
+                    decode_error: Some("decoder failed".into()),
+                    available_skills: vec!["test-tui".into()],
+                }));
             }
             assert_eq!(items, expected_items);
         }
@@ -2769,6 +2765,7 @@ fn preserves_compaction_only_turn() {
             compaction_response_id: None,
             latest_token_usage_record: None,
             resume_metadata: None,
+            ..Default::default()
         })),
         RolloutItem::EventMsg(turn_completed("turn-compact")),
     ];
