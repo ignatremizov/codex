@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use codex_analytics::CompactionTrigger;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
+use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::AudioInputErrorKind;
 use codex_protocol::error::CodexErr;
@@ -131,12 +133,21 @@ fn locate_clips(history: &ContextManager, prompt: &[ResponseItemEnvelope]) -> Op
 }
 
 fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
+    apply_edits_with_prefix(items, edits, /*prefix_len*/ 0);
+}
+
+fn apply_edits_with_prefix(
+    items: &mut Vec<ResponseItemEnvelope>,
+    edits: Edits,
+    prefix_len: usize,
+) -> usize {
     let Some((&first_edit, _)) = edits.first_key_value() else {
-        return;
+        return prefix_len;
     };
     // Responses can discard reasoning with a mismatched prefix. Keep the
     // unaffected prefix and explicitly retire reasoning after the first edit.
     let mut index = 0;
+    let mut retained_prefix_len = 0;
     items.retain_mut(|envelope| {
         let position = index;
         index += 1;
@@ -144,6 +155,7 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
             return false;
         }
         let Some(parts) = edits.get(&position) else {
+            retained_prefix_len += usize::from(position < prefix_len);
             return true;
         };
         // Budget edits address content parts, including files and text. Match
@@ -195,8 +207,54 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
         if let Some(metadata) = &mut envelope.metadata {
             metadata.mark_retained_sources_incomplete();
         }
+        retained_prefix_len += usize::from(position < prefix_len);
         true
     });
+    retained_prefix_len
+}
+
+/// Carry audio budget omissions into canonical envelopes without copying other prompt projections.
+pub(crate) fn retain_submitted_audio<'a>(
+    source: &mut Vec<ResponseItemEnvelope>,
+    prefix_len: usize,
+    originally_projected: &HashSet<u64>,
+    submitted: impl Iterator<Item = (&'a ResponseItem, Option<&'a CodexHarnessMetadata>)>,
+) -> usize {
+    let submitted: BTreeMap<_, _> = submitted
+        .filter_map(|(item, metadata)| Some((metadata?.history_sequence?, item)))
+        .collect();
+    let mut edits = Edits::new();
+    for (index, envelope) in source.iter().enumerate() {
+        let Some(sequence) = envelope
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.history_sequence)
+            .filter(|sequence| originally_projected.contains(sequence))
+        else {
+            continue;
+        };
+        let mut accepted = submitted
+            .get(&sequence)
+            .into_iter()
+            .flat_map(|item| item.audio_references())
+            .peekable();
+        let removed = envelope
+            .item
+            .audio_parts()
+            .filter_map(|(part, audio)| {
+                if accepted.peek() == Some(&audio) {
+                    accepted.next();
+                    None
+                } else {
+                    Some(part)
+                }
+            })
+            .collect::<Vec<_>>();
+        if accepted.peek().is_none() && !removed.is_empty() {
+            edits.insert(index, removed.into_iter().rev().collect());
+        }
+    }
+    apply_edits_with_prefix(source, edits, prefix_len)
 }
 
 pub(crate) fn request_exceeds_budget(
@@ -271,8 +329,12 @@ impl AudioTrim {
             *ran_pre_compact = true;
         }
         let mut items = history.annotated_items().to_vec();
-        apply_edits(&mut items, self.edits);
-        if !install_checkpoint(sess, step, history, items).await? {
+        let prefix = apply_edits_with_prefix(
+            &mut items,
+            self.edits,
+            history.compacted_prefix_len().unwrap_or_default(),
+        );
+        if !install_checkpoint(sess, step, history, items, prefix).await? {
             return Ok(false);
         }
         if let PostCompactHookOutcome::Stopped =
@@ -291,11 +353,13 @@ pub(crate) async fn install_checkpoint(
     step: &StepContext,
     snapshot: &ContextManager,
     items: Vec<ResponseItemEnvelope>,
+    compacted_prefix_len: usize,
 ) -> CodexResult<bool> {
     let turn = &step.turn;
     let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let installation = CompactedHistoryInstallation::AudioBudget {
         snapshot,
+        compacted_prefix_len,
         turn_context: turn,
         started_item: &item,
     };

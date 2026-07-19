@@ -621,7 +621,14 @@ impl LocalThreadStore {
         }
         let bytes_before = limiter.bytes_processed;
         let result = match self
-            .migrate_one_rollout(thread_id, &path, &journal_path, legacy_names, limiter, &locks)
+            .migrate_one_rollout(
+                thread_id,
+                &path,
+                &journal_path,
+                legacy_names,
+                limiter,
+                &locks,
+            )
             .await
         {
             Ok(()) => Ok(RolloutMigrationStatus::Migrated),
@@ -1193,10 +1200,10 @@ impl LocalThreadStore {
                     self,
                     thread_id,
                     /*rollout_path*/ None,
-                    batch_start,
-                    offset,
+                    batch_start..offset,
                     /*initial_ordinal*/ 0,
                     std::mem::take(&mut batch),
+                    thread_history::ProjectionMode::Append,
                 )
                 .await?;
                 batch_start = offset;
@@ -1208,10 +1215,10 @@ impl LocalThreadStore {
                 self,
                 thread_id,
                 /*rollout_path*/ None,
-                batch_start,
-                offset,
+                batch_start..offset,
                 /*initial_ordinal*/ 0,
                 batch,
+                thread_history::ProjectionMode::Append,
             )
             .await?;
         }

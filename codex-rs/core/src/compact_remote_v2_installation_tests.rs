@@ -137,13 +137,14 @@ async fn prepared_prefix_rejection_respects_caller_intent(
             rejected_audio_file_ids: Default::default(),
             input_goal_ids: Default::default(),
             trace_input_history: None,
-            prompt_input: vec![original.clone()],
-            prompt_input_metadata: vec![None],
-            compaction_output: ResponseItem::Compaction {
+            replacement_history_input: vec![ResponseItemEnvelope::new(original.clone())],
+            compacted_prefix_len: 0,
+            media_sanitization: CompactedMediaSanitization::default(),
+            checkpoint: ResponseItemEnvelope::new(ResponseItem::Compaction {
                 id: None,
                 encrypted_content: "stale-summary".to_string(),
                 internal_chat_message_metadata_passthrough: None,
-            },
+            }),
             compaction_response_id: "prepared".to_string(),
             token_usage: Some(TokenUsage {
                 output_tokens: 777,

@@ -271,6 +271,7 @@ fn compacted(replacement_history: Vec<ResponseItem>) -> RolloutItem {
         compaction_response_id: None,
         latest_token_usage_record: None,
         resume_metadata: None,
+        ..Default::default()
     }))
 }
 
@@ -2355,8 +2356,10 @@ async fn assert_subagent_transcript_migration(scenario: SubagentMigrationScenari
     // A present record with explicitly empty fields differs from an old checkpoint
     // with no resume metadata. Preserve that distinction through canonicalization.
     let resume_metadata = codex_rollout::CompactionResumeMetadata {
+        next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
         dynamic_tools: None,
+        observation_clock_floor_ms: None,
         multi_agent_version: None,
         last_started_turn_id: None,
         turn_attribution: None,
@@ -2385,6 +2388,7 @@ async fn assert_subagent_transcript_migration(scenario: SubagentMigrationScenari
                 compaction_response_id: None,
                 latest_token_usage_record: None,
                 resume_metadata: None,
+                ..Default::default()
             })),
             started("removed-turn"),
             user_message("ROLLED_BACK_SENTINEL"),
@@ -2420,6 +2424,7 @@ async fn assert_subagent_transcript_migration(scenario: SubagentMigrationScenari
                 compaction_response_id: None,
                 latest_token_usage_record: None,
                 resume_metadata: Some(resume_metadata.clone()),
+                ..Default::default()
             })),
             started("child-turn"),
             RolloutItem::TurnContext(TurnContextItem {
@@ -2450,7 +2455,7 @@ async fn assert_subagent_transcript_migration(scenario: SubagentMigrationScenari
     let late_completion = source_lines
         .iter_mut()
         .find(|line| {
-            matches!(&line.item, RolloutItem::EventMsg(EventMsg::ExecCommandEnd(event))
+            matches!(&line.item, RolloutItem::EventMsg { event: EventMsg::ExecCommandEnd(event), .. }
                 if event.call_id == "OLD_TOOL_SENTINEL")
         })
         .expect("late completion fixture");
@@ -2559,9 +2564,10 @@ async fn assert_subagent_transcript_migration(scenario: SubagentMigrationScenari
     let late_completion = lines
         .iter()
         .find_map(|line| match &line.item {
-            RolloutItem::EventMsg(EventMsg::ItemCompleted(event))
-                if event.item.id() == "OLD_TOOL_SENTINEL" =>
-            {
+            RolloutItem::EventMsg {
+                event: EventMsg::ItemCompleted(event),
+                ..
+            } if event.item.id() == "OLD_TOOL_SENTINEL" => {
                 Some((line.timestamp.as_str(), event.completed_at_ms))
             }
             _ => None,
@@ -2997,7 +3003,7 @@ async fn migration_recovers_paginated_subagent_without_rewriting_trusted_lineage
         .find(|line| {
             matches!(
                 &line.item,
-                RolloutItem::EventMsg(EventMsg::TurnStarted(event)) if event.turn_id == "own"
+                RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. } if event.turn_id == "own"
             )
         })
         .and_then(|line| line.ordinal)

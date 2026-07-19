@@ -48,6 +48,7 @@ async fn audio_checkpoint_orders_realtime_carryover_for_cold_replay() -> anyhow:
         &step,
         &snapshot,
         vec![user_message("kept").into()],
+        /*compacted_prefix_len*/ 0,
     ));
     let mut carryover = Box::pin(session.record_realtime_carryover("ended", /*source*/ None));
     assert!(futures::poll!(&mut checkpoint).is_pending());
@@ -111,6 +112,7 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
             &step,
             snapshot,
             snapshot.annotated_items()[1..].to_vec(),
+            /*compacted_prefix_len*/ 0,
         )
         .await
     };
@@ -242,6 +244,8 @@ async fn reconstruct_history_uses_replacement_history_verbatim() {
     let previous_window_id = ContextWindowId::new_uuid_v7();
     let window_id = ContextWindowId::new_uuid_v7();
     let rollout_items = vec![RolloutItem::Compacted(Box::new(CompactedItem {
+        replacement_history_media_sanitized_prefix_len: None,
+        replacement_history_media_repair: false,
         message: String::new(),
         replacement_history: Some(replacement_history.clone()),
         retained_context: None,

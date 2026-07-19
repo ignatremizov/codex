@@ -123,6 +123,7 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
     let base_tokens =
         i128::try_from(approx_token_count(&base_instructions.text)).unwrap_or(i128::MAX);
     let audio_durations = &history.file_audio_durations;
+    let compacted_prefix_len = history.compacted_prefix_len();
     let original_items = history.annotated_items();
     let mut estimated_tokens = original_items
         .iter()
@@ -153,14 +154,22 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
                 audio_durations,
             )));
         retained_len = group.source_position;
-        rewritten_items.push(rewritten_item);
+        rewritten_items.push((group.source_position, rewritten_item));
     }
 
     let rewritten_outputs = rewritten_items.len();
     if rewritten_outputs > 0 {
+        let adjusted_prefix = compacted_prefix_len.map(|prefix_len| {
+            retained_len.min(prefix_len)
+                + rewritten_items
+                    .iter()
+                    .filter(|(position, _)| *position < prefix_len)
+                    .count()
+        });
         let mut items = original_items[..retained_len].to_vec();
-        items.extend(rewritten_items.into_iter().rev());
+        items.extend(rewritten_items.into_iter().rev().map(|(_, item)| item));
         history.replace_annotated(items);
+        history.set_compacted_prefix_len(adjusted_prefix);
     }
 
     let final_estimated_tokens = i64::try_from(estimated_tokens).unwrap_or(i64::MAX);

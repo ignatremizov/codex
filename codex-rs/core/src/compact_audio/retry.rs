@@ -17,6 +17,7 @@ use super::AudioTrim;
 use super::Clip;
 use super::Edits;
 use super::apply_edits;
+use super::apply_edits_with_prefix;
 use super::install_checkpoint;
 use super::locate_clips;
 use super::required_for_turn;
@@ -229,8 +230,12 @@ impl Recovery {
                 break;
             }
             let mut items = current.annotated_items().to_vec();
-            apply_edits(&mut items, Edits::from([(item, vec![part])]));
-            if install_checkpoint(sess, step, &current, items).await? {
+            let prefix = apply_edits_with_prefix(
+                &mut items,
+                Edits::from([(item, vec![part])]),
+                current.compacted_prefix_len().unwrap_or_default(),
+            );
+            if install_checkpoint(sess, step, &current, items, prefix).await? {
                 break;
             }
         }

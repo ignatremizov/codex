@@ -979,9 +979,6 @@
             "compact_filesystem_context": {
               "type": "boolean"
             },
-            "compaction_image_budget": {
-              "type": "boolean"
-            },
             "compress_skill_paths": {
               "type": "boolean"
             },
@@ -8670,9 +8667,6 @@
           "type": "boolean"
         },
         "compact_filesystem_context": {
-          "type": "boolean"
-        },
-        "compaction_image_budget": {
           "type": "boolean"
         },
         "compress_skill_paths": {

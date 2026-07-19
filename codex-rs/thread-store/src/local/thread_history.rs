@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -119,14 +120,19 @@ WHERE thread_id = ?
         .transpose()
 }
 
+pub(super) enum ProjectionMode {
+    Append,
+    Rebuild,
+}
+
 pub(super) async fn apply_projection(
     store: &LocalThreadStore,
     thread_id: ThreadId,
     rollout_path: Option<&Path>,
-    start_offset: u64,
-    next_offset: u64,
+    byte_range: Range<u64>,
     initial_ordinal: u64,
     projections: Vec<RolloutProjectionStep>,
+    mode: ProjectionMode,
 ) -> ThreadStoreResult<()> {
     let pool = store.thread_history_db().await?;
     // Write the projected rows and advance the JSONL offset and ordinal in one transaction. If
@@ -149,6 +155,20 @@ pub(super) async fn apply_projection(
         };
     let mut transaction = pool.begin_immediate().await.map_err(thread_history_error)?;
     let thread_id_string = thread_id.to_string();
+    if matches!(mode, ProjectionMode::Rebuild) {
+        for statement in [
+            "DELETE FROM thread_items WHERE thread_id = ?",
+            "DELETE FROM thread_realtime_items WHERE thread_id = ?",
+            "DELETE FROM thread_turns WHERE thread_id = ?",
+            "DELETE FROM thread_history_projection_state WHERE thread_id = ?",
+        ] {
+            sqlx::query(statement)
+                .bind(thread_id_string.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(thread_history_error)?;
+        }
+    }
     let projection_state = sqlx::query_as::<_, (i64, i64)>(
         r#"
 SELECT next_rollout_byte_offset, next_rollout_ordinal
@@ -177,8 +197,8 @@ WHERE thread_id = ?
         projection_state.unwrap_or((0, sqlite_integer(initial_ordinal, "rollout ordinal")?));
     let mut verified = subscriber.is_some();
     let mut verified_end = expected_offset;
-    let start_offset = sqlite_integer(start_offset, "rollout byte offset")?;
-    let next_offset = sqlite_integer(next_offset, "rollout byte offset")?;
+    let start_offset = sqlite_integer(byte_range.start, "rollout byte offset")?;
+    let next_offset = sqlite_integer(byte_range.end, "rollout byte offset")?;
     if expected_offset < start_offset {
         return Err(ThreadStoreError::Internal {
             message: format!("thread history projection for {thread_id} is behind durable rollout"),

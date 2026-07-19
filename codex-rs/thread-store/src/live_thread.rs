@@ -48,6 +48,12 @@ pub struct LiveThread {
     persistence_telemetry: RolloutPersistenceTelemetry,
 }
 
+#[derive(Clone, Copy)]
+enum AppendedItemsDurability {
+    Queued,
+    Flushed,
+}
+
 /// Owns persistence acquisition and its live thread while initialization is still fallible.
 ///
 /// If initialization returns early after persistence has been opened, dropping this guard discards
@@ -223,7 +229,7 @@ impl LiveThread {
             None => guard.acquire(Self::create(thread_store, params)).await?,
         };
         live_thread
-            .persist_appended_items(inherited_model_context)
+            .persist_appended_items(inherited_model_context, AppendedItemsDurability::Queued)
             .await?;
         Ok(live_thread)
     }
@@ -274,9 +280,46 @@ impl LiveThread {
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = raw_items.len()))]
     pub async fn append_items(&self, raw_items: &[RolloutItem]) -> ThreadStoreResult<()> {
         let items = self
-            .persist_appended_items(raw_items)
+            .persist_appended_items(raw_items, AppendedItemsDurability::Queued)
             .await?
             .unwrap_or_else(|| persisted_rollout_items(raw_items, self.history_mode));
+        self.update_metadata_for_appended_items(items.as_slice())
+            .await
+    }
+
+    /// Appends and flushes canonical rollout history before updating derived thread metadata.
+    ///
+    /// Metadata projection failures remain pending for a later retry and do not make a successful
+    /// canonical history commit appear to have failed.
+    #[tracing::instrument(
+        level = "trace",
+        skip_all,
+        fields(item_count = raw_items.len())
+    )]
+    pub async fn append_items_and_flush_canonical(
+        &self,
+        raw_items: &[RolloutItem],
+    ) -> ThreadStoreResult<()> {
+        let items = self
+            .persist_appended_items(raw_items, AppendedItemsDurability::Flushed)
+            .await?
+            .unwrap_or_else(|| persisted_rollout_items(raw_items, self.history_mode));
+        if items.is_empty() {
+            return Ok(());
+        }
+        if let Err(err) = self
+            .update_metadata_for_appended_items(items.as_slice())
+            .await
+        {
+            warn!("failed to update derived metadata after canonical history commit: {err}");
+        }
+        Ok(())
+    }
+
+    async fn update_metadata_for_appended_items(
+        &self,
+        items: &[RolloutItem],
+    ) -> ThreadStoreResult<()> {
         if items.is_empty() {
             return Ok(());
         }
@@ -285,16 +328,17 @@ impl LiveThread {
                 .metadata_sync
                 .lock()
                 .await
-                .observe_appended_items(items.as_slice());
+                .observe_appended_items(items);
             return Ok(());
         }
-        self.observe_appended_metadata(&items).await
+        self.observe_appended_metadata(items).await
     }
 
     /// Returns the filtered items if sampling already needed to collect them.
     async fn persist_appended_items(
         &self,
         raw_items: &[RolloutItem],
+        durability: AppendedItemsDurability,
     ) -> ThreadStoreResult<Option<Vec<RolloutItem>>> {
         // Empty appends are intentionally ignored rather than represented as zero-sized batches.
         if raw_items.is_empty() {
@@ -304,12 +348,16 @@ impl LiveThread {
             .persistence_telemetry
             .is_enabled()
             .then(|| measure_and_filter_rollout_items(raw_items, self.history_mode));
-        self.thread_store
-            .append_items(AppendThreadItemsParams {
-                thread_id: self.thread_id,
-                items: raw_items.to_vec(),
-            })
-            .await?;
+        let params = AppendThreadItemsParams {
+            thread_id: self.thread_id,
+            items: raw_items.to_vec(),
+        };
+        match durability {
+            AppendedItemsDurability::Queued => self.thread_store.append_items(params).await?,
+            AppendedItemsDurability::Flushed => {
+                self.thread_store.append_items_and_flush(params).await?
+            }
+        }
         Ok(measured.map(|(items, measurement)| {
             self.persistence_telemetry
                 .record_batch(raw_items, &measurement);

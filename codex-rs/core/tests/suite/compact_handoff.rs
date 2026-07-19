@@ -156,7 +156,7 @@ async fn remote_checkpoint_and_retained_inventory_are_independent_of_decoder(
             config.rollout_budget = Some(RolloutBudgetConfig {
                 enforce_limit: true,
                 limit_budget: 1_000_000.0,
-                reminder_at_context_start: false,
+                reminder_at_context_start: true,
                 reminder_at_remaining_tokens: vec![500_000],
                 sampling_token_weight: 1.0,
                 prefill_token_weight: 1.0,
@@ -301,20 +301,28 @@ async fn remote_checkpoint_and_retained_inventory_are_independent_of_decoder(
         &envelope.item, ResponseItem::Compaction { encrypted_content, id: Some(_), .. }
             if encrypted_content == "CANONICAL_CHECKPOINT"
     )));
-    assert!(!serde_json::to_string(&checkpoint)?.contains("DECODED_PRESENTATION"));
+    let checkpoint_items = checkpoint
+        .iter()
+        .map(|envelope| {
+            let mut item = envelope.item.clone();
+            item.clear_content_item_metadata();
+            serde_json::to_value(item)
+        })
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    // Inspect the supported persisted representation, including harness metadata,
+    // independently of the response-only items sent to the decoder.
+    let checkpoint_records = checkpoint
+        .iter()
+        .cloned()
+        .map(RolloutItem::ResponseItem)
+        .collect::<Vec<_>>();
+    assert!(!serde_json::to_string(&checkpoint_records)?.contains("DECODED_PRESENTATION"));
     for decoder in &requests[2..2 + decoder_count] {
         let input = decoder.input();
         assert_eq!(input.len(), checkpoint.len() + 2);
         assert_eq!(
             input[1..=checkpoint.len()],
-            checkpoint
-                .iter()
-                .map(|envelope| {
-                    let mut item = envelope.item.clone();
-                    item.clear_content_item_metadata();
-                    serde_json::to_value(item)
-                })
-                .collect::<serde_json::Result<Vec<_>>>()?,
+            checkpoint_items,
             "decoder must use the exact installed items, including assigned IDs",
         );
         assert_eq!(input[checkpoint.len() + 1]["role"], "developer");
@@ -326,10 +334,16 @@ async fn remote_checkpoint_and_retained_inventory_are_independent_of_decoder(
     let (history, _, _) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
     assert!(!history.iter().any(|item| matches!(
         item,
-        RolloutItem::EventMsg(EventMsg::ContextCompactionStatus(_))
+        RolloutItem::EventMsg {
+            event: EventMsg::ContextCompactionStatus(_),
+            ..
+        }
     )));
     let persisted = history.iter().find_map(|item| match item {
-        RolloutItem::EventMsg(EventMsg::ItemCompleted(completed)) => match &completed.item {
+        RolloutItem::EventMsg {
+            event: EventMsg::ItemCompleted(completed),
+            ..
+        } => match &completed.item {
             TurnItem::ContextCompaction(item) => Some(item),
             _ => None,
         },
@@ -481,10 +495,16 @@ async fn cancellation_during_decoder_preserves_installed_checkpoint_and_new_sett
     let (history, _, _) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
     for item in history {
         match item {
-            RolloutItem::EventMsg(EventMsg::ContextCompactionStatus(_)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::ContextCompactionStatus(_),
+                ..
+            } => {
                 anyhow::bail!("transient decoding status was persisted");
             }
-            RolloutItem::EventMsg(EventMsg::ItemCompleted(completed)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::ItemCompleted(completed),
+                ..
+            } => {
                 if let TurnItem::ContextCompaction(item) = completed.item {
                     assert_eq!((item.message, item.decode_error), (None, None));
                 }
