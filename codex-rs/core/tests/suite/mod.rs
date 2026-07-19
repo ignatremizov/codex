@@ -108,6 +108,8 @@ mod reasoning_replay_metrics;
 // Uses the same command-approval harness as guardian_review below.
 mod builtin_model_catalog;
 mod canonical_plugin_connectors;
+#[path = "compacted_media_resume_tests.rs"]
+mod compacted_media_resume;
 mod critical_path_runtime;
 mod gateway_auth;
 mod guardian_connector_trust;

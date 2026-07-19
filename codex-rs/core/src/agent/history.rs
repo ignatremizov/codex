@@ -109,9 +109,7 @@ fn sanitize_forked_rollout_item(
             compacted.retained_context = version
                 .uses_v2_runtime()
                 .then(codex_history::RetainedContext::default);
-            if let Some(history) = &mut compacted.replacement_history {
-                history.retain_mut(&mut retain_envelope);
-            }
+            compacted.retain_replacement_history_items(&mut retain_envelope);
             true
         }
         RolloutItem::WorldState(world_state)

@@ -34,7 +34,7 @@ impl Session {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let (compacted_item, metadata, started_item, advance_window, trace) = {
+        let (compacted_item, metadata, started_item, advance_window, trace, compacted_prefix_len) = {
             let mut state = self.state.lock().await;
             let (replacement, advance_window, trace) = match installation {
                 CompactedHistoryInstallation::Complete(metadata, trace) => {
@@ -52,6 +52,7 @@ impl Session {
                     (
                         CompactedHistoryReplacement {
                             items,
+                            unsummarized_suffix: Vec::new(),
                             world_state_baseline,
                             metadata,
                             started_item: None,
@@ -74,6 +75,7 @@ impl Session {
             };
             let CompactedHistoryReplacement {
                 items: replacement_items,
+                mut unsummarized_suffix,
                 world_state_baseline: baseline,
                 metadata,
                 started_item,
@@ -133,6 +135,10 @@ impl Session {
                         .find_map(RestoredSkillsInventory::from_envelope)
                 });
             items.retain(|envelope| RestoredSkillsInventory::from_envelope(envelope).is_none());
+            unsummarized_suffix.retain(|envelope| {
+                !crate::context::McpServerUseInstructions::matches_response_item(&envelope.item)
+                    && RestoredSkillsInventory::from_envelope(envelope).is_none()
+            });
             let fresh = items.iter_mut().filter(|entry| {
                 entry
                     .metadata
@@ -211,6 +217,11 @@ impl Session {
                 }
             }
             items.splice(boundary..boundary, retained);
+            // Every caller, including a fresh context-window reset, passes the same
+            // representation gate before this checkpoint certifies its compacted prefix.
+            // A prepared prefix can have newer, still-unsummarized media after this boundary.
+            let prefix_len = items.len();
+            crate::context::sanitize_compacted_media_envelopes(&mut items, prefix_len);
             if let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
                 matches!(
                     envelope.item,
@@ -222,6 +233,7 @@ impl Session {
                     .get_or_insert_default()
                     .compaction_model_hash = metadata.compaction_model_hash.clone();
             }
+            items.extend(unsummarized_suffix.iter().cloned());
             let mut projected = state.history.clone();
             projected
                 .replace_compacted(items.clone(), metadata.reviewer_compaction_hash.as_deref());
@@ -230,7 +242,8 @@ impl Session {
                 message: metadata.message.clone(),
                 replacement_history: Some(items.clone()),
                 retained_context: Some(projected.retained_context().clone()),
-                guardian_history: projected.guardian_history_checkpoint(),
+                guardian_history: projected
+                    .compacted_guardian_history_checkpoint(&unsummarized_suffix),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
                 compaction_summary_tokens: metadata.compaction_summary_tokens,
                 window_number: Some(metadata.window_number),
@@ -238,12 +251,16 @@ impl Session {
                 previous_window_id: metadata.window_ids.previous_window_id.clone(),
                 window_id: Some(metadata.window_ids.window_id.clone()),
                 compaction_response_id: metadata.compaction_response_id.clone(),
-                latest_token_usage_record: state.latest_token_usage_record.clone(),
+                latest_token_usage_record: state.latest_token_usage_record.clone().map(Box::new),
                 resume_metadata: Some(CompactionResumeMetadata {
                     rejected_audio_file_ids: projected.rejected_audio_file_ids(),
                     observation_clock_floor_ms,
                     ..self.compaction_resume_metadata(&state)
                 }),
+                replacement_history_media_sanitized_prefix_len: Some(
+                    u64::try_from(prefix_len).unwrap_or(u64::MAX),
+                ),
+                replacement_history_media_repair: false,
             };
             (
                 compacted_item,
@@ -251,6 +268,7 @@ impl Session {
                 started_item,
                 advance_window,
                 trace,
+                prefix_len,
             )
         };
         if let Some((turn_context, item)) = started_item {
@@ -289,6 +307,9 @@ impl Session {
                 );
                 state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
                 state.history.set_world_state_baseline(world_state_baseline);
+                state
+                    .history
+                    .set_compacted_prefix_len(Some(compacted_prefix_len));
                 state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
                 state.history.clone().into_shared_annotated_items()
             },

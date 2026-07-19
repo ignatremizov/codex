@@ -259,6 +259,7 @@ pub(crate) use file_audio::FileAudioDurations;
 mod approved_plan;
 mod checkpoint_publication;
 mod code_mode_warning;
+mod compacted_media_repair;
 mod compaction_replacement;
 mod config_refresh;
 pub(crate) mod context_window;
@@ -292,6 +293,7 @@ pub(crate) mod multi_agents;
 mod plugin_selection;
 mod realtime_handoff;
 mod realtime_history;
+mod reconstruction_publication;
 mod retained_context;
 mod review;
 mod rollout_budget;
@@ -1850,7 +1852,10 @@ impl Session {
         state.clear_connector_selection();
     }
 
-    async fn record_initial_history(&self, conversation_history: InitialHistory) {
+    async fn record_initial_history(
+        &self,
+        conversation_history: InitialHistory,
+    ) -> CodexResult<()> {
         let (is_subagent, is_paginated_subagent) = {
             let state = self.state.lock().await;
             let session_configuration = &state.session_configuration;
@@ -1890,9 +1895,14 @@ impl Session {
                 ) {
                     self.agent_status.send_replace(AgentStatus::Interrupted);
                 }
-                let previous_turn_settings = self
+                let applied_reconstruction = self
                     .apply_rollout_reconstruction(&turn_context, &rollout_items)
-                    .await;
+                    .await?;
+                let previous_turn_settings = applied_reconstruction.previous_turn_settings;
+                if let Some(repair) = applied_reconstruction.repair.as_ref() {
+                    self.persist_reconstruction_repair_with_policy(repair)
+                        .await?;
+                }
 
                 // If resuming, warn when the last recorded model differs from the current one.
                 let curr: &str = turn_context.model_info().slug.as_str();
@@ -1922,6 +1932,11 @@ impl Session {
                 }
                 self.state.lock().await.latest_token_usage_record =
                     Self::last_token_usage_record_from_rollout(&rollout_items);
+                if applied_reconstruction.should_recompute_token_usage {
+                    // This context has an internal startup ID. The attachment replays
+                    // usage only if it can resolve the owning turn from saved history.
+                    self.update_estimated_token_usage(&turn_context).await;
+                }
 
                 let thread_id = self.thread_id();
                 let current_settings = self.thread_settings_snapshot().await;
@@ -1957,7 +1972,8 @@ impl Session {
                         self.assign_missing_response_item_id(&mut envelope.item);
                     }
                 }
-                self.apply_rollout_reconstruction(&turn_context, &rollout_items)
+                let prepared_reconstruction = self
+                    .prepare_rollout_reconstruction(&turn_context, &rollout_items)
                     .await;
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
@@ -1995,7 +2011,20 @@ impl Session {
                         rollout_items.push(thread_settings_applied);
                     }
                 }
-                self.persist_rollout_items(&rollout_items).await;
+                let applied_reconstruction = self
+                    .install_rollout_reconstruction(
+                        &turn_context,
+                        prepared_reconstruction,
+                        rollout_items,
+                    )
+                    .await?;
+                if let Some(repair) = applied_reconstruction.repair.as_ref() {
+                    self.persist_reconstruction_repair_with_policy(repair)
+                        .await?;
+                }
+                if applied_reconstruction.should_recompute_token_usage {
+                    self.recompute_token_usage(&turn_context).await;
+                }
                 if self.preserve_parent_tool_declarations() {
                     let notice = DeveloperInstructions::new(
                         "<mcp_tools>\nMCP tools are unavailable for this request.\n</mcp_tools>",
@@ -2037,142 +2066,7 @@ impl Session {
                     .await;
             }
         }
-    }
-
-    #[instrument(
-        level = "trace",
-        skip_all,
-        fields(
-            thread_id = %self.thread_id(),
-            rollout_item_count = rollout_items.len()
-        )
-    )]
-    async fn apply_rollout_reconstruction(
-        &self,
-        turn_context: &Arc<TurnContext>,
-        rollout_items: &[RolloutItem],
-    ) -> Option<PreviousTurnSettings> {
-        if let Some(history) = &self.realtime_history {
-            let mut history = history.lock().await;
-            history.observation_clock.restore(rollout_items);
-            history.restore_handoffs(rollout_items);
-        }
-        let rollout_reconstruction::RolloutReconstruction {
-            mut history,
-            rejected_audio_file_ids,
-            retained_context,
-            guardian_history,
-            last_started_turn_id,
-            previous_turn_settings,
-            reference_context_item,
-            turn_attribution,
-            world_state_baseline,
-            window_number,
-            first_window_id,
-            previous_window_id,
-            window_id,
-        } = self
-            .reconstruct_history_from_rollout(turn_context, rollout_items)
-            .await;
-        // An automatic turn can have a persisted routing override without establishing the
-        // user-turn context baseline. Recover its own latest context by surviving turn ID.
-        let restored_turn_routing = turn_attribution.as_ref().and_then(|turn| {
-            rollout_items
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    RolloutItem::TurnContext(context)
-                        if context.turn_id.as_deref() == Some(turn.turn_id.as_str()) =>
-                    {
-                        Some(context)
-                    }
-                    _ => None,
-                })
-                .and_then(|context| context.direct_only_tool_namespaces.clone())
-                .map(|namespaces| (turn.turn_id.clone(), namespaces))
-        });
-        // Prepare inline images in memory on resume or fork. Keep file references as they are.
-        // The inline store avoids uploads, and replay leaves the saved history untouched.
-        // Skip resize notices here so replay doesn't add messages to the conversation.
-        // Bound replay future size now that image preparation can await storage.
-        let _ = Box::pin(prepare_image_response_items(
-            &self.thread_id.to_string(),
-            turn_context.config.ephemeral,
-            &mut history,
-            ImagePreparationMode::for_replay(&turn_context.config.features),
-            ImageResizeNoticeMode::Disabled,
-            &InlineAttachmentStore,
-        ))
-        .await;
-        for envelope in &mut history {
-            prepare_audio_response_items(std::slice::from_mut(&mut envelope.item));
-        }
-        file_audio::resolve(self, file_audio::file_ids(&history).cloned().collect()).await;
-        // Ordinary replay needs no reviewer refresh. Only an opaque
-        // checkpoint can make reconstruction depend on reviewer compatibility.
-        let reviewer_compaction_hash = if codex_history::CompactionCheckpoint::latest(&history)
-            .is_some_and(codex_history::CompactionCheckpoint::is_usable)
-            && turn_context.config.guardian_reuses_parent_compaction()
-        {
-            let context = crate::guardian::GuardianReviewContext::from(turn_context);
-            crate::guardian::resolve_review_model(self, &context)
-                .await
-                .ok()
-                .and_then(|(_, reviewer)| reviewer.comp_hash.clone())
-        } else {
-            None
-        };
-        {
-            let mut state = self.state.lock().await;
-            state.replace_annotated_history(
-                history,
-                reference_context_item,
-                HistoryReplacement::Reset,
-            );
-            state.history.restored_through_sequence = state.history.input_sequence();
-            state
-                .history
-                .restore_rejected_audio_file_ids(rejected_audio_file_ids);
-            state.history.restore_review_context(
-                Some(&retained_context),
-                guardian_history.as_ref(),
-                reviewer_compaction_hash.as_deref(),
-            );
-            state.last_started_turn_id = last_started_turn_id;
-            state.turn_attribution = turn_attribution;
-            state.restored_turn_routing = restored_turn_routing;
-            if let Some(mut world_state) = world_state_baseline {
-                // Handles belong to this runtime; a saved checkpoint can also lag its fragment.
-                world_state.invalidate_section("command_sessions");
-                state.history.set_world_state_baseline(world_state);
-            }
-            let fallback_ids = state.auto_compact_window_ids();
-            let window_id = window_id.unwrap_or_else(|| fallback_ids.window_id.clone());
-            state.restore_auto_compact_window(
-                window_number,
-                AutoCompactWindowIds {
-                    first_window_id: first_window_id.unwrap_or_else(|| window_id.clone()),
-                    previous_window_id,
-                    window_id,
-                },
-            );
-            state.set_previous_turn_settings(previous_turn_settings.clone());
-        }
-        let prefix_tokens = if matches!(
-            turn_context.config.model_auto_compact_token_limit_scope,
-            AutoCompactTokenLimitScope::BodyAfterPrefix
-        ) {
-            let history = self.clone_history().await;
-            let base_instructions = self.get_base_instructions().await;
-            history.estimate_token_count_with_base_instructions(&base_instructions)
-        } else {
-            None
-        };
-        if let Some(prefix_tokens) = prefix_tokens {
-            self.set_auto_compact_window_estimated_prefill_for_scope(turn_context, prefix_tokens)
-                .await;
-        }
-        previous_turn_settings
+        Ok(())
     }
 
     async fn set_auto_compact_window_estimated_prefill_for_scope(
@@ -2208,7 +2102,7 @@ impl Session {
             match item {
                 RolloutItem::TokenUsageRecord(record) => return Some(record.clone()),
                 RolloutItem::Compacted(compacted) => {
-                    return compacted.latest_token_usage_record.clone();
+                    return compacted.latest_token_usage_record.as_deref().cloned();
                 }
                 _ => {}
             }
@@ -6085,13 +5979,24 @@ impl Session {
     }
 
     pub(crate) async fn recompute_token_usage(&self, turn_context: &TurnContext) {
-        let history = self.clone_history().await;
+        if self.update_estimated_token_usage(turn_context).await {
+            self.send_token_count_event(turn_context).await;
+        }
+    }
+
+    async fn update_estimated_token_usage(&self, turn_context: &TurnContext) -> bool {
+        let history = {
+            let state = self.state.lock().await;
+            state.clone_history()
+        };
         let base_instructions = self.get_base_instructions().await;
         let Some(estimated_total_tokens) =
             history.estimate_token_count_with_base_instructions(&base_instructions)
         else {
-            return;
+            return false;
         };
+        // This estimate covers the captured history, including its unreported suffix.
+        // The installed boundary keeps only subsequently appended items in the local tail.
         {
             let mut state = self.state.lock().await;
             let mut info = state.token_info().unwrap_or(TokenUsageInfo {
@@ -6126,7 +6031,7 @@ impl Session {
             estimated_total_tokens,
         )
         .await;
-        self.send_token_count_event(turn_context).await;
+        true
     }
 
     pub(crate) async fn update_rate_limits(

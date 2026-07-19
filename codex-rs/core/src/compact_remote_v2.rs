@@ -23,7 +23,16 @@ use crate::compact_model_fallback::should_retry_with_current_model;
 use crate::compact_pending_input::MAX_RETAINED_AGENT_MESSAGE_TOKENS;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_history::newest_history_item_groups;
+use crate::compacted_history_retention::RetainedMessageTruncation;
+use crate::compacted_history_retention::truncate_retained_message_to_token_budget;
+use crate::context::CompactedMediaSanitization;
 use crate::context::McpServerUseInstructions;
+use crate::context::annotated_compacted_image_omission;
+use crate::context::compacted_image_omission_text;
+use crate::context::expire_compacted_media_references;
+#[cfg(test)]
+use crate::context::sanitize_compacted_media;
+use crate::context::standalone_compacted_image_omission_message;
 use crate::context::world_state::WorldState;
 use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -46,10 +55,9 @@ use codex_analytics::CompactionPhase;
 use codex_analytics::CompactionReason;
 use codex_analytics::CompactionTrigger;
 use codex_async_utils::OrCancelExt;
-use codex_context_fragments::set_annotated_content;
-use codex_context_fragments::to_annotated_content;
 use codex_features::Feature;
 use codex_features::Features;
+#[cfg(test)]
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::CodexErr;
@@ -67,10 +75,9 @@ use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TokenUsage;
-use codex_protocol::protocol::TruncationPolicy;
 use codex_rollout_trace::InferenceTraceContext;
+#[cfg(test)]
 use codex_utils_output_truncation::approx_token_count;
-use codex_utils_output_truncation::truncate_text;
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
@@ -87,8 +94,8 @@ use attempt::run_remote_compact_v2_attempt;
 mod installation;
 use installation::run_compaction;
 
-#[path = "compact_remote_v2_media.rs"]
-mod media;
+#[path = "compact_remote_v2_media_budget.rs"]
+mod media_budget;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RetainedImageBudget {
@@ -578,55 +585,11 @@ async fn collect_compaction_output(
     })
 }
 
-fn build_v2_compacted_history(
-    prompt_input: Vec<ResponseItem>,
-    prompt_input_metadata: Vec<Option<CodexHarnessMetadata>>,
-    compaction_output: ResponseItem,
-    quote_guardian_replies: bool,
-    features: &Features,
-    image_budget: RetainedImageBudget,
-    audio_durations: &FileAudioDurations,
-) -> (Vec<ResponseItemEnvelope>, usize) {
-    debug_assert_eq!(prompt_input.len(), prompt_input_metadata.len());
-    let prompt_input = prompt_input
-        .into_iter()
-        .zip(prompt_input_metadata)
-        .map(|(item, metadata)| ResponseItemEnvelope { item, metadata })
-        .collect::<Vec<_>>();
-    let no_file_error_sources =
-        crate::context_manager::rejected_audio::checkpoint_input_has_no_file_error_sources(
-            &prompt_input,
-        );
-    let pending_sequence = crate::compact_pending_input::pending_mail_sequence(&prompt_input);
-    let retained = select_retained_items(
-        &prompt_input,
-        |item| {
-            is_retained_for_remote_compaction_v2(item, features, quote_guardian_replies)
-                || pending_sequence.is_some_and(|first| is_retained_pending_mail(item, first))
-        },
-        ResponseItemEnvelope::is_always_retained,
-        /*retain_mcp_inventory*/ true,
-        RETAINED_MESSAGE_TOKEN_BUDGET,
-        image_budget,
-        audio_durations,
-    )
-    .into_values()
-    .collect::<Vec<_>>();
-    let retained_image_count = retained
-        .iter()
-        .map(|envelope| retained_input_image_count(&envelope.item))
-        .sum::<usize>();
-    let mut checkpoint = ResponseItemEnvelope::new(compaction_output);
-    if no_file_error_sources {
-        checkpoint
-            .metadata
-            .get_or_insert_default()
-            .compaction_without_file_error_sources = true;
-    }
-    let retained =
-        crate::compact_pending_input::insert_summary(retained, checkpoint, pending_sequence);
-    (retained, retained_image_count)
-}
+#[path = "compact_remote_v2_media.rs"]
+mod media;
+#[cfg(test)]
+use media::build_v2_compacted_history;
+use media::build_v2_compacted_history_with_audio;
 
 /// Select pins for the destination, plus configured client items on a window reset.
 pub(crate) fn retained_client_items(
@@ -712,8 +675,63 @@ fn is_retained_for_remote_compaction_v2(
             crate::event_mapping::parse_turn_item(item),
             Some(TurnItem::UserMessage(_) | TurnItem::HookPrompt(_))
         ),
+        "developer" => crate::context::is_standalone_compacted_image_omission_message(item),
         _ => false,
     }
+}
+
+pub(crate) fn truncate_retained_messages_for_remote_compaction_with_audio(
+    items: Vec<ResponseItemEnvelope>,
+    max_tokens: usize,
+    audio_durations: &FileAudioDurations,
+) -> Vec<ResponseItemEnvelope> {
+    select_retained_items(
+        &items,
+        |_| true,
+        ResponseItemEnvelope::is_always_retained,
+        /*retain_mcp_inventory*/ true,
+        max_tokens,
+        RetainedImageBudget::Disabled,
+        audio_durations,
+    )
+    .into_values()
+    .collect()
+}
+
+#[cfg(test)]
+fn truncate_retained_messages(
+    items: Vec<ResponseItemEnvelope>,
+    max_tokens: usize,
+    image_budget: RetainedImageBudget,
+    audio_durations: &FileAudioDurations,
+) -> Vec<ResponseItemEnvelope> {
+    select_retained_items(
+        &items,
+        |_| true,
+        ResponseItemEnvelope::is_always_retained,
+        /*retain_mcp_inventory*/ true,
+        max_tokens,
+        image_budget,
+        audio_durations,
+    )
+    .into_values()
+    .collect()
+}
+
+fn retained_message_token_count(
+    item: &ResponseItem,
+    image_budget: RetainedImageBudget,
+    audio_durations: &FileAudioDurations,
+) -> usize {
+    let ResponseItem::Message { content, .. } = item else {
+        return usize::try_from(estimate_item_token_count_with_audio(item, audio_durations))
+            .unwrap_or(usize::MAX);
+    };
+
+    content
+        .iter()
+        .map(|part| media_budget::content_item_token_count(part, image_budget, audio_durations))
+        .fold(0, usize::saturating_add)
 }
 
 fn retained_input_image_count(item: &ResponseItem) -> usize {
@@ -733,38 +751,6 @@ fn retained_input_image_count(item: &ResponseItem) -> usize {
         .iter()
         .filter(|item| matches!(item, ContentItem::InputImage { .. }))
         .count()
-}
-
-pub(crate) fn truncate_retained_messages_for_remote_compaction(
-    items: Vec<ResponseItemEnvelope>,
-    max_tokens: usize,
-    audio_durations: &FileAudioDurations,
-) -> Vec<ResponseItemEnvelope> {
-    truncate_retained_messages(
-        items,
-        max_tokens,
-        RetainedImageBudget::Disabled,
-        audio_durations,
-    )
-}
-
-fn truncate_retained_messages(
-    items: Vec<ResponseItemEnvelope>,
-    max_tokens: usize,
-    image_budget: RetainedImageBudget,
-    audio_durations: &FileAudioDurations,
-) -> Vec<ResponseItemEnvelope> {
-    select_retained_items(
-        &items,
-        |_| true,
-        ResponseItemEnvelope::is_always_retained,
-        /*retain_mcp_inventory*/ true,
-        max_tokens,
-        image_budget,
-        audio_durations,
-    )
-    .into_values()
-    .collect()
 }
 
 /// Keep explicit pins whole, spend the carryover budget newest first, and restore source order.
@@ -812,6 +798,8 @@ fn select_retained_items(
         })));
         // Charged media is truncated newest-first as a message boundary. Each
         // modality still defines its own grouping and token cost in `media`.
+        let has_sanitized_media = matches!(&group.source.item, ResponseItem::Message { content, .. }
+            if crate::compacted_history_retention::contains_atomic_compacted_media(content));
         let requires_media_boundary_truncation = has_budgeted_image || has_file_audio;
         let notice_tokens = group.attached_notice.map_or(0, |notice| {
             retained_message_token_count(
@@ -854,20 +842,20 @@ fn select_retained_items(
             } else {
                 available_tokens
             };
-            if requires_media_boundary_truncation {
+            if requires_media_boundary_truncation || has_sanitized_media {
                 // Oversized media can leave no boundary content. Do not backfill
                 // the remaining budget with older messages in that case.
                 remaining = 0;
             }
             let truncated_item = if requires_media_boundary_truncation {
-                media::truncate_message_to_token_budget(
+                media_budget::truncate_message_to_token_budget(
                     group.source.clone(),
                     content_budget,
                     image_budget,
                     audio_durations,
                 )
             } else {
-                truncate_message_text_to_token_budget(group.source.clone(), content_budget)
+                truncate_sanitized_message_to_token_budget(group.source.clone(), content_budget)
             };
             let Some(mut truncated_item) = truncated_item else {
                 continue;
@@ -883,14 +871,14 @@ fn select_retained_items(
                         .saturating_sub(item_tokens - available_tokens)
                         .saturating_sub(1);
                     let adjusted = if requires_media_boundary_truncation {
-                        media::truncate_message_to_token_budget(
+                        media_budget::truncate_message_to_token_budget(
                             truncated_item,
                             adjusted_budget,
                             image_budget,
                             audio_durations,
                         )
                     } else {
-                        truncate_message_text_to_token_budget(truncated_item, adjusted_budget)
+                        truncate_sanitized_message_to_token_budget(truncated_item, adjusted_budget)
                     };
                     let Some(adjusted) = adjusted else {
                         continue;
@@ -919,64 +907,42 @@ fn select_retained_items(
     selected
 }
 
-fn retained_message_token_count(
-    item: &ResponseItem,
-    image_budget: RetainedImageBudget,
-    audio_durations: &FileAudioDurations,
-) -> usize {
-    let ResponseItem::Message { content, .. } = item else {
-        return usize::try_from(estimate_item_token_count_with_audio(item, audio_durations))
-            .unwrap_or(usize::MAX);
-    };
-
-    content
-        .iter()
-        .map(|part| media::content_item_token_count(part, image_budget, audio_durations))
-        .fold(0, usize::saturating_add)
-}
-
-fn truncate_message_text_to_token_budget(
+fn truncate_sanitized_message_to_token_budget(
     mut envelope: ResponseItemEnvelope,
     max_tokens: usize,
 ) -> Option<ResponseItemEnvelope> {
-    let content = to_annotated_content(&mut envelope.item)?;
-
-    let mut remaining = max_tokens;
-    let mut truncated_content = Vec::with_capacity(content.len());
-    for mut content_item in content {
-        match content_item.content_mut() {
-            ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                if remaining == 0 {
-                    continue;
-                }
-
-                let token_count = approx_token_count(text);
-                if token_count <= remaining {
-                    remaining = remaining.saturating_sub(token_count);
-                } else {
-                    *text = truncate_text(text, TruncationPolicy::Tokens(remaining));
-                    remaining = 0;
-                }
-                if !text.is_empty() {
-                    truncated_content.push(content_item);
-                }
-            }
-            ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => {
-                truncated_content.push(content_item);
-            }
-        }
-    }
-
-    if truncated_content.is_empty() {
+    let RetainedMessageTruncation::Retained(item) =
+        truncate_retained_message_to_token_budget(envelope.item, max_tokens)
+    else {
         return None;
-    }
-
-    set_annotated_content(&mut envelope.item, truncated_content)?;
+    };
+    envelope.item = *item;
     if let Some(metadata) = &mut envelope.metadata {
         metadata.mark_retained_sources_incomplete();
     }
     Some(envelope)
 }
+
+#[cfg(test)]
+fn message_text_token_count(item: &ResponseItem) -> usize {
+    let ResponseItem::Message { content, .. } = item else {
+        return usize::try_from(estimate_item_token_count(item)).unwrap_or(usize::MAX);
+    };
+
+    content
+        .iter()
+        .map(|item| match item {
+            ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                approx_token_count(text)
+            }
+            ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => 0,
+        })
+        .sum()
+}
+
+#[cfg(test)]
+#[path = "compact_remote_v2_context_tests.rs"]
+mod context_tests;
 
 #[cfg(test)]
 #[path = "compact_remote_v2_mcp_tests.rs"]
@@ -988,10 +954,17 @@ mod tests {
     use crate::agent::host::AgentUsageAccounting;
     use crate::agent::host::AgentUsageReport;
     use crate::agent::host::UsageAccountingDecision;
+    use crate::compacted_history_retention::truncate_text_to_approx_token_budget;
+    use crate::context::CompactedImageOmission;
+    use crate::context::sanitize_compacted_media_prefix;
+    use codex_context_fragments::ContextualUserFragment;
     use codex_protocol::models::ContentItem;
     use codex_protocol::models::ContentItemKind;
+    use codex_protocol::models::FunctionCallOutputContentItem;
+    use codex_protocol::models::FunctionCallOutputPayload;
     use codex_protocol::models::InternalChatMessageMetadataPassthrough;
     use codex_protocol::models::MessagePhase;
+    use codex_protocol_test_support::ContentItemTestExt;
     use pretty_assertions::assert_eq;
     use std::sync::Mutex;
     use tokio::sync::mpsc;
@@ -1047,19 +1020,73 @@ mod tests {
         }
     }
 
+    fn message_with_kinds(
+        role: &str,
+        content: Vec<ContentItem>,
+        content_item_kinds: Vec<&str>,
+    ) -> ResponseItem {
+        let content_item_metadata = content_item_kinds
+            .contains(&"compaction.image_omission")
+            .then(|| {
+                content_item_kinds
+                    .iter()
+                    .map(|kind| {
+                        if *kind == "compaction.image_omission" {
+                            codex_protocol::models::ContentItemMetadata::harness()
+                        } else {
+                            codex_protocol::models::ContentItemMetadata::default()
+                        }
+                    })
+                    .collect()
+            });
+        ResponseItem::Message {
+            status: None,
+            encrypted_content: None,
+            id: None,
+            role: role.to_string(),
+            content,
+            phase: None,
+            internal_chat_message_metadata_passthrough: Some(
+                InternalChatMessageMetadataPassthrough {
+                    content_item_metadata,
+                    content_item_kinds: Some(
+                        content_item_kinds
+                            .into_iter()
+                            .map(|kind| ContentItemKind(kind.to_string()))
+                            .collect(),
+                    ),
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+
     fn build_without_metadata(
         input: Vec<ResponseItem>,
         output: ResponseItem,
-    ) -> (Vec<ResponseItemEnvelope>, usize) {
-        let metadata = vec![None; input.len()];
+    ) -> (Vec<ResponseItemEnvelope>, CompactedMediaSanitization) {
+        let input = annotated(input);
         build_v2_compacted_history(
-            input,
-            metadata,
+            &input,
+            /*compacted_prefix_len*/ 0,
             output,
             /*quote_guardian_replies*/ false,
             &Features::with_defaults(),
-            RetainedImageBudget::Disabled,
-            &FileAudioDurations::default(),
+        )
+    }
+
+    fn build_without_metadata_with_prefix(
+        input: Vec<ResponseItem>,
+        compacted_prefix_len: usize,
+        output: ResponseItem,
+    ) -> (Vec<ResponseItemEnvelope>, CompactedMediaSanitization) {
+        let input = annotated(input);
+        build_v2_compacted_history(
+            &input,
+            compacted_prefix_len,
+            output,
+            /*quote_guardian_replies*/ false,
+            &Features::with_defaults(),
         )
     }
 
@@ -1075,7 +1102,7 @@ mod tests {
     }
 
     fn truncate_without_metadata(items: Vec<ResponseItem>, max_tokens: usize) -> Vec<ResponseItem> {
-        raw(truncate_retained_messages_for_remote_compaction(
+        raw(truncate_retained_messages_for_remote_compaction_with_audio(
             annotated(items),
             max_tokens,
             &FileAudioDurations::default(),
@@ -1164,31 +1191,37 @@ mod tests {
         };
 
         for enabled in [false, true] {
+            let input = vec![
+                ResponseItemEnvelope {
+                    item: harness.clone(),
+                    metadata: None,
+                },
+                ResponseItemEnvelope {
+                    item: client.clone(),
+                    metadata: Some(CodexHarnessMetadata {
+                        client_authored: true,
+                        ..Default::default()
+                    }),
+                },
+                ResponseItemEnvelope {
+                    item: retained.clone(),
+                    metadata: Some(CodexHarnessMetadata::default()),
+                },
+                ResponseItemEnvelope {
+                    item: generated_notice.clone(),
+                    metadata: None,
+                },
+            ];
             let mut features = Features::with_defaults();
             if enabled {
                 features.enable(Feature::RetainClientDeveloperMessages);
             }
             let (history, _) = build_v2_compacted_history(
-                vec![
-                    harness.clone(),
-                    client.clone(),
-                    retained.clone(),
-                    generated_notice.clone(),
-                ],
-                vec![
-                    None,
-                    Some(CodexHarnessMetadata {
-                        client_authored: true,
-                        ..Default::default()
-                    }),
-                    Some(CodexHarnessMetadata::default()),
-                    None,
-                ],
+                &input,
+                /*compacted_prefix_len*/ 0,
                 output.clone(),
                 /*quote_guardian_replies*/ false,
                 &features,
-                RetainedImageBudget::Disabled,
-                &FileAudioDurations::default(),
             );
             let mut expected = vec![
                 ResponseItemEnvelope {
@@ -1261,19 +1294,40 @@ mod tests {
 
     #[test]
     fn retained_history_truncation_preserves_metadata() {
+        let text = "word ".repeat(200);
         let item = ResponseItemEnvelope {
-            item: message("user", "word ".repeat(200).as_str(), /*phase*/ None),
+            item: message("user", &text, /*phase*/ None),
             metadata: Some(CodexHarnessMetadata::default()),
         };
 
-        let truncated = truncate_retained_messages_for_remote_compaction(
+        // An omission marker cannot fit this budget; retaining it would exceed the limit.
+        assert!(
+            truncate_retained_messages_for_remote_compaction_with_audio(
+                vec![item.clone()],
+                /*max_tokens*/ 4,
+                &FileAudioDurations::default()
+            )
+            .is_empty()
+        );
+        let truncated = truncate_retained_messages_for_remote_compaction_with_audio(
             vec![item],
-            /*max_tokens*/ 4,
+            /*max_tokens*/ 64,
             &FileAudioDurations::default(),
         );
 
-        assert_eq!(truncated.len(), 1);
-        assert_eq!(truncated[0].metadata, Some(CodexHarnessMetadata::default()));
+        assert_eq!(
+            truncated,
+            vec![ResponseItemEnvelope {
+                item: message_with_kinds(
+                    "user",
+                    vec![ContentItem::InputText {
+                        text: truncate_text_to_approx_token_budget(&text, /*max_tokens*/ 64),
+                    }],
+                    vec!["unknown"],
+                ),
+                metadata: Some(CodexHarnessMetadata::default()),
+            }]
+        );
     }
 
     #[test]
@@ -1335,14 +1389,365 @@ mod tests {
             internal_chat_message_metadata_passthrough: None,
         };
 
-        let (_, retained_image_count) = build_without_metadata(input, output);
+        let (history, sanitization) = build_without_metadata(input, output);
 
-        assert_eq!(retained_image_count, 2);
+        assert_eq!(sanitization.omitted_image_count, 2);
+        assert_eq!(sanitization.omitted_inline_media_bytes, 50);
+        assert!(
+            history.iter().all(|item| {
+                !matches!(
+                    &item.item,
+                    ResponseItem::Message { content, .. }
+                        if content
+                            .iter()
+                            .any(|item| matches!(item, ContentItem::InputImage { .. }))
+                )
+            }),
+            "compacted history must not retain inline image payloads"
+        );
+    }
+
+    #[test]
+    fn build_v2_compacted_history_rehomes_omission_from_filtered_tool_output() {
+        let omission = CompactedImageOmission::unavailable().render().expect_text();
+        let mut input = vec![
+            ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![
+                    ContentItem::InputText {
+                        text: "user".to_string(),
+                    },
+                    ContentItem::InputImage {
+                        image: ImageReference::Inline {
+                            image_url: "data:image/png;base64,user".to_string(),
+                        },
+                        detail: None,
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            },
+            ResponseItem::FunctionCallOutput {
+                id: None,
+                call_id: Some("tool-call".to_string()),
+                name: None,
+                namespace: None,
+                output: FunctionCallOutputPayload::from_content_items(vec![
+                    FunctionCallOutputContentItem::InputImage {
+                        image: ImageReference::Inline {
+                            image_url: "data:image/png;base64,tool".to_string(),
+                        },
+                        detail: None,
+                    },
+                ]),
+                internal_chat_message_metadata_passthrough: None,
+            },
+        ];
+        sanitize_compacted_media(&mut input);
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+
+        let (history, _) = build_without_metadata(input, output.clone());
+        let history = raw(history);
+
+        assert_eq!(
+            history,
+            vec![
+                message_with_kinds(
+                    "user",
+                    vec![
+                        ContentItem::InputText {
+                            text: "user".to_string(),
+                        },
+                        ContentItem::InputText { text: omission },
+                    ],
+                    vec!["unknown", "compaction.image_omission"],
+                ),
+                output,
+            ]
+        );
+    }
+
+    #[test]
+    fn build_v2_compacted_history_retains_tool_only_current_window_omission() {
+        let input = vec![ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("tool-call".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_content_items(vec![
+                FunctionCallOutputContentItem::InputImage {
+                    image: ImageReference::Inline {
+                        image_url: "data:image/png;base64,tool".to_string(),
+                    },
+                    detail: None,
+                },
+            ]),
+            internal_chat_message_metadata_passthrough: None,
+        }];
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+
+        let (history, sanitization) = build_without_metadata(input, output.clone());
+        let history = raw(history);
+
+        assert_eq!(sanitization.omitted_image_count, 1);
+        assert_eq!(
+            history,
+            vec![
+                message_with_kinds(
+                    "developer",
+                    vec![ContentItem::InputText {
+                        text: CompactedImageOmission::unavailable().render().expect_text(),
+                    }],
+                    vec!["compaction.image_omission"],
+                ),
+                output,
+            ]
+        );
+        assert!(is_retained_for_remote_compaction_v2(
+            &ResponseItemEnvelope::new(history[0].clone()),
+            &Features::with_defaults(),
+            /*quote_guardian_replies*/ false,
+        ));
+        assert!(!crate::context_manager::is_user_turn_boundary(&history[0]));
+    }
+
+    #[test]
+    fn build_v2_compacted_history_rehomes_omission_after_budget_truncation() {
+        let input = vec![
+            ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![ContentItem::InputImage {
+                    image: ImageReference::Inline {
+                        image_url: "data:image/png;base64,current".to_string(),
+                    },
+                    detail: None,
+                }],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            },
+            message(
+                "user",
+                "x".repeat(RETAINED_MESSAGE_TOKEN_BUDGET.saturating_mul(4))
+                    .as_str(),
+                /*phase*/ None,
+            ),
+        ];
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+
+        let (history, sanitization) = build_without_metadata(input, output.clone());
+        let history = raw(history);
+        let retained = &history[..history.len().saturating_sub(1)];
+        let omission = CompactedImageOmission::unavailable().render().expect_text();
+
+        assert_eq!(sanitization.omitted_image_count, 1);
+        assert_eq!(
+            compacted_image_omission_text(retained),
+            Some(omission.as_str())
+        );
+        assert!(
+            retained.iter().map(message_text_token_count).sum::<usize>()
+                <= RETAINED_MESSAGE_TOKEN_BUDGET
+        );
+        assert_eq!(history.last(), Some(&output));
+    }
+
+    #[test]
+    fn build_v2_compacted_history_keeps_only_current_window_image_paths() {
+        let old_path = "/tmp/old-window.png";
+        let current_path = "/tmp/current-window.png";
+        let mut input = vec![
+            ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![
+                    ContentItem::InputText {
+                        text: format!("<image name=[Image #1] path=\"{old_path}\">"),
+                    },
+                    ContentItem::InputImage {
+                        image: ImageReference::Inline {
+                            image_url: "data:image/png;base64,old".to_string(),
+                        },
+                        detail: None,
+                    },
+                    ContentItem::InputText {
+                        text: "</image>".to_string(),
+                    },
+                    ContentItem::InputText {
+                        text: "old image context".to_string(),
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            },
+            ResponseItem::Compaction {
+                id: None,
+                encrypted_content: "previous summary".to_string(),
+                internal_chat_message_metadata_passthrough: None,
+            },
+            ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![
+                    ContentItem::InputText {
+                        text: format!("<image name=[Image #2] path=\"{current_path}\">"),
+                    },
+                    ContentItem::InputImage {
+                        image: ImageReference::Inline {
+                            image_url: "data:image/png;base64,current".to_string(),
+                        },
+                        detail: None,
+                    },
+                    ContentItem::InputText {
+                        text: "</image>".to_string(),
+                    },
+                    ContentItem::InputText {
+                        text: "current image context".to_string(),
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            },
+        ];
+        let pre_compaction_sanitization =
+            sanitize_compacted_media_prefix(&mut input, /*prefix_len*/ 1);
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new summary".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+
+        let (history, sanitization) = build_without_metadata_with_prefix(
+            input,
+            /*compacted_prefix_len*/ 2,
+            output.clone(),
+        );
+        let history = raw(history);
+
+        assert_eq!(pre_compaction_sanitization.omitted_image_count, 1);
+        assert_eq!(sanitization.omitted_image_count, 1);
+        assert_eq!(
+            history,
+            vec![
+                message_with_kinds(
+                    "user",
+                    vec![ContentItem::InputText {
+                        text: "old image context".to_string(),
+                    }],
+                    vec!["unknown"],
+                ),
+                message_with_kinds(
+                    "user",
+                    vec![
+                        ContentItem::InputText {
+                            text: format!("<image name=[Image #2] path=\"{current_path}\">"),
+                        },
+                        ContentItem::InputText {
+                            text: CompactedImageOmission::reopenable_local_image()
+                                .render()
+                                .expect_text(),
+                        },
+                        ContentItem::InputText {
+                            text: "</image>".to_string(),
+                        },
+                        ContentItem::InputText {
+                            text: "current image context".to_string(),
+                        },
+                    ],
+                    vec!["unknown", "compaction.image_omission", "unknown", "unknown",],
+                ),
+                output,
+            ]
+        );
+    }
+
+    #[test]
+    fn build_v2_compacted_history_expires_paths_when_current_window_has_no_images() {
+        let old_path = "/tmp/old-window.png";
+        let mut input = vec![
+            ResponseItem::Message {
+                status: None,
+                encrypted_content: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![
+                    ContentItem::InputText {
+                        text: format!("<image name=[Image #1] path=\"{old_path}\">"),
+                    },
+                    ContentItem::InputImage {
+                        image: ImageReference::Inline {
+                            image_url: "data:image/png;base64,old".to_string(),
+                        },
+                        detail: None,
+                    },
+                    ContentItem::InputText {
+                        text: "</image>".to_string(),
+                    },
+                    ContentItem::InputText {
+                        text: "old image context".to_string(),
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            },
+            message("user", "current text only", /*phase*/ None),
+        ];
+        sanitize_compacted_media_prefix(&mut input, /*prefix_len*/ 1);
+        let output = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "new summary".to_string(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+
+        let (history, sanitization) = build_without_metadata_with_prefix(
+            input,
+            /*compacted_prefix_len*/ 1,
+            output.clone(),
+        );
+        let history = raw(history);
+
+        assert_eq!(sanitization, CompactedMediaSanitization::default());
+        assert_eq!(
+            history,
+            vec![
+                message_with_kinds(
+                    "user",
+                    vec![ContentItem::InputText {
+                        text: "old image context".to_string(),
+                    }],
+                    vec!["unknown"],
+                ),
+                message("user", "current text only", /*phase*/ None),
+                output,
+            ]
+        );
     }
 
     #[test]
     fn retained_history_truncation_keeps_newest_messages_first() {
-        let middle = message("user", "middle1234", /*phase*/ None);
+        let middle_text = "middle1234".repeat(20);
+        let middle = message("user", &middle_text, /*phase*/ None);
         let new = message("user", "new", /*phase*/ None);
         let retained = vec![
             message("user", "old-old", /*phase*/ None),
@@ -1350,7 +1755,7 @@ mod tests {
             new.clone(),
         ];
 
-        let truncated = truncate_without_metadata(retained, /*max_tokens*/ 3);
+        let truncated = truncate_without_metadata(retained, /*max_tokens*/ 32);
 
         assert_eq!(
             truncated,
@@ -1361,7 +1766,10 @@ mod tests {
                     id: None,
                     role: "user".to_string(),
                     content: vec![ContentItem::InputText {
-                        text: "midd…1 tokens truncated…1234".to_string(),
+                        text: truncate_text_to_approx_token_budget(
+                            &middle_text,
+                            32 - approx_token_count("new"),
+                        ),
                     }],
                     phase: None,
                     internal_chat_message_metadata_passthrough: Some(
@@ -1377,7 +1785,8 @@ mod tests {
     }
 
     #[test]
-    fn retained_history_truncation_preserves_images_and_truncates_later_text_parts() {
+    fn retained_history_truncation_preserves_media_before_cutoff_and_aligns_metadata() {
+        let later_text = "uvwxyz".repeat(100);
         let item = ResponseItem::Message {
             status: None,
             encrypted_content: None,
@@ -1396,7 +1805,7 @@ mod tests {
                 ContentItem::OutputText {
                     annotations: None,
                     logprobs: None,
-                    text: "uvwxyz".to_string(),
+                    text: later_text.clone(),
                 },
                 ContentItem::InputText {
                     text: "discarded after the text budget is exhausted".to_string(),
@@ -1438,14 +1847,17 @@ mod tests {
             guardian_sources: vec![source],
             ..Default::default()
         };
-        let truncated = truncate_message_text_to_token_budget(
-            ResponseItemEnvelope {
+        let truncated = truncate_retained_messages_for_remote_compaction_with_audio(
+            vec![ResponseItemEnvelope {
                 item,
                 metadata: Some(metadata.clone()),
-            },
-            /*max_tokens*/ 3,
+            }],
+            /*max_tokens*/ 32,
+            &FileAudioDurations::default(),
         )
-        .unwrap();
+        .into_iter()
+        .next()
+        .expect("retained source");
         metadata.mark_retained_sources_incomplete();
         assert_eq!(truncated.metadata, Some(metadata));
         let truncated = vec![truncated.item];
@@ -1470,13 +1882,10 @@ mod tests {
                     ContentItem::OutputText {
                         annotations: None,
                         logprobs: None,
-                        text: "uv…1 tokens truncated…yz".to_string(),
-                    },
-                    ContentItem::InputImage {
-                        image: ImageReference::Inline {
-                            image_url: "data:image/png;base64,def".to_string()
-                        },
-                        detail: None,
+                        text: truncate_text_to_approx_token_budget(
+                            &later_text,
+                            32 - approx_token_count("abcdef"),
+                        ),
                     },
                 ],
                 phase: None,
@@ -1487,7 +1896,6 @@ mod tests {
                             ContentItemKind("user.text".to_string()),
                             ContentItemKind("user.image".to_string()),
                             ContentItemKind("user.text".to_string()),
-                            ContentItemKind("user.image".to_string()),
                         ]),
                         ..Default::default()
                     },
