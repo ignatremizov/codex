@@ -367,11 +367,13 @@ pub(crate) fn sub_agent_activity_display(
 
 pub(crate) fn sub_agent_activity_history_cell(
     item: &ThreadItemPayload,
+    agent_prompt_preview_lines: usize,
 ) -> Option<CollabAgentHistoryCell> {
     let ThreadItemPayload::SubAgentActivity {
         kind,
         agent_path,
         agent_thread_id,
+        prompt,
         ..
     } = item
     else {
@@ -389,7 +391,13 @@ pub(crate) fn sub_agent_activity_history_cell(
         format!("`{agent_path}`").fg(accent_color()),
         parse_thread_id(agent_thread_id),
     );
-    Some(collab_event(title, Vec::new()))
+    Some(collab_event(
+        title,
+        prompt
+            .as_deref()
+            .map(|prompt| prompt_lines(prompt, agent_prompt_preview_lines))
+            .unwrap_or_default(),
+    ))
 }
 
 fn push_agent_label(line: &mut HyperlinkLine, span: Span<'static>, id: Option<ThreadId>) {
@@ -769,6 +777,7 @@ mod tests {
             kind: SubAgentActivityKind::Interacted,
             agent_thread_id: ThreadId::new().to_string(),
             agent_path: "/root/child".to_string(),
+            prompt: None,
         };
 
         assert_eq!(sub_agent_activity_display(&item), None);
@@ -784,6 +793,7 @@ mod tests {
             kind: SubAgentActivityKind::Completed,
             agent_thread_id: thread_id.to_string(),
             agent_path: "/root/child".to_string(),
+            prompt: None,
         };
 
         assert_eq!(
