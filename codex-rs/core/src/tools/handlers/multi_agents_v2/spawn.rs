@@ -120,6 +120,7 @@ async fn handle_spawn_agent(
         &source,
         turn.multi_agent_version,
     )?;
+    let prompt = prepared_message.visible_content().map(str::to_string);
     let role_name = args
         .agent_type
         .as_deref()
@@ -175,6 +176,7 @@ async fn handle_spawn_agent(
             agent_thread_id: new_thread_id,
             agent_path: new_agent_path.clone(),
             kind: SubAgentActivityKind::Started,
+            prompt,
         },
     )
     .await;

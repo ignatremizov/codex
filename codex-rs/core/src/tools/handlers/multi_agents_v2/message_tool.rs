@@ -142,6 +142,7 @@ pub(super) async fn handle_message_string_tool(
         &invocation.source,
         invocation.step_context.turn.multi_agent_version,
     )?;
+    let prompt = prepared_message.visible_content().map(str::to_string);
     let ToolInvocation {
         session,
         step_context,
@@ -193,6 +194,7 @@ pub(super) async fn handle_message_string_tool(
             agent_thread_id: receiver_thread_id,
             agent_path: receiver_agent_path,
             kind: SubAgentActivityKind::Interacted,
+            prompt,
         },
     )
     .await;
