@@ -42,6 +42,7 @@ fn idle_preserves_explicit_outcome_until_new_work() {
         completed_item(ThreadItemPayload::SubAgentActivity {
             model: None,
             reasoning_effort: None,
+            prompt: None,
             id: "activity".into(),
             kind,
             agent_thread_id: id.to_string(),
@@ -249,6 +250,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
                 agent_path: "/root/worker".into(),
                 model: None,
                 reasoning_effort: None,
+                prompt: None,
             })
         })
         .collect();
@@ -409,6 +411,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
                 agent_path: "/root/idle-worker".into(),
                 model: None,
                 reasoning_effort: None,
+                prompt: None,
             }],
         )],
         super::super::OutcomeReplay::Reconnect,
@@ -542,6 +545,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         agent_path: "/root/reviewer".into(),
         model: None,
         reasoning_effort: None,
+        prompt: None,
     };
     // Parent notifications can expose a running row before an earlier lookup has finished.
     app.observe_sidebar_agent_event(&ServerNotification::ItemCompleted(
@@ -622,7 +626,10 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.docked_agent(), None);
     app.sidebar_mut()
         .show(SidebarContent::Chooser, PaneFocus::Main);
-    let cell = crate::multi_agents::sub_agent_activity_history_cell(&activity).unwrap();
+    let cell = crate::multi_agents::sub_agent_activity_history_cell(
+        &activity, /*agent_prompt_preview_lines*/ 0,
+    )
+    .unwrap();
     use crate::history_cell::HistoryCell;
     let lines = cell.display_hyperlink_lines(/*width*/ 80);
     let link = &lines[0].hyperlinks[0];
@@ -846,7 +853,9 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
             agent_path: "/root/reviewer/helper".into(),
             model: None,
             reasoning_effort: None,
+            prompt: None,
         },
+        /*agent_prompt_preview_lines*/ 0,
     )
     .unwrap();
     app.insert_history_cell(&mut tui, Box::new(cell));

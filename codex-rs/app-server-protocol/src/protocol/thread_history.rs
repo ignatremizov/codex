@@ -1316,6 +1316,7 @@ impl ThreadHistoryBuilder {
             kind: payload.kind.into(),
             agent_thread_id: payload.agent_thread_id.to_string(),
             agent_path: String::from(payload.agent_path.clone()),
+            prompt: payload.prompt.clone(),
         };
         let times = ItemTimes::legacy_completion(payload.occurred_at_ms);
         self.upsert_item(/*turn_id*/ None, item, times);

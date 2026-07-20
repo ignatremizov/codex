@@ -188,7 +188,9 @@ fn agent_activity_underlines_the_full_wrapped_label() {
             agent_path: "/root/reviewer/verify_the_sidebar_layout".into(),
             model: None,
             reasoning_effort: None,
+            prompt: None,
         },
+        /*agent_prompt_preview_lines*/ 0,
     )
     .expect("agent activity");
     let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(cell)];

@@ -3265,6 +3265,7 @@ fn completed_sub_agent_activity_updates_completed_parent_turn() {
             kind: CoreSubAgentActivityKind::Started,
             agent_thread_id: child_thread_id,
             agent_path: child_path.clone(),
+            prompt: Some("Review the child task.".into()),
         }),
         started_at_ms: Some(1),
         completed_at_ms: 2,
@@ -3283,7 +3284,10 @@ fn completed_sub_agent_activity_updates_completed_parent_turn() {
         (notification.item.payload, notification.completed_at_ms),
         (expected_spawn.clone(), 2)
     );
-    for spawn in [EventMsg::ItemCompleted(spawn), legacy_spawn] {
+    for (spawn, expected_started_at_ms) in [
+        (EventMsg::ItemCompleted(spawn), Some(1)),
+        (legacy_spawn, None),
+    ] {
         let items = vec![
             RolloutItem::EventMsg(turn_started("turn-a")),
             RolloutItem::EventMsg(spawn),
@@ -3299,6 +3303,7 @@ fn completed_sub_agent_activity_updates_completed_parent_turn() {
                     kind: CoreSubAgentActivityKind::Completed,
                     agent_thread_id: child_thread_id,
                     agent_path: child_path.clone(),
+                    prompt: None,
                 }),
                 started_at_ms: None,
                 completed_at_ms: 0,
@@ -3308,6 +3313,14 @@ fn completed_sub_agent_activity_updates_completed_parent_turn() {
         let turns = build_turns_from_rollout_items(&items);
 
         assert_eq!(turns.len(), 1);
+        assert_eq!(
+            turns[0].items[0],
+            ThreadItem {
+                payload: expected_spawn.clone(),
+                started_at_ms: expected_started_at_ms,
+                completed_at_ms: Some(2),
+            }
+        );
         assert_eq!(
             turns[0].item_payloads().collect::<Vec<_>>(),
             [
@@ -3319,6 +3332,7 @@ fn completed_sub_agent_activity_updates_completed_parent_turn() {
                     kind: crate::protocol::v2::SubAgentActivityKind::Completed,
                     agent_thread_id: child_thread_id.to_string(),
                     agent_path: "/root/worker".into(),
+                    prompt: None,
                 },
             ]
         );

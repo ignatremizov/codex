@@ -556,6 +556,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             agent_path: "/root/worker".into(),
             model: None,
             reasoning_effort: None,
+                prompt: None,
         };
         let source = backends.session_at_mut(source_slot);
         let child_request = if matches!(timing, Timing::AfterCompletion) {
