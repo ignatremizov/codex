@@ -523,7 +523,8 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
             tokio::task::yield_now().await;
         }
     })
-    .await?;
+    .await
+    .context("original turn did not reach the model")?;
     thread.submit(Op::Interrupt).await?;
     wait_for_event(thread, |event| matches!(event, EventMsg::TurnAborted(_))).await;
     let (processor, mut outgoing) = test_processor(&test).await?;
@@ -585,22 +586,30 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
         /*app_server_client_version*/ None,
         Default::default(),
     );
-    let (resumed, attached) = tokio::time::timeout(TIMEOUT, async {
+    let (resumed, installed_listener) = tokio::time::timeout(TIMEOUT, async {
         tokio::join!(resume, async {
-            let attached = tokio::select! {
-                () = processor.thread_state_manager.wait_for_thread_subscriber(thread_id) => true,
-                () = async {
-                    while thread.active_turn_root(&recovery_id).await.is_some() {
-                        tokio::task::yield_now().await;
-                    }
-                } => false,
+            let state = processor.thread_state_manager.thread_state(thread_id).await;
+            // Running resume installs the listener after checking the reserved Core turn.
+            // Subscription is later and must wait for the publication barrier we hold.
+            let installed_listener = loop {
+                if thread.active_turn_root(&recovery_id).await.is_none() {
+                    break false;
+                }
+                if state.lock().await.listener_command_tx().is_some() {
+                    break true;
+                }
+                tokio::task::yield_now().await;
             };
             writer.rollback().await?;
-            Ok::<_, sqlx::Error>(attached)
+            Ok::<_, sqlx::Error>(installed_listener)
         })
     })
-    .await?;
-    assert!(attached?, "reconnect shut down recovery turn {recovery_id}");
+    .await
+    .context("resume did not finish after releasing the recovery writer")?;
+    assert!(
+        installed_listener?,
+        "reconnect shut down recovery turn {recovery_id}"
+    );
     resumed.map_err(|err| anyhow::anyhow!(err.message))?;
     let completed = tokio::time::timeout(TIMEOUT, async {
         loop {
@@ -619,7 +628,8 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
             }
         }
     })
-    .await?;
+    .await
+    .context("reconnecting client did not receive the recovery turn's completion")?;
     assert_eq!(completed.turn.id, recovery_id);
     assert_eq!(completed.turn.status, TurnStatus::Completed);
     assert!(

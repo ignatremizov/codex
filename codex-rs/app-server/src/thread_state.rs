@@ -6,6 +6,8 @@ use crate::thread_status::ThreadWatchActiveGuard;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadHistoryBuilder;
+use codex_app_server_protocol::ThreadHistoryChangeSet;
+use codex_app_server_protocol::ThreadHistoryItemChange;
 use codex_app_server_protocol::ThreadHistoryTurnMetadata;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemEntry;
@@ -13,6 +15,7 @@ use codex_app_server_protocol::ThreadSettings;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnError;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::inter_agent_message_thread_item;
 use codex_core::CodexThread;
 use codex_core::ThreadConfigSnapshot;
 use codex_core::UsageAttributionPolicy;
@@ -39,6 +42,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::Weak;
 use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
@@ -49,6 +53,11 @@ type PendingInterruptQueue = Vec<(String, ConnectionRequestId)>;
 // The unload that inserts an entry owns its removal. Dropping the sender wakes deferred
 // listener attachment only after that unload finishes cleanup.
 pub(crate) type PendingThreadUnloads = Arc<Mutex<HashMap<ThreadId, watch::Sender<()>>>>;
+mod transcript_delivery;
+pub(crate) use transcript_delivery::TranscriptResumePause;
+#[cfg(test)]
+#[path = "thread_state/transcript_tests.rs"]
+mod transcript_tests;
 
 pub(crate) struct PendingThreadResumeRequest {
     pub(crate) request_id: ConnectionRequestId,
@@ -69,10 +78,21 @@ pub(crate) struct PendingThreadResumeRequest {
         Option<codex_app_server_protocol::TurnsPage>,
     pub(crate) resume_cursor_store: Option<Arc<dyn codex_thread_store::ThreadStore>>,
     pub(crate) redact_resume_payloads: bool,
+    pub(crate) publication_permit: tokio::sync::OwnedSemaphorePermit,
+    pub(crate) transcript_pause: TranscriptResumePause,
+    pub(crate) listener_generation: u64,
 }
 
 // ThreadListenerCommand is used to perform operations in the context of the thread listener, for serialization purposes.
 pub(crate) enum ThreadListenerCommand {
+    // DrainPendingEventsForResume establishes an event boundary while the caller holds the
+    // publication permit. The listener remains behind the barrier until the caller queues the
+    // resume response, so ordinary lifecycle events cannot cross the snapshot/subscription gap.
+    DrainPendingEventsForResume {
+        listener_generation: u64,
+        completion_tx: oneshot::Sender<bool>,
+        release_rx: oneshot::Receiver<()>,
+    },
     // SendThreadResumeResponse is used to resume an already running thread by sending the thread's history to the client and atomically subscribing for new updates.
     SendThreadResumeResponse {
         request: Box<PendingThreadResumeRequest>,
@@ -292,7 +312,11 @@ impl ThreadState {
         );
     }
 
-    pub(crate) fn track_current_turn_event(&mut self, event_turn_id: &str, event: &EventMsg) {
+    pub(crate) fn track_current_turn_event(
+        &mut self,
+        event_turn_id: &str,
+        event: &EventMsg,
+    ) -> ThreadHistoryChangeSet {
         if let EventMsg::TurnStarted(payload) = event {
             self.note_turn_started(event_turn_id, payload.started_at);
             self.forwarded_turn_id =
@@ -315,17 +339,54 @@ impl ThreadState {
         {
             summary.last_agent_message = Some(ThreadItem::from(payload));
         }
-        if self.evict_superseded_agent_text {
-            self.current_turn_history.handle_live_paginated_event(event);
-        } else {
-            self.current_turn_history
-                .handle_event_for_history_mode(event, self.history_mode);
-        }
+        let changes = match event {
+            EventMsg::RawResponseItem(payload)
+                if matches!(
+                    &payload.item,
+                    codex_protocol::models::ResponseItem::AgentMessage { .. }
+                ) =>
+            {
+                let turn_id = payload.item.turn_id().unwrap_or(event_turn_id);
+                if self
+                    .current_turn_history
+                    .active_turn_id_if_explicit()
+                    .as_deref()
+                    == Some(turn_id)
+                {
+                    self.track_history_event_with_changes(event)
+                } else {
+                    inter_agent_message_thread_item(&payload.item).map_or_else(
+                        ThreadHistoryChangeSet::default,
+                        |item| ThreadHistoryChangeSet {
+                            changed_items: vec![ThreadHistoryItemChange {
+                                turn_id: turn_id.to_string(),
+                                item,
+                            }],
+                            ..Default::default()
+                        },
+                    )
+                }
+            }
+            // Other raw items retain their existing typed lifecycle owners.
+            EventMsg::RawResponseItem(_) => ThreadHistoryChangeSet::default(),
+            _ => self.track_history_event_with_changes(event),
+        };
         if matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_)) {
             self.last_terminal_turn_id = Some(event_turn_id.to_string());
             if !self.current_turn_history.has_active_turn() {
                 self.current_turn_history.reset();
             }
+        }
+        changes
+    }
+
+    fn track_history_event_with_changes(&mut self, event: &EventMsg) -> ThreadHistoryChangeSet {
+        if self.evict_superseded_agent_text {
+            self.current_turn_history
+                .handle_live_paginated_event_with_changes(event)
+        } else {
+            self.current_turn_history
+                .handle_event_for_history_mode_with_changes(event, self.history_mode)
         }
     }
 
@@ -536,6 +597,8 @@ async fn stop_replay(stop: Option<watch::Sender<()>>) {
 struct ThreadEntry {
     state: Arc<Mutex<ThreadState>>,
     subscriptions: HashMap<ConnectionId, Option<watch::Sender<()>>>,
+    paused_typed_transcript_connections: HashMap<ConnectionId, Vec<Weak<()>>>,
+    typed_transcript_delivery_gate: Arc<Semaphore>,
     has_connections_watcher: watch::Sender<bool>,
 }
 
@@ -550,6 +613,8 @@ impl ThreadEntry {
         Self {
             state,
             subscriptions: HashMap::new(),
+            paused_typed_transcript_connections: HashMap::new(),
+            typed_transcript_delivery_gate: Arc::new(Semaphore::new(/*permits*/ 1)),
             has_connections_watcher: watch::channel(false).0,
         }
     }
@@ -875,6 +940,9 @@ impl ThreadStateManager {
             }
             state.threads.get_mut(&thread_id).and_then(|thread_entry| {
                 let stop = thread_entry.subscriptions.remove(&connection_id);
+                thread_entry
+                    .paused_typed_transcript_connections
+                    .remove(&connection_id);
                 thread_entry.update_has_connections();
                 stop.flatten()
             })
@@ -959,6 +1027,12 @@ impl ThreadStateManager {
         {
             let mut state = self.state.lock().await;
             state.live_connections.remove(&connection_id);
+            // A resume can pause a connection before its subscription is installed.
+            for thread_entry in state.threads.values_mut() {
+                thread_entry
+                    .paused_typed_transcript_connections
+                    .remove(&connection_id);
+            }
             let thread_ids = state
                 .thread_ids_by_connection
                 .remove(&connection_id)

@@ -6,6 +6,7 @@ use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::step_context::StepContext;
+use super::transcript_publication::ConversationBoundary;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use codex_features::Feature;
@@ -53,6 +54,7 @@ pub(crate) fn plaintext_agent_messages<'a>(
                 internal_chat_message_metadata_passthrough:
                     internal_chat_message_metadata_passthrough.clone(),
                 trigger_turn: false,
+                defer_to_next_turn: false,
             })
         })
         .collect()
@@ -120,7 +122,7 @@ impl Session {
                 return Ok(turn);
             }
         }
-        let turn = self.new_default_turn().await;
+        let turn = self.new_history_only_turn().await;
         if self.reference_context_item().await.is_none() {
             let step = self
                 .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
@@ -146,6 +148,7 @@ impl Session {
             items,
             Vec::new(),
             /*acknowledgement*/ None,
+            ConversationBoundary::Existing,
         )
         .await?;
         self.flush_rollout().await?;
@@ -211,6 +214,7 @@ impl Session {
 
     /// Applies client developer-message retention before queueing or recording items.
     /// Returns the recorded history sequence, or zero for queued input.
+    /// Assigns host identity to new public agent input and preserves client provenance.
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "active turn checks and turn state updates must remain atomic"
@@ -219,11 +223,15 @@ impl Session {
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
-    ) -> std::io::Result<u64> {
+    ) -> CodexResult<u64> {
+        self.check_history_publication()?;
         let mut items = items
             .into_iter()
             .map(Into::into)
-            .map(|item| self.annotate_client_response_item(item))
+            .map(|mut envelope: ResponseItemEnvelope| {
+                self.assign_public_injection_identity(&mut envelope.item);
+                self.annotate_client_response_item(envelope)
+            })
             .collect::<Vec<_>>();
         let mut active = self.active_turn.lock().await;
         if turn_context.config.multi_agent_v2.disable_native_tools
@@ -235,6 +243,7 @@ impl Session {
             return Ok(0);
         }
         if let Some(active_turn) = active.as_mut().filter(|turn| turn.finishing.is_none()) {
+            // Queue acceptance belongs to the actual consuming turn.
             self.input_queue
                 .extend_pending_input_and_notify_for_turn_state(
                     active_turn.turn_state.as_ref(),
@@ -264,19 +273,35 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         items: Vec<ResponseItemEnvelope>,
-    ) -> std::io::Result<u64> {
-        let (items, images) = self
+    ) -> CodexResult<u64> {
+        let boundary = if items
+            .iter()
+            .any(|item| matches!(&item.item, ResponseItem::AgentMessage { .. }))
+        {
+            ConversationBoundary::HistoryOnly
+        } else {
+            ConversationBoundary::Existing
+        };
+        let (items, preparations) = self
             .prepare_input_items(turn_context, turn_context.model_info(), items)
             .await?;
         self.record_prepared_conversation_items(
             turn_context,
             turn_context.model_info(),
             items,
-            images,
+            preparations,
             /*acknowledgement*/ None,
+            boundary,
         )
         .await
-        .map_err(std::io::Error::other)
+    }
+
+    pub(crate) fn assign_public_injection_identity(&self, item: &mut ResponseItem) {
+        if matches!(item, ResponseItem::AgentMessage { .. }) {
+            item.set_id(None);
+            item.clear_internal_chat_message_metadata_passthrough();
+            self.assign_missing_response_item_id(item);
+        }
     }
 
     pub(crate) fn annotate_client_response_item(
@@ -335,7 +360,14 @@ impl Session {
     ) -> u64 {
         let (items, images) = self.prepare_history_media(turn, model, items, source).await;
         match self
-            .record_prepared_conversation_items(turn, model, items, images, /*acknowledgement*/ None)
+            .record_prepared_conversation_items(
+                turn,
+                model,
+                items,
+                images,
+                /*acknowledgement*/ None,
+                ConversationBoundary::Existing,
+            )
             .await
         {
             Ok(recorded_through) => recorded_through,
@@ -373,6 +405,7 @@ impl Session {
             sealed_chunk.then_some(RealtimeRecord::Chunk),
             Some(origin),
             /*acknowledgement*/ None,
+            ConversationBoundary::Existing,
         )
         .await
         .map(|_| ())
@@ -405,8 +438,34 @@ impl Session {
                 default_turn_context.as_ref()
             }
         };
-        self.record_conversation_items(turn_context, turn_context.model_info(), &items)
+        let boundary = if items
+            .iter()
+            .any(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+        {
+            ConversationBoundary::HistoryOnly
+        } else {
+            ConversationBoundary::Existing
+        };
+        let (items, preparations) = self
+            .prepare_conversation_items_for_history(
+                turn_context,
+                turn_context.model_info(),
+                items.into_iter().map(ResponseItemEnvelope::new).collect(),
+            )
             .await;
+        if let Err(error) = self
+            .record_prepared_conversation_items(
+                turn_context,
+                turn_context.model_info(),
+                items,
+                preparations,
+                /*acknowledgement*/ None,
+                boundary,
+            )
+            .await
+        {
+            tracing::error!("failed to publish injected conversation items: {error}");
+        }
     }
 }
 

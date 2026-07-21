@@ -1,5 +1,4 @@
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::ThreadHistoryMode;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::Row;
@@ -23,6 +22,8 @@ use crate::StoredTurnStatus;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 use crate::TurnPage;
+
+pub(super) use super::read_freshness::prepare as validate_thread_for_paginated_reads;
 
 #[cfg(test)]
 #[path = "read_tests.rs"]
@@ -107,17 +108,15 @@ pub(in crate::local) async fn list_turns(
     params: ListTurnsParams,
     options: TurnReadOptions<'_>,
 ) -> ThreadStoreResult<TurnPage> {
-    prepare_paginated_read(
+    let mut lineage = super::read_freshness::prepare_lazy(
         store,
         params.thread_id,
         params.include_archived,
         "list_turns",
-        /*project_unindexed*/ true,
     )
     .await?;
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
-    let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
     let page_options = TurnReadOptions {
         include_sources: options.include_sources
             && store.turn_metadata_enabled().await
@@ -187,12 +186,11 @@ pub(in crate::local) async fn list_items(
     store: &LocalThreadStore,
     mut params: ListItemsParams,
 ) -> ThreadStoreResult<ItemPage> {
-    prepare_paginated_read(
+    let mut lineage = super::read_freshness::prepare_lazy(
         store,
         params.thread_id,
         params.include_archived,
         "list_items",
-        /*project_unindexed*/ true,
     )
     .await?;
     if let Some(ids) = &params.item_ids {
@@ -213,7 +211,6 @@ pub(in crate::local) async fn list_items(
     }
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
-    let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
     let page = page_item_rows(pool, &mut lineage, &params).await?;
 
     Ok(ItemPage {
@@ -221,83 +218,6 @@ pub(in crate::local) async fn list_items(
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
     })
-}
-
-pub(super) async fn validate_thread_for_paginated_reads(
-    store: &LocalThreadStore,
-    thread_id: ThreadId,
-    include_archived: bool,
-    operation: &'static str,
-) -> ThreadStoreResult<()> {
-    prepare_paginated_read(
-        store,
-        thread_id,
-        include_archived,
-        operation,
-        /*project_unindexed*/ false,
-    )
-    .await
-}
-
-async fn prepare_paginated_read(
-    store: &LocalThreadStore,
-    thread_id: ThreadId,
-    include_archived: bool,
-    operation: &'static str,
-    project_unindexed: bool,
-) -> ThreadStoreResult<()> {
-    let Some(state_db) = store.state_db().await else {
-        return Err(ThreadStoreError::Unsupported { operation });
-    };
-    let check_index = || async {
-        let Some(metadata) =
-            state_db
-                .get_thread(thread_id)
-                .await
-                .map_err(|err| ThreadStoreError::Internal {
-                    message: format!("failed to read thread metadata: {err}"),
-                })?
-        else {
-            return Ok(false);
-        };
-        if metadata.archived_at.is_some() && !include_archived {
-            return Err(ThreadStoreError::InvalidRequest {
-                message: format!("thread {thread_id} is archived"),
-            });
-        }
-        match metadata.history_mode {
-            ThreadHistoryMode::Legacy => Err(ThreadStoreError::Unsupported { operation }),
-            ThreadHistoryMode::Paginated => Ok(true),
-        }
-    };
-    if check_index().await? {
-        return Ok(());
-    }
-    if project_unindexed && store.live_recorders.lock().await.contains_key(&thread_id) {
-        // The index can appear even if projecting the first append failed. Recheck
-        // access under the writer lock, then catch up the live rollout either way.
-        let _guard = store.live_writer_locks.lock(thread_id).await;
-        let indexed = check_index().await?;
-        if let Ok((recorder, rollout_id, ThreadHistoryMode::Paginated)) =
-            crate::local::live_writer::live_writer_parts(store, thread_id).await
-            && recorder.has_flushed_creation_meta()
-        {
-            // LineageWalk already projects each history page in rollback mode.
-            if store.config.sqlite.prefers_rollback_journal().await {
-                return Ok(());
-            }
-            return crate::local::thread_history_materialization::materialize_to_sqlite(
-                store,
-                rollout_id,
-                recorder.rollout_path(),
-            )
-            .await;
-        }
-        if indexed {
-            return Ok(());
-        }
-    }
-    Err(ThreadStoreError::Unsupported { operation })
 }
 
 async fn load_inherited_summary_items(

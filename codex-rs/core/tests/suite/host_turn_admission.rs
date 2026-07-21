@@ -602,7 +602,9 @@ async fn followup_task_then_send_message_reaches_worker_in_order(hosted: bool) -
             correction.content.as_str(),
         ]
     );
-    assert_eq!(mail[1]["id"], "amsg_correction");
+    let correction_id = mail[1]["id"].as_str().expect("assigned correction ID");
+    assert!(correction_id.starts_with("amsg_"));
+    assert_ne!(correction_id, "amsg_correction");
     Ok(())
 }
 
@@ -673,7 +675,7 @@ async fn hosted_correction_survives_worker_shutdown_and_resume() -> Result<()> {
             .await?,
         TurnInputSubmission::Accepted
     );
-    let correction = json!({
+    let mut correction = json!({
         "type": "agent_message", "id": "amsg_correction", "author": "/root", "recipient": "/root/worker",
         "content": [{"type": "input_text", "text": "Use release instead"}]
     });
@@ -694,9 +696,16 @@ async fn hosted_correction_survives_worker_shutdown_and_resume() -> Result<()> {
     let corrections: Vec<_> = model.requests()[1]
         .inputs_of_type("agent_message")
         .into_iter()
-        .filter(|item| item["id"] == "amsg_correction")
+        .filter(|item| item["content"] == correction["content"])
         .map(responses::strip_metadata_from_json)
         .collect();
+    assert_eq!(corrections.len(), 1);
+    let id = corrections[0]["id"]
+        .as_str()
+        .expect("assigned correction ID");
+    assert!(id.starts_with("amsg_"));
+    assert_ne!(id, "amsg_correction");
+    correction["id"] = corrections[0]["id"].clone();
     assert_eq!(corrections, [correction]);
     Ok(())
 }
@@ -733,7 +742,7 @@ async fn injected_child_final_survives_parent_interrupt() -> Result<()> {
     let (_, grant) = start(&test, &mut attempts, "Start work.").await?;
     assert!(grant.send(Ok(AgentExecutionGuard::new(()))).is_ok());
     sampling.notified().await;
-    let message: ResponseItem = serde_json::from_value(json!({
+    let mut message: ResponseItem = serde_json::from_value(json!({
         "type": "agent_message", "id": "agent_child-final", "author": "/root/worker", "recipient": "/root",
         "content": [{"type": "input_text", "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nThe worker finished."}]
     }))?;
@@ -765,6 +774,11 @@ async fn injected_child_final_survives_parent_interrupt() -> Result<()> {
             _ => None,
         })
         .collect::<Vec<_>>();
+    assert_eq!(persisted.len(), 1);
+    let id = persisted[0].id().expect("assigned final ID");
+    assert!(id.starts_with("amsg_"));
+    assert_ne!(Some(id), message.id());
+    message.set_id(Some(id.clone()));
     assert_eq!(persisted, vec![message.clone()]);
 
     let (_, grant) = start(&test, &mut attempts, "Continue work.").await?;

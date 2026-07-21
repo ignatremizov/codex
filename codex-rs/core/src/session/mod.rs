@@ -157,9 +157,6 @@ use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
 use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::protocol::MultiAgentVersion;
-use codex_protocol::protocol::PrivateSessionEvent;
-use codex_protocol::protocol::PrivateSessionEventPayload;
-use codex_protocol::protocol::RawResponseItemEvent;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SpawnServiceTierOverride;
 use codex_protocol::protocol::SubAgentSource;
@@ -318,6 +315,7 @@ pub(crate) mod step_settings;
 mod thread_settings;
 pub(crate) mod time_reminder;
 mod token_budget;
+mod transcript_publication;
 pub(crate) mod turn;
 pub(crate) mod turn_context;
 mod turn_input;
@@ -439,6 +437,7 @@ use codex_protocol::protocol::NetworkApprovalContext;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::RawResponseCompletedEvent;
+use codex_protocol::protocol::RawResponseItemEvent;
 use codex_protocol::protocol::RequestUserInputEvent;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
@@ -3150,28 +3149,7 @@ impl Session {
 
     pub(crate) async fn deliver_event_raw(&self, event: Event) {
         if let Some(parent_tx) = self.parent_observer_event_tx.get() {
-            let forwarded = match &event.msg {
-                EventMsg::RawResponseItem(item) => {
-                    Some(PrivateSessionEventPayload::RecordedItem(item.clone()))
-                }
-                EventMsg::TurnAborted(aborted) => {
-                    Some(PrivateSessionEventPayload::TurnAborted(aborted.clone()))
-                }
-                _ => None,
-            };
-            if let Some(forwarded) = forwarded {
-                // Queue observer events before the private consumer can finish the review.
-                // They bypass the parent's history and retain the reviewer's identity.
-                let _ = parent_tx
-                    .send(Event {
-                        id: event.id.clone(),
-                        msg: EventMsg::PrivateSessionEvent(PrivateSessionEvent {
-                            thread_id: self.thread_id,
-                            event: forwarded,
-                        }),
-                    })
-                    .await;
-            }
+            private_session_event::forward_to_parent(parent_tx, self.thread_id, &event).await;
         }
         // Record the last known agent status.
         if let Some(status) = agent_status_from_event(&event.msg) {
@@ -4268,6 +4246,7 @@ impl Session {
         items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
         acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
+        boundary: transcript_publication::ConversationBoundary,
     ) -> CodexResult<u64> {
         self.record_prepared_items(
             turn_context,
@@ -4277,6 +4256,7 @@ impl Session {
             /*realtime*/ None,
             /*origin*/ None,
             acknowledgement,
+            boundary,
         )
         .await
     }
@@ -4295,6 +4275,7 @@ impl Session {
         realtime: Option<RealtimeRecord<'_>>,
         mut origin: Option<InputOrigin>,
         acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
+        boundary: transcript_publication::ConversationBoundary,
     ) -> CodexResult<u64> {
         let permit = thread_settings::acquire_persistence_lock(self).await;
         self.check_history_publication()?;
@@ -4424,17 +4405,26 @@ impl Session {
                     .note_recorded_items(&response_items);
             }
         }
-        let recorded_through = if let Some(prepared) = prepared {
-            let rollout = early_settings
+        if let Some(prepared) = prepared {
+            let mut rollout = early_settings
                 .into_iter()
                 .map(RolloutItem::EventMsg)
                 .chain(prepared.rollout_items())
                 .collect();
-            let recorded = response_items.clone();
+            boundary.wrap_rollout(turn_context, &mut rollout);
+            let mut batch = self
+                .conversation_publication_batch(&turn_context.sub_id, rollout, &response_items)
+                .await;
+            batch.mark_memory_polluted = turn_context.config.memories.disable_on_external_context
+                && response_items.iter().any(|item| {
+                    matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. })
+                });
             let extension_data = Arc::clone(&turn_context.extension_data);
-            let receiver = self.dispatch_history_publication(
+            let analytics = self.services.analytics_events_client.clone();
+            let turn_id = turn_context.sub_id.clone();
+            let receiver = self.dispatch_history_publication_with_events(
                 permit,
-                rollout,
+                batch,
                 Vec::new(),
                 acknowledgement,
                 move |state| {
@@ -4442,26 +4432,33 @@ impl Session {
                     if initial_settings_pending {
                         state.take_initial_settings_pending();
                     }
-                    state.current_time_reminder.note_recorded_items(&recorded);
+                    state
+                        .current_time_reminder
+                        .note_recorded_items(&response_items);
                     prepared.install(&mut state.history);
                     if let Some(origin) = origin {
                         origin.record_in_extension_data(&extension_data);
                     }
                     state.pending_audio_duration_ids.extend(audio_ids);
+                    for metadata in image_preparations {
+                        analytics.track_image_preparation(ImagePreparationFact {
+                            turn_id: turn_id.clone(),
+                            metadata,
+                        });
+                    }
                     through
                 },
             )?;
-            self.publication_result(receiver).await?
-        } else {
-            if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
-                self.finish_realtime_handoff(prepared, &items[0]).await;
-            }
-            items
-                .iter()
-                .filter_map(|item| item.metadata.as_ref()?.history_sequence)
-                .max()
-                .unwrap_or_default()
-        };
+            return self.publication_result(receiver).await;
+        }
+        if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
+            self.finish_realtime_handoff(prepared, &items[0]).await;
+        }
+        let recorded_through = items
+            .iter()
+            .filter_map(|item| item.metadata.as_ref()?.history_sequence)
+            .max()
+            .unwrap_or_default();
         for image in image_preparations {
             self.services
                 .analytics_events_client
@@ -4502,6 +4499,7 @@ impl Session {
             items,
             preparations,
             acknowledgement,
+            transcript_publication::ConversationBoundary::Existing,
         )
         .await
         .map(|_| ())
@@ -5100,9 +5098,14 @@ impl Session {
         let trace = self.services.rollout_thread_trace.clone();
         let turn_id = turn_context.sub_id.clone();
         let extension_data = Arc::clone(&turn_context.extension_data);
-        let result = match self.dispatch_history_publication(
+        let mut batch = self
+            .conversation_publication_batch(&turn_context.sub_id, rollout, &items)
+            .await;
+        // This item records its accepted source call before confirming the delivery receipt.
+        batch.trace_raw_acceptance = false;
+        let result = match self.dispatch_history_publication_with_events(
             permit,
-            rollout,
+            batch,
             Vec::new(),
             /*acknowledgement*/ None,
             move |state| {
@@ -5131,14 +5134,7 @@ impl Session {
         };
         if let Err(error) = result {
             error!("failed to publish inter-agent context: {error}");
-            return;
         }
-        let [item] = items;
-        self.send_event(
-            turn_context,
-            EventMsg::RawResponseItem(RawResponseItemEvent { item }),
-        )
-        .await;
     }
 
     async fn maybe_warn_on_server_model_mismatch(
@@ -6340,6 +6336,7 @@ impl Session {
                 (!input.is_empty())
                     .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
                 /*acknowledgement*/ None,
+                transcript_publication::ConversationBoundary::Existing,
             )
             .await
         }

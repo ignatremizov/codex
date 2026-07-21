@@ -1,5 +1,9 @@
+use super::thread_listener_event::McpResultRelease;
+use super::thread_listener_event::ThreadListenerEventHandler;
 use super::thread_processor::THREAD_ITEMS_MAX_LIMIT;
 use super::thread_processor::thread_turns_page_size;
+use super::thread_resume_boundary::ResumeEventHandler;
+use super::thread_resume_boundary::resume_retry_error;
 use super::*;
 use crate::extensions::send_thread_warning;
 use crate::thread_state::ListenerStateCandidate;
@@ -528,8 +532,21 @@ async fn start_listener(
         && conversation.rollout_path().is_some();
     tokio::spawn(async move {
         let mut replays = JoinSet::new();
-        let mut mcp_turn_id = String::new();
-        let mut mcp_result_ids = Vec::new();
+        let mut event_handler = ThreadListenerEventHandler {
+            conversation_id,
+            conversation: &conversation,
+            turn_cost_worker: turn_cost_worker.as_ref(),
+            thread_manager: &thread_manager,
+            thread_state_manager: &thread_state_manager,
+            thread_state: &thread_state,
+            thread_watch_manager: &thread_watch_manager,
+            outgoing: &outgoing_for_task,
+            config: config.as_ref(),
+            mcp_result_release: McpResultRelease::new(
+                verify_mcp_results.then_some(thread_store.as_ref()),
+                listener_generation,
+            ),
+        };
         let shutdown_complete = loop {
             tokio::select! {
                 biased;
@@ -541,19 +558,59 @@ async fn start_listener(
                     let Some(listener_command) = listener_command else {
                         break false;
                     };
-                    handle_thread_listener_command(
-                        conversation_id,
-                        Some(&conversation),
-                        codex_home.as_path(),
-                        &thread_state_manager,
-                        &thread_state,
-                        &thread_watch_manager,
-                        &outgoing_for_task,
-                        &pending_thread_unloads,
-                        Some(&mut replays),
-                        listener_command,
-                    )
-                    .await;
+                    match listener_command {
+                        ThreadListenerCommand::DrainPendingEventsForResume {
+                            listener_generation: expected_generation,
+                            completion_tx,
+                            release_rx,
+                        } => {
+                            if expected_generation != listener_generation
+                                || thread_state.lock().await.listener_generation != listener_generation
+                            {
+                                let _ = completion_tx.send(false);
+                                continue;
+                            }
+                            let outcome = super::thread_resume_boundary::drain_events_before_resume(
+                                conversation.queued_event_count(),
+                                listener_generation,
+                                &thread_state,
+                                &mut cancel_rx,
+                                || conversation.try_next_event(),
+                                &mut event_handler,
+                            ).await;
+                            match outcome {
+                                super::thread_resume_boundary::ResumeDrainOutcome::Interrupted => {
+                                    let _ = completion_tx.send(false);
+                                    break false;
+                                }
+                                super::thread_resume_boundary::ResumeDrainOutcome::ShutdownComplete => {
+                                    let _ = completion_tx.send(false);
+                                    break true;
+                                }
+                                super::thread_resume_boundary::ResumeDrainOutcome::Complete => {}
+                            }
+                            if completion_tx.send(true).is_ok() {
+                                tokio::select! {
+                                    _ = release_rx => {}
+                                    _ = &mut cancel_rx => break false,
+                                }
+                            }
+                        }
+                        listener_command => {
+                            handle_thread_listener_command(
+                                conversation_id,
+                                Some(&conversation),
+                                codex_home.as_path(),
+                                &thread_state_manager,
+                                &thread_state,
+                                &thread_watch_manager,
+                                &outgoing_for_task,
+                                &pending_thread_unloads,
+                                Some(&mut replays),
+                                listener_command,
+                            ).await;
+                        }
+                    }
                 }
                 Some(result) = replays.join_next(), if !replays.is_empty() => {
                     if let Err(error) = result {
@@ -568,93 +625,10 @@ async fn start_listener(
                             break false;
                         }
                     };
-
-                    if let Some(worker) = &turn_cost_worker {
-                        worker.observe_event(
-                            conversation_id,
-                            config.as_ref(),
-                            &event,
-                            || conversation.session_telemetry(),
-                        );
-                    }
-
-                    // Track the event before emitting any typed translations
-                    // so thread-local state such as raw event opt-in stays
-                    // synchronized with the conversation.
-                    let (raw_events_enabled, terminal_summary) = {
-                        let mut thread_state = thread_state.lock().await;
-                        thread_state.track_current_turn_event(&event.id, &event.msg);
-                        let terminal = matches!(event.msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
-                            .then(|| thread_state.turn_summaries.get(&event.id).cloned().unwrap_or_default());
-                        (thread_state.experimental_raw_events, terminal)
-                    };
-                    if matches!(
-                        &event.msg,
-                        EventMsg::RawResponseItem(_) | EventMsg::RawResponseCompleted(_) | EventMsg::PrivateSessionEvent(_)
-                    ) && !raw_events_enabled
-                    {
-                        continue;
-                    }
-                    let subscribed_connection_ids = thread_state_manager
-                        .subscribed_connection_ids(conversation_id)
-                        .await;
-                    let thread_outgoing = ThreadScopedOutgoingMessageSender::new(
-                        outgoing_for_task.clone(),
-                        subscribed_connection_ids,
-                        conversation_id,
-                    );
-
-                    // Publish the committed receipt before turn/completed so completion
-                    // remains the last notification for this terminal result.
-                    if let Some(summary) = terminal_summary
-                        && let Some(db) = super::thread_read_state::publish(
-                            &event, conversation_id, &conversation, &summary,
-                        ).await
-                    {
-                        super::thread_read_state::notify(
-                            &db,
-                            &outgoing_for_task, conversation_id,
-                        ).await;
-                    }
-                    let is_shutdown_complete = matches!(event.msg, EventMsg::ShutdownComplete);
-                    let batch = if verify_mcp_results
-                        && let EventMsg::McpToolCallEnd(call) = &event.msg
-                        && call.is_success() && !call.turn_id.is_empty()
-                    {
-                        if mcp_turn_id != call.turn_id {
-                            mcp_turn_id.clone_from(&call.turn_id);
-                            mcp_result_ids.clear();
-                        }
-                        mcp_result_ids.push(call.call_id.clone());
-                        (mcp_result_ids.len() == THREAD_ITEMS_MAX_LIMIT).then(|| ThreadItemsReadParams {
-                            thread_id: conversation_id.to_string(),
-                            turn_id: mcp_turn_id.clone(),
-                            item_ids: std::mem::take(&mut mcp_result_ids),
-                        })
-                    } else {
-                        None
-                    };
-                    apply_bespoke_event_handling(
-                        event,
-                        conversation_id,
-                        conversation.clone(),
-                        thread_manager.clone(),
-                        thread_outgoing,
-                        thread_state.clone(),
-                        thread_watch_manager.clone(),
-                    )
-                    .await;
+                    let is_shutdown_complete = matches!(&event.msg, EventMsg::ShutdownComplete);
+                    event_handler.process_event(event).await;
                     if is_shutdown_complete {
                         break true;
-                    }
-                    // Storage may hold only a preview. A failed lookup leaves the live results intact.
-                    if let Some(batch) = batch
-                        && let Ok(saved) = ThreadRequestProcessor::read_thread_items(thread_store.as_ref(), batch).await
-                    {
-                        let mut state = thread_state.lock().await;
-                        if state.listener_generation == listener_generation {
-                            state.release_saved_mcp_results(&saved.data);
-                        }
                     }
                 }
                 idle_guard = async {
@@ -924,7 +898,6 @@ async fn start_listener(
     });
     ListenerStartOutcome::Started { attached }
 }
-
 pub(super) async fn wait_for_thread_shutdown(thread: &Arc<CodexThread>) -> ThreadShutdownResult {
     match tokio::time::timeout(Duration::from_secs(10), thread.shutdown_and_wait()).await {
         Ok(Ok(())) => ThreadShutdownResult::Complete,
@@ -1014,6 +987,10 @@ async fn handle_thread_listener_command(
     listener_command: ThreadListenerCommand,
 ) {
     match listener_command {
+        ThreadListenerCommand::DrainPendingEventsForResume { completion_tx, .. } => {
+            // Only the sole event-consumer loop can establish this boundary.
+            let _ = completion_tx.send(false);
+        }
         ThreadListenerCommand::SendThreadResumeResponse {
             request: resume_request,
             completion_tx,
@@ -1116,6 +1093,17 @@ async fn handle_pending_thread_resume_request(
 ) {
     let (active_turn_metadata, mut active_turn, active_page_params) = {
         let state = thread_state.lock().await;
+        if state.listener_generation != pending.listener_generation
+            || !state.listener_matches(conversation)
+        {
+            outgoing
+                .send_error(
+                    pending.request_id,
+                    resume_retry_error(internal_error("thread listener changed during resume")),
+                )
+                .await;
+            return;
+        }
         let active_page_params = pending.initial_turns_page.as_ref().filter(|params| {
             pending
                 .paginated_initial_turns_page
@@ -1228,7 +1216,9 @@ async fn handle_pending_thread_resume_request(
         ) {
             Ok(page) => Some(page),
             Err(error) => {
-                outgoing.send_error(request_id, error).await;
+                outgoing
+                    .send_error(request_id, resume_retry_error(error))
+                    .await;
                 return;
             }
         }
@@ -1249,6 +1239,26 @@ async fn handle_pending_thread_resume_request(
             redact_thread_resume_payloads(&mut initial_turns_page.data);
         }
     }
+    let (turns_backwards_cursor, items_backwards_cursor) = if let Some(thread_store) =
+        pending.resume_cursor_store.as_ref()
+    {
+        match super::thread_processor::ThreadRequestProcessor::paginated_resume_backwards_cursors(
+            thread_store.as_ref(),
+            conversation_id,
+        )
+        .await
+        {
+            Ok(cursors) => cursors,
+            Err(error) => {
+                outgoing
+                    .send_error(request_id, resume_retry_error(error))
+                    .await;
+                return;
+            }
+        }
+    } else {
+        (None, None)
+    };
 
     {
         let pending_thread_unloads = pending_thread_unloads.lock().await;
@@ -1273,25 +1283,6 @@ async fn handle_pending_thread_resume_request(
             return;
         }
     }
-
-    let (turns_backwards_cursor, items_backwards_cursor) = if let Some(thread_store) =
-        pending.resume_cursor_store.as_ref()
-    {
-        match super::thread_processor::ThreadRequestProcessor::paginated_resume_backwards_cursors(
-            thread_store.as_ref(),
-            conversation_id,
-        )
-        .await
-        {
-            Ok(cursors) => cursors,
-            Err(error) => {
-                outgoing.send_error(request_id, error).await;
-                return;
-            }
-        }
-    } else {
-        (None, None)
-    };
 
     let config_snapshot = pending.config_snapshot;
     let sandbox = config_snapshot.sandbox_policy().into();
@@ -1349,11 +1340,26 @@ async fn handle_pending_thread_resume_request(
     let stopped = thread_state_manager
         .begin_resume_replay(conversation_id, connection_id)
         .await;
+    let state = thread_state.lock().await;
+    if state.listener_generation != pending.listener_generation
+        || !state.listener_matches(conversation)
+    {
+        outgoing
+            .send_error(
+                request_id,
+                resume_retry_error(internal_error("thread listener changed during resume")),
+            )
+            .await;
+        return;
+    }
     outgoing
         .send_response_with_thread_originator(request_id, response, originator)
         .await;
-    // Warm metadata-only resumes skip history reconstruction. Cold paginated children can
-    // replay usage using attribution captured before the listener was attached.
+    drop(state);
+    drop(pending.transcript_pause);
+    drop(pending.publication_permit);
+    // Warm metadata-only resumes skip history reconstruction. Cold paginated children can replay
+    // usage using attribution captured before the listener was attached.
     if let Some(token_usage_turn_id) = token_usage_turn_id {
         // Rejoining a loaded thread has the same UI contract as a cold resume, but
         // uses the live conversation state instead of reconstructing a new session.
@@ -1366,15 +1372,15 @@ async fn handle_pending_thread_resume_request(
         )
         .await;
     }
-    if pending.emit_thread_goal_update {
-        if let Some(state_db) = pending.thread_goal_state_db {
-            send_thread_goal_snapshot_notification(outgoing, conversation_id, &state_db).await;
-        } else {
-            tracing::warn!(
-                thread_id = %conversation_id,
-                "state db unavailable when reading thread goal for running thread resume"
-            );
-        }
+    if pending.emit_thread_goal_update
+        && let Some(state_db) = pending.thread_goal_state_db
+    {
+        send_thread_goal_snapshot_notification(outgoing, conversation_id, &state_db).await;
+    } else if pending.emit_thread_goal_update {
+        tracing::warn!(
+            thread_id = %conversation_id,
+            "state db unavailable when reading thread goal for running thread resume"
+        );
     }
     let requests = outgoing.pending_requests_for_thread(conversation_id).await;
     if let Some(mut stopped) = stopped.filter(|_| !requests.is_empty()) {

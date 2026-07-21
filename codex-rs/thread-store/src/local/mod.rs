@@ -246,6 +246,15 @@ impl LiveWriterLocks {
             .await
     }
 
+    async fn try_reserve_lifecycle(&self, thread_id: ThreadId) -> Option<OwnedRwLockReadGuard<()>> {
+        self.coordination(thread_id)
+            .await
+            .lifecycle
+            .clone()
+            .try_read_owned()
+            .ok()
+    }
+
     async fn lock_lifecycle(&self, thread_id: ThreadId) -> OwnedRwLockWriteGuard<()> {
         self.coordination(thread_id)
             .await

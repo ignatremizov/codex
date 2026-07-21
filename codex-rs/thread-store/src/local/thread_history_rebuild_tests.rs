@@ -71,7 +71,9 @@ async fn guarded_rebuild_keeps_parent_cutoff_and_preserves_projection_on_read_fa
             super::super::ProjectionRollout {
                 path: fixture.rollout_path.clone(),
                 reads: reads.clone(),
+                include_suffix: false,
             },
+            /*previous_offset*/ 0,
         )
         .await
         .expect("rebuild only frozen parent prefix");
@@ -92,7 +94,9 @@ async fn guarded_rebuild_keeps_parent_cutoff_and_preserves_projection_on_read_fa
             super::super::ProjectionRollout {
                 path: fixture.rollout_path.clone(),
                 reads,
+                include_suffix: false,
             },
+            /*previous_offset*/ 0,
         )
         .await
         .expect_err("captured ancestor source is incomplete");
