@@ -13,7 +13,7 @@ use sqlx::QueryBuilder;
 use sqlx::Sqlite;
 
 use super::super::LocalThreadStore;
-use super::read::validate_thread_for_paginated_reads;
+use super::read_freshness::validate_metadata;
 use super::sqlite_integer;
 use super::thread_history_error;
 use crate::ListRealtimeParams;
@@ -47,7 +47,8 @@ pub(in crate::local) async fn list_realtime(
     {
         return Err(invalid("realtime observation time range must be nonempty"));
     }
-    match validate_thread_for_paginated_reads(
+    let _writer_guard = store.live_writer_locks.lock(params.thread_id).await;
+    match validate_metadata(
         store,
         params.thread_id,
         /*include_archived*/ true,
@@ -65,7 +66,6 @@ pub(in crate::local) async fn list_realtime(
         }
         Err(error) => return Err(error),
     }
-    let _writer_guard = store.live_writer_locks.lock(params.thread_id).await;
     let resolved = super::super::thread_rollout_resolver::resolve_current_including_archived(
         store,
         params.thread_id,
@@ -116,7 +116,8 @@ pub(in crate::local) async fn list_realtime(
     .await
 }
 
-/// Resolve and project the complete durable prefix while the caller holds the writer lock.
+/// Resolve and project the leaf's durable prefix while the caller holds its writer lock.
+/// Realtime reads never prepare ancestor projections or reacquire the writer lock.
 async fn recovery_snapshot(
     store: &LocalThreadStore,
     thread_id: ThreadId,
@@ -128,7 +129,7 @@ async fn recovery_snapshot(
         // A fresh paginated thread has a live writer before its rollout or SQLite row exists.
         return Ok(None);
     };
-    validate_thread_for_paginated_reads(
+    validate_metadata(
         store,
         thread_id,
         /*include_archived*/ true,

@@ -1221,6 +1221,22 @@ impl CodexThread {
         self.io.rx_event.len()
     }
 
+    /// Reads an event already queued for the sole thread listener.
+    pub fn try_next_event(&self) -> CodexResult<Option<Event>> {
+        match self.io.rx_event.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(async_channel::TryRecvError::Empty) => Ok(None),
+            Err(async_channel::TryRecvError::Closed) => Err(CodexErr::InternalAgentDied),
+        }
+    }
+
+    /// Holds accepted history publication behind a snapshot/subscription boundary.
+    pub async fn acquire_history_publication_barrier(
+        &self,
+    ) -> CodexResult<tokio::sync::OwnedSemaphorePermit> {
+        self.session.acquire_history_publication_barrier().await
+    }
+
     pub async fn agent_status(&self) -> AgentStatus {
         self.io.agent_status().await
     }
@@ -1320,13 +1336,13 @@ impl CodexThread {
         Box::pin(self.inject_response_items_inner(items))
     }
 
-    async fn inject_response_items_inner(&self, items: Vec<ResponseItem>) -> CodexResult<()> {
+    async fn inject_response_items_inner(&self, mut items: Vec<ResponseItem>) -> CodexResult<()> {
         let config = self.session.get_config().await;
         // Native mail can represent this shape without changing its payload. Keep
         // mixed history and multipart/encrypted items on the raw injection path.
         if !config.multi_agent_v2.disable_native_tools
             && !items.is_empty()
-            && let Some(messages) = plaintext_agent_messages(&items)
+            && let Some(mut messages) = plaintext_agent_messages(&items)
             && match self.multi_agent_version() {
                 Some(version) => version,
                 None => self.session.resolve_multi_agent_version_for_model(
@@ -1344,6 +1360,11 @@ impl CodexThread {
                 .local_agent_runtime
                 .pin_v2_residency(self)
                 .await?;
+            for (item, communication) in items.iter_mut().zip(&mut messages) {
+                self.session.assign_public_injection_identity(item);
+                communication.id = item.id().cloned();
+                communication.internal_chat_message_metadata_passthrough = None;
+            }
             for communication in messages {
                 self.submit(Op::InterAgentCommunication {
                     communication,
@@ -1435,10 +1456,9 @@ impl CodexThread {
         }
 
         let turn_context = self.session.history_injection_context().await?;
-        Ok(self
-            .session
+        self.session
             .inject_client_response_items(items, &turn_context)
-            .await)
+            .await
     }
 
     pub fn rollout_path(&self) -> Option<PathBuf> {

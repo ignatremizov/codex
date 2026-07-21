@@ -34,6 +34,7 @@ const BATCH_STEPS: usize = 256;
 struct ProjectionRollout {
     path: PathBuf,
     reads: AncestorReads,
+    include_suffix: bool,
 }
 
 pub(super) async fn materialize_to_sqlite(
@@ -58,10 +59,46 @@ pub(super) async fn materialize_to_sqlite_with_reads(
         ProjectionRollout {
             path: rollout_path.to_owned(),
             reads: reads.clone(),
+            include_suffix: false,
         },
         /*flushed_len*/ None,
     )
     .await
+}
+
+pub(super) async fn refresh_page_projection(
+    store: &LocalThreadStore,
+    rollout_id: ThreadId,
+    rollout_path: &Path,
+    reads: &AncestorReads,
+) -> ThreadStoreResult<()> {
+    if let Some(state) = super::thread_history::projection_state(store, rollout_id).await?
+        && super::thread_history::fork_projection_is_current(
+            store,
+            rollout_id,
+            state.next_byte_offset,
+            state.next_ordinal,
+        )
+        .await?
+    {
+        let current = if let Some(end) = reads.cutoff(rollout_path) {
+            state.next_byte_offset >= end.end_byte_offset
+                && state.next_ordinal >= end.end_ordinal_exclusive
+        } else if store.config.sqlite.prefers_rollback_journal().await {
+            false
+        } else {
+            // WAL-mode writers update history on the append path. A plain file's
+            // length still detects a durable suffix left by a failed projection.
+            tokio::fs::metadata(rollout_path)
+                .await
+                .is_ok_and(|metadata| metadata.len() == state.next_byte_offset)
+                || rollout_path.extension().is_some_and(|ext| ext == "zst")
+        };
+        if current {
+            return Ok(());
+        }
+    }
+    materialize_to_sqlite_with_reads(store, rollout_id, rollout_path, reads).await
 }
 
 pub(super) async fn materialize_durable_suffix(
@@ -76,6 +113,7 @@ pub(super) async fn materialize_durable_suffix(
         ProjectionRollout {
             path: rollout_path.to_owned(),
             reads: AncestorReads::default(),
+            include_suffix: false,
         },
         flushed_len,
     )
@@ -106,6 +144,28 @@ async fn materialize_to_sqlite_with_state_db(
     let start_offset = projection_state
         .as_ref()
         .map_or(0, |state| state.next_byte_offset);
+    if projection_state.is_none()
+        && !rollout.reads.tracks(&rollout.path)
+        && codex_rollout::existing_rollout_path(&rollout.path)
+            .await
+            .is_none()
+    {
+        return Ok(());
+    }
+    if let Some(state) = &projection_state
+        && !super::thread_history::fork_projection_is_current(
+            store,
+            thread_id,
+            state.next_byte_offset,
+            state.next_ordinal,
+        )
+        .await?
+    {
+        // The existing prefix may have been projected by a binary without fork transcripts.
+        // Do not certify that prefix by merely appending a suffix or returning at EOF.
+        return rebuild_projection(store, thread_id, rollout, start_offset).await;
+    }
+    // Even an inherited prefix at its captured end must be certified before this shortcut.
     if start_offset > 0 && Some(start_offset) == flushed_len {
         return Ok(());
     }
@@ -113,14 +173,6 @@ async fn materialize_to_sqlite_with_state_db(
         .reads
         .cutoff(&rollout.path)
         .is_some_and(|end| start_offset >= end.end_byte_offset)
-    {
-        return Ok(());
-    }
-    if projection_state.is_none()
-        && !rollout.reads.tracks(&rollout.path)
-        && codex_rollout::existing_rollout_path(&rollout.path)
-            .await
-            .is_none()
     {
         return Ok(());
     }
@@ -170,7 +222,7 @@ async fn materialize_to_sqlite_with_state_db(
         warn!(
             "rebuilding paginated history projection after canonical rollout changed for {thread_id}"
         );
-        return rebuild_projection(store, thread_id, rollout).await;
+        return rebuild_projection(store, thread_id, rollout, start_offset).await;
     }
     let subagent_history_start_ordinal = session_meta.subagent_history_start_ordinal;
     let expected_ordinal = projection_state
@@ -191,7 +243,8 @@ async fn materialize_to_sqlite_with_state_db(
 async fn rebuild_projection(
     store: &LocalThreadStore,
     thread_id: ThreadId,
-    rollout: ProjectionRollout,
+    mut rollout: ProjectionRollout,
+    previous_offset: u64,
 ) -> ThreadStoreResult<()> {
     if store.state_db.is_none() {
         return Ok(());
@@ -206,6 +259,12 @@ async fn rebuild_projection(
     let initial_ordinal = session_meta
         .history_base
         .map_or(0, |base| base.end_ordinal_exclusive);
+    // An inherited read may repair its prefix, but cannot discard a projected suffix
+    // that remains visible when the source thread is opened directly.
+    rollout.include_suffix = rollout
+        .reads
+        .cutoff(&rollout.path)
+        .is_some_and(|end| previous_offset > end.end_byte_offset);
     let rollout_path = rollout.path.clone();
     // Read the replacement before opening the transaction. A failed read or projection must
     // leave the previous derived view available, and replacement rows publish atomically.
@@ -227,6 +286,15 @@ async fn rebuild_projection(
                 Ok(())
             },
         )?;
+        if rollout.include_suffix && next_offset < previous_offset {
+            rollout.reads.record_failure(&rollout.path);
+            return Err(ThreadStoreError::Conflict {
+                message: format!(
+                    "rollout {} cannot rebuild its previously projected suffix",
+                    rollout.path.display()
+                ),
+            });
+        }
         Ok::<_, ThreadStoreError>((projections, next_offset))
     })
     .await
@@ -265,7 +333,11 @@ fn read_projection_batches(
         }
         Err(err) => return Err(thread_store_io_error(err)),
     };
-    let file_end_offset = match rollout.reads.cutoff(rollout_path) {
+    let file_end_offset = match rollout
+        .reads
+        .cutoff(rollout_path)
+        .filter(|_| !rollout.include_suffix)
+    {
         Some(end) => end.end_byte_offset,
         None => file.seek(SeekFrom::End(0)).map_err(thread_store_io_error)?,
     };

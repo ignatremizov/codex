@@ -96,9 +96,12 @@ impl Session {
         );
         let mut rollout = prepared.rollout_items();
         rollout.extend(patch.map(RolloutItem::WorldState));
-        let result = match self.dispatch_history_publication(
+        let batch = self
+            .conversation_publication_batch(&turn_context.sub_id, rollout, &recorded)
+            .await;
+        let result = match self.dispatch_history_publication_with_events(
             permit,
-            rollout,
+            batch,
             Vec::new(),
             /*acknowledgement*/ None,
             move |state| {
@@ -106,18 +109,13 @@ impl Session {
                 prepared.install(&mut state.history);
                 state.pending_audio_duration_ids.extend(audio_ids);
                 state.history.set_world_state_baseline(snapshot);
-                recorded
             },
         ) {
             Ok(receiver) => self.publication_result(receiver).await,
             Err(error) => Err(error),
         };
-        match result {
-            Ok(items) => {
-                self.send_raw_response_items(&turn_context.sub_id, &items)
-                    .await
-            }
-            Err(error) => tracing::error!("failed to publish input world state: {error}"),
+        if let Err(error) = result {
+            tracing::error!("failed to publish input world state: {error}");
         }
     }
 

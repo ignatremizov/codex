@@ -31,7 +31,7 @@ async fn record_inter_agent_communication_sets_turn_id_in_rollout_and_resume() {
     );
     encrypted_with_audit.content = "audit-visible child result".to_string();
 
-    for communication in [plaintext, encrypted, encrypted_with_audit] {
+    for mut communication in [plaintext, encrypted, encrypted_with_audit] {
         let (mut session, mut turn_context) = make_session_and_context().await;
         Arc::make_mut(&mut turn_context.config)
             .features
@@ -49,6 +49,8 @@ async fn record_inter_agent_communication_sets_turn_id_in_rollout_and_resume() {
                 .is_some()
         );
         let rollout_path = attach_thread_persistence(&mut session).await;
+        let session = Arc::new(session);
+        communication.id = Some(ResponseItemId::with_suffix("amsg", "turn-id-test"));
         let mut expected_item = communication.to_model_input_item();
         if let ResponseItem::AgentMessage {
             content,
