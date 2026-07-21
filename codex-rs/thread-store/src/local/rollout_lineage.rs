@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -24,6 +25,8 @@ use crate::ThreadStoreResult;
 /// One immutable rollout range contributing to a paginated thread's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RolloutLineageSegment {
+    /// Stable owning thread from SessionMeta; a revert can give its rollout a different ID.
+    pub(super) thread_id: ThreadId,
     pub(super) rollout_id: ThreadId,
     pub(super) rollout_path: PathBuf,
     pub(super) start_ordinal: u64,
@@ -38,6 +41,7 @@ pub(super) struct RolloutLineage {
     pub(super) reads: AncestorReads,
     requested_thread_id: ThreadId,
     mode: LineageResolutionMode,
+    excluded_ancestors: HashMap<ThreadId, FailedAncestor>,
 }
 
 impl LocalThreadStore {
@@ -408,6 +412,7 @@ impl RolloutLineage {
             reads: self.reads.clone(),
             requested_thread_id: self.requested_thread_id,
             mode: LineageResolutionMode::HistoryPage,
+            excluded_ancestors: self.excluded_ancestors.clone(),
         }))
     }
 

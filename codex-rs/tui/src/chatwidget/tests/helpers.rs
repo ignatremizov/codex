@@ -948,6 +948,7 @@ pub(super) fn replay_agent_message(
     chat.replay_thread_item(
         AppServerThreadItemPayload::AgentMessage {
             moderation: None,
+            inter_agent_source: None,
             id: item_id.to_string(),
             text: text.into(),
             phase: Some(MessagePhase::FinalAnswer),
@@ -1106,6 +1107,7 @@ pub(crate) fn complete_assistant_message(
             "turn-1".to_string(),
             AppServerThreadItemPayload::AgentMessage {
                 moderation: None,
+                inter_agent_source: None,
                 id: item_id.to_string(),
                 text: text.to_string(),
                 phase,

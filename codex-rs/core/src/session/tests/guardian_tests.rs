@@ -105,6 +105,7 @@ async fn guardian_saves_forwarded_user_instructions_after_interruption() -> anyh
         vec![delivery],
         Vec::new(),
         /*acknowledgement*/ None,
+        super::super::transcript_publication::ConversationBoundary::Existing,
     );
     assert!(
         tokio::task::unconstrained(recording)

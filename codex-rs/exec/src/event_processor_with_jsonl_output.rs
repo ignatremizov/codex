@@ -422,7 +422,12 @@ impl EventProcessorWithJsonOutput {
             .iter()
             .rev()
             .find_map(|item| match item.borrow() {
-                ThreadItemPayload::AgentMessage { id, text, .. } => {
+                ThreadItemPayload::AgentMessage {
+                    id,
+                    text,
+                    inter_agent_source: None,
+                    ..
+                } => {
                     if self.last_agent_message_id.as_ref() != Some(id)
                         && let Some(item) = self.map_completed_item_mut(item.borrow().clone())
                     {
@@ -539,8 +544,17 @@ impl EventProcessorWithJsonOutput {
                         }));
                     }
                     item => {
+                        let ordinary_agent_message = matches!(
+                            &item,
+                            ThreadItemPayload::AgentMessage {
+                                inter_agent_source: None,
+                                ..
+                            }
+                        );
                         if let Some(item) = self.map_completed_item_mut(item) {
-                            if let ThreadItemDetails::AgentMessage(message) = &item.details {
+                            if ordinary_agent_message
+                                && let ThreadItemDetails::AgentMessage(message) = &item.details
+                            {
                                 self.final_message = Some(message.text.clone());
                             }
                             events.push(ThreadEvent::ItemCompleted(ItemCompletedEvent { item }));

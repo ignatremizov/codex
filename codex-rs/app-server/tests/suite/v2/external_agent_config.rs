@@ -2222,6 +2222,7 @@ env_key = "TEST_CATALOG_KEY""#
             moderation: None,
             id: "item-4".into(),
             text: "<EXTERNAL SESSION IMPORTED>".into(),
+            inter_agent_source: None,
             phase: None,
             memory_citation: None,
             delivery: None,

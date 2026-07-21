@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ThreadHistoryMode;
+use tokio::sync::OwnedRwLockReadGuard;
 
 use super::AncestorReads;
 use super::FailedAncestor;
@@ -36,6 +37,7 @@ pub(in crate::local) struct LineageWalk<'a> {
     prefetched_paths: HashMap<ThreadId, PathBuf>,
     excluded: Option<&'a HashMap<ThreadId, FailedAncestor>>,
     ancestor_paths: HashMap<PathBuf, (HistoryPosition, ThreadId)>,
+    page_reservations: Option<HashMap<ThreadId, OwnedRwLockReadGuard<()>>>,
     // Newest first, so discovering one older segment is a push. Only finish reverses this.
     segments: Vec<RolloutLineageSegment>,
 }
@@ -58,8 +60,17 @@ impl<'a> LineageWalk<'a> {
             prefetched_paths: HashMap::new(),
             excluded,
             ancestor_paths: HashMap::new(),
+            page_reservations: None,
             segments: Vec::new(),
         }
+    }
+
+    pub(in crate::local) fn with_history_page_reservation(
+        mut self,
+        reservation: OwnedRwLockReadGuard<()>,
+    ) -> Self {
+        self.page_reservations = Some(HashMap::from([(self.requested_thread_id, reservation)]));
+        self
     }
 
     pub(in crate::local) fn for_history_page(
@@ -89,6 +100,7 @@ impl<'a> LineageWalk<'a> {
             reads: AncestorReads::new(self.ancestor_paths),
             requested_thread_id: self.requested_thread_id,
             mode: self.mode,
+            excluded_ancestors: self.excluded.cloned().unwrap_or_default(),
         })
     }
 
@@ -163,12 +175,6 @@ impl<'a> LineageWalk<'a> {
                         bounds
                             .read_history_page_bounds(&path, requested_thread_id)
                             .await?;
-                        if store.config.sqlite.prefers_rollback_journal().await {
-                            super::super::thread_history_materialization::materialize_to_sqlite(
-                                store, rollout_id, &path,
-                            )
-                            .await?;
-                        }
                     }
                     LineageResolutionMode::PlainForReference if bounds.parent.is_none() => {
                         // A newly shared standalone source must remain readable by older binaries.
@@ -208,18 +214,80 @@ impl<'a> LineageWalk<'a> {
                         .and_then(|excluded| excluded.get(&end.thread_id)),
                 )
                 .await?;
-                if !matches!(self.mode, LineageResolutionMode::HistoryPage) {
-                    self.ancestor_paths
-                        .insert(path.clone(), (end, bounds.owner));
-                }
                 (end.thread_id, path, bounds, Some(end))
             }
         };
         if !self.seen.insert(rollout_id) {
             return Err(malformed_lineage(requested_thread_id, "cycle detected"));
         }
+        let locks = &store.live_writer_locks;
+        let (rollout_path, bounds) =
+            if let Some(reservations) = &mut self.page_reservations {
+                let mut path = rollout_path;
+                let mut bounds = bounds;
+                let mut failure = None;
+                loop {
+                    if let std::collections::hash_map::Entry::Vacant(reservation) =
+                        reservations.entry(bounds.owner)
+                    {
+                        // Batch lifecycle operations lock owners in sorted order. A lazy history
+                        // page discovers them in lineage order, so it must never wait for another one.
+                        let guard = locks.try_reserve_lifecycle(bounds.owner).await.ok_or_else(
+                            || ThreadStoreError::Conflict {
+                                message: format!(
+                                    "thread {} is changing while reading history; retry the read",
+                                    bounds.owner
+                                ),
+                            },
+                        )?;
+                        reservation.insert(guard);
+                    }
+                    let reads = end.map_or_else(AncestorReads::default, |end| {
+                        AncestorReads::new(HashMap::from([(path.clone(), (end, bounds.owner))]))
+                    });
+                    let result = {
+                        let _writer = locks.lock(bounds.owner).await;
+                        super::super::thread_history_materialization::refresh_page_projection(
+                            store, rollout_id, &path, &reads,
+                        )
+                        .await
+                    };
+                    let Err(error) = result else {
+                        break (path, bounds);
+                    };
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
+                    let Some(end) = end.filter(|_| reads.failed(&path)) else {
+                        return Err(error);
+                    };
+                    let excluded = FailedAncestor {
+                        path: tokio::fs::canonicalize(&path).await.unwrap_or(path),
+                        owner: bounds.owner,
+                        error: error.clone(),
+                    };
+                    (path, bounds) = resolve_ancestor_rollout(
+                        store,
+                        requested_thread_id,
+                        end,
+                        self.mode,
+                        None,
+                        Some(&excluded),
+                    )
+                    .await
+                    .map_err(|_| error.clone())?;
+                    failure = Some(error);
+                }
+            } else {
+                (rollout_path, bounds)
+            };
+        if let Some(end) = end {
+            self.ancestor_paths
+                .insert(rollout_path.clone(), (end, bounds.owner));
+        }
         self.next = bounds.parent.map(NextRollout::Parent);
         self.segments.push(RolloutLineageSegment {
+            thread_id: bounds.owner,
             rollout_id,
             rollout_path,
             start_ordinal: bounds.start_ordinal,

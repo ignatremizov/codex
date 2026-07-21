@@ -24,6 +24,7 @@ use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
 use pretty_assertions::assert_eq;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -136,10 +137,17 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
         .local_agent_runtime
         .mailboxes
         .take(first.thread_id, |_| true);
-    let expected = std::iter::once(communication)
-        .chain(injected)
-        .map(Into::into)
-        .collect::<Vec<_>>();
+    assert_eq!(retained.len(), 1 + injected.len());
+    let mut canonical_ids = HashSet::new();
+    let mut expected: Vec<crate::PendingAgentMessage> = vec![communication.into()];
+    for (actual, mut message) in retained.iter().skip(1).zip(injected) {
+        let canonical_id = actual.id.as_ref().expect("assigned canonical message ID");
+        assert!(canonical_id.starts_with("amsg_"));
+        assert_ne!(Some(canonical_id), message.id.as_ref());
+        assert!(canonical_ids.insert(canonical_id));
+        message.id = Some(canonical_id.clone());
+        expected.push(message.into());
+    }
     assert_eq!(retained, expected);
     let second = spawn_v2_subagent(&control, &state, config, root.thread_id, second_slot).await;
 

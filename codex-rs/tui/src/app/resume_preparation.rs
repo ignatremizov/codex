@@ -236,6 +236,7 @@ fn restore_visible_reply(
             ThreadItem::untimed(ThreadItemPayload::AgentMessage {
                 id: id.to_owned(),
                 text: String::new(),
+                inter_agent_source: None,
                 moderation: None,
                 phase: None,
                 delivery: None,
