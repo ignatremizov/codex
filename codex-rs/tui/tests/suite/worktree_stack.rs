@@ -70,16 +70,6 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
             server.uri()
         ),
     )?;
-    // Title generation can include the user prompt and race the actual user turn.
-    let _title = responses::mount_sse_once_match(
-        &server,
-        body_string_contains(r#"\"thread_source\":\"thread_title\""#),
-        responses::sse(vec![
-            responses::ev_assistant_message("title", r#"{"title":"Stack transition test"}"#),
-            responses::ev_completed("title-response"),
-        ]),
-    )
-    .await;
     let _reply = responses::mount_sse_once_match(
         &server,
         body_string_contains(r#"\"thread_source\":\"user\""#),
@@ -114,9 +104,13 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     terminal.wait_for_screen("Worked for")?;
     terminal.wait_for_screen("Ask Codex to do anything")?;
 
+    terminal.write_input(b"\x1b[27u")?;
+    terminal.wait_for_screen("again to edit previous message")?;
+    terminal.write_input(b"\x1b[27u")?;
+    terminal.wait_for_screen("rewind")?;
     // A second rewind gesture is already buffered when the first is confirmed.
     // A trailing bare Escape must not consume the first character of the fresh edit.
-    terminal.write_input(b"\x1b[27u\x1b[27u\r\x1b[27u\x1b[27u\r\x1b")?;
+    terminal.write_input(b"\r\x1b[27u\x1b[27u\r\x1b")?;
     terminal.wait_for_screen("Conversation reverted to this point")?;
     // Leave the leading space unmarked to exercise Escape, then explicitly
     // end the paste so the next Enter is an unambiguous submit.

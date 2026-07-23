@@ -56,7 +56,7 @@ async fn interleaved_notices_preserve_the_answer_in_transcript_and_reflow() -> R
                 vec!["Introduction".into()],
                 /*is_first_line*/ true,
             )),
-            // Visible in Ctrl+T but hidden in native scrollback.
+            // Full transcript details retain diagnostics omitted from Review and scrollback.
             Arc::new(history_cell::new_warning_event("Diagnostic".into())),
         ];
         let error = Arc::new(history_cell::new_error_event(
@@ -110,6 +110,10 @@ async fn interleaved_notices_preserve_the_answer_in_transcript_and_reflow() -> R
         };
         overlay.render(area, &mut buffer);
         screens.push(buffer_text(&buffer));
+        overlay.handle_input(&mut tui, TuiEvent::Key(KeyCode::Char('v').into()));
+        let mut full = ratatui::buffer::Buffer::empty(area);
+        overlay.render(area, &mut full);
+        assert!(buffer_text(&full).contains("⚠ Diagnostic"));
     }
     assert_eq!(screens[0], screens[1]);
     insta::assert_snapshot!(screens[0]);

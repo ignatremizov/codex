@@ -138,6 +138,11 @@ impl App {
         app_server: &mut AppServerSession,
         event: TuiEvent,
     ) -> Result<bool> {
+        if matches!(event, TuiEvent::Resize(_))
+            && let Some(Overlay::Transcript(overlay)) = &mut self.overlay
+        {
+            overlay.invalidate_highlight_paint();
+        }
         if !matches!(self.overlay, Some(Overlay::Transcript(_))) {
             self.overlay_forward_event(tui, event)?;
             return Ok(true);
@@ -195,7 +200,7 @@ impl App {
             .add_error_message(format!("Failed to edit the selected prompt: {err:#}"));
     }
 
-    /// Show detailed history in the owned viewport or the inline session's transcript overlay.
+    /// Open a live Review browser in either presentation; historical previews remain Full.
     pub(crate) fn open_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         if tui.is_owned_screen() {
             if self.scrollback_has_older_history
@@ -203,15 +208,16 @@ impl App {
             {
                 self.transcript_view.history = TranscriptHistoryState::Partial;
             }
-            self.transcript_view.set_presentation(
-                /*detailed*/ true,
-                self.chat_widget.history_render_mode(),
-            );
+            self.transcript_view
+                .open_review_browser(self.chat_widget.history_render_mode());
             tui.frame_requester().schedule_frame();
             return;
         }
         let _ = tui.enter_alt_screen();
-        self.overlay = Some(self.new_transcript_reader(tui, self.transcript_cells.clone()));
+        self.overlay = Some(
+            self.new_transcript_reader(tui, self.transcript_cells.clone())
+                .with_review_browser(),
+        );
         if self.scrollback_has_older_history
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
         {
@@ -241,10 +247,8 @@ impl App {
     /// Close the current overlay and restore normal UI, retaining Analytics navigation state.
     pub(crate) fn close_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         if tui.is_owned_screen() && self.overlay.is_none() {
-            self.transcript_view.set_presentation(
-                /*detailed*/ false,
-                self.chat_widget.history_render_mode(),
-            );
+            self.transcript_view
+                .close_review_browser(self.chat_widget.history_render_mode());
             self.backtrack.overlay_preview_active = false;
             self.reset_backtrack_state();
             tui.frame_requester().schedule_frame();
@@ -369,14 +373,17 @@ impl App {
     /// Apply a computed backtrack selection to the overlay and internal counter.
     pub(crate) fn apply_backtrack_selection_internal(&mut self, nth_user_message: usize) {
         if let Some(cell_idx) = nth_user_position(&self.transcript_cells, nth_user_message) {
+            let changed = self.backtrack.nth_user_message != nth_user_message;
             self.backtrack.nth_user_message = nth_user_message;
             if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                 t.set_highlight_cell(Some(cell_idx));
             }
             if self.overlay.is_none() {
                 self.transcript_view.set_highlight(Some(cell_idx));
-                self.transcript_view
-                    .ensure_entry_visible(&self.transcript_cells, cell_idx);
+                if changed {
+                    self.transcript_view
+                        .ensure_entry_visible(&self.transcript_cells, cell_idx);
+                }
             }
         } else {
             self.backtrack.nth_user_message = usize::MAX;
@@ -411,6 +418,12 @@ impl App {
         ) {
             self.chat_widget.refresh_terminal_program_status();
         }
+        if let TuiEvent::Key(key) = &event
+            && matches!(&self.overlay, Some(Overlay::Transcript(overlay)) if overlay.review_key_needs_layout(*key))
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(());
+        }
         let width = tui.terminal.last_known_screen_size.width.max(/*other*/ 1);
         let footer = self.prompt_navigation_footer(width.saturating_sub(/*rhs*/ 2));
         if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
@@ -443,21 +456,22 @@ impl App {
                 if detailed {
                     chat_widget.active_cell_transcript_hyperlink_lines(width)
                 } else {
-                    chat_widget
-                        .active_cell_owned_transcript_lines(width, /*expanded*/ false)
-                        .map(|mut lines| {
-                            lines.activity.extend(lines.auxiliary);
-                            lines.activity
-                        })
+                    chat_widget.active_cell_review_hyperlink_lines(width)
                 }
             });
             // Refresh visible rows before selection captures this live revision.
             let completed_copy = t.prepare_event(tui, &event);
+            let confirmation_was_visible = t.highlighted_content_is_drawn();
             let result = tui.with_shortcut_hud(hud, |tui| t.draw(tui));
             if result.is_err() {
                 let _ = tui.set_mouse_capture(tui::MouseCapture::Inherit);
             }
             result?;
+            if t.browsing_footer.is_some()
+                && t.highlighted_content_is_drawn() != confirmation_was_visible
+            {
+                tui.frame_requester().schedule_frame();
+            }
             t.handle_input(tui, event);
             let thread_link = t.pending_thread_link.take();
             let close_overlay = t.is_done() || thread_link.is_some();
@@ -509,6 +523,17 @@ impl App {
     /// Handle Enter in overlay backtrack preview: confirm selection and reset state.
     fn overlay_confirm_backtrack(&mut self, tui: &mut tui::Tui) {
         let nth_user_message = self.backtrack.nth_user_message;
+        let painted = match &self.overlay {
+            Some(Overlay::Transcript(overlay)) => overlay.highlighted_content_is_drawn(),
+            _ => nth_user_position(&self.transcript_cells, nth_user_message).is_some_and(|index| {
+                self.transcript_view
+                    .highlighted_content_is_drawn(&self.transcript_cells, index)
+            }),
+        };
+        if !painted {
+            tui.frame_requester().schedule_frame();
+            return;
+        }
         let Some(selection) = self.backtrack_selection(nth_user_message) else {
             return;
         };

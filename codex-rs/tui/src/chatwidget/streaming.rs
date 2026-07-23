@@ -295,10 +295,11 @@ impl ChatWidget {
 
     pub(super) fn finalize_completed_assistant_message(
         &mut self,
-        message: &str,
+        message: Option<&str>,
         phase: Option<MessagePhase>,
     ) {
-        if !message.trim().is_empty()
+        if let Some(message) = message
+            && !message.trim().is_empty()
             && self
                 .stream_controller
                 .as_ref()
@@ -311,7 +312,7 @@ impl ChatWidget {
         }
         // Item completion is authoritative. Use it for consolidation so any
         // deltas dropped by a saturated transport cannot truncate the transcript.
-        self.flush_answer_stream(Some(message), phase);
+        self.flush_answer_stream(message, phase);
         self.handle_stream_finished();
         self.request_redraw();
     }
@@ -590,6 +591,7 @@ impl ChatWidget {
             }
         }
         let parsed = parse_assistant_markdown(&message, self.config.cwd.as_path());
+        let phase = item.phase;
         let questions = item.questions.as_deref().unwrap_or_default();
         let cloud = self.transcript.replayed_cloud_text.is_some();
         let completing = !cloud || !from_replay || self.transcript.recording_finished_cloud_text;
@@ -685,7 +687,7 @@ impl ChatWidget {
                 context,
                 questions,
             )
-            .with_phase(item.phase.clone());
+            .with_phase(phase.clone());
             if parsed.visible_markdown.is_empty() {
                 cell = cell.with_copy_source(/*source*/ None);
             }
@@ -707,7 +709,7 @@ impl ChatWidget {
             }
             self.request_redraw();
         } else if !unrelated_activity {
-            self.finalize_completed_assistant_message(&message, item.phase.clone());
+            self.finalize_completed_assistant_message(Some(&message), phase.clone());
         }
         if self.transcript.last_flushed_agent_message.as_ref() == Some(&key) {
             self.transcript.last_flushed_agent_message = None;
@@ -759,7 +761,7 @@ impl ChatWidget {
             return;
         }
         self.status_state.pending_status_indicator_restore = item.questions.is_some()
-            || match item.phase {
+            || match phase {
                 None if self.turn_lifecycle.agent_turn_running && !self.statusline_disconnected => {
                     true
                 }

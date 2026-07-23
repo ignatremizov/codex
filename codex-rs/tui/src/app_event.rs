@@ -41,6 +41,7 @@ use codex_connectors::AppInfo;
 use codex_file_search::FileMatch;
 use codex_message_history::HistoryBatchCursor;
 use codex_protocol::ThreadId;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -1501,7 +1502,7 @@ pub(crate) enum AppEvent {
     ConsolidateAgentMessage {
         /// Bounds the search across notices, including when the stream emitted no cells.
         emitted_cells: usize,
-        phase: Option<codex_protocol::models::MessagePhase>,
+        phase: Option<MessagePhase>,
         interrupted_item: Option<(String, String)>,
         source: String,
         copy_source: Option<String>,
