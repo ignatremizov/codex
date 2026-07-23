@@ -117,17 +117,27 @@ impl App {
         }
         let contexts = self.key_chord_contexts(tui);
         let select_mode_chord = self.select_mode_owns_chord(tui, key_event);
-        // A Dot can enter message selection from an accepted Find hit.
+        // Complete the selection leader before Review claims its '[' suffix. In a Dot, an
+        // accepted Find hit is also an entry point for message actions; an open Find editor
+        // and existing selections still own their interaction keys.
         let select_entry_chord = self.key_chord_matcher.is_pending()
-            && self.dot_is_active()
-            && matches!(
-                &self.overlay,
-                Some(Overlay::Transcript(overlay))
-                    if !overlay.is_dot_exchange()
-                        && overlay.is_search_active()
-                        && !overlay.is_search_editing()
-                        && !overlay.is_select_mode()
-            )
+            && match &self.overlay {
+                Some(Overlay::Transcript(overlay)) => {
+                    !overlay.has_active_interaction()
+                        || (self.dot_is_active()
+                            && !overlay.is_dot_exchange()
+                            && overlay.is_search_active()
+                            && !overlay.is_search_editing()
+                            && !overlay.is_select_mode())
+                }
+                None => {
+                    tui.is_owned_screen()
+                        && !self.focused_sidebar_chooser(tui)
+                        && self.chat_widget.no_modal_or_popup_active()
+                        && !self.transcript_view.has_active_interaction()
+                }
+                Some(Overlay::Static(_) | Overlay::Analytics(_)) => false,
+            }
             && matches!(
                 self.key_chord_matcher.clone().advance(
                     key_event,
@@ -137,37 +147,54 @@ impl App {
                 crate::keymap::KeyChordMatch::Completed(event)
                     if self.keymap.app.select_transcript.is_pressed(event)
             );
-        if (self
-            .overlay
-            .as_ref()
-            .and_then(Overlay::input_transcript)
-            .is_some_and(|view| view.owns_interaction_key(key_event))
-            || (tui.is_owned_screen()
-                && self.overlay.is_none()
-                && !self.focused_sidebar_chooser(tui)
-                && self.chat_widget.no_modal_or_popup_active()
-                && self.focused_document().map_or_else(
-                    || {
-                        self.transcript_view.owns_interaction_key(key_event)
-                            && (self.transcript_view.has_active_interaction()
-                                || self.backtrack.overlay_preview_active
-                                || crate::transcript_view::JumpTarget::from_key(key_event)
-                                    .is_none())
-                    },
-                    |document| {
-                        document.owns_interaction_key(key_event)
-                            && (!document.allows_tab_shortcut(key_event, &self.keymap)
-                                || crate::transcript_view::JumpTarget::from_key(key_event)
-                                    .is_none())
-                    },
-                )))
+        // Prompt browsing deliberately exposes configured details and pager chords,
+        // including prefixes such as Left or Enter. Search and selection still own
+        // their fixed keys before any chord matching.
+        let browsing_owns_chords = self.backtrack.overlay_preview_active
+            && match &self.overlay {
+                Some(Overlay::Transcript(overlay)) => !overlay.has_active_interaction(),
+                None => {
+                    tui.is_owned_screen()
+                        && !self.focused_sidebar_chooser(tui)
+                        && self.chat_widget.no_modal_or_popup_active()
+                        && !self.transcript_view.has_active_interaction()
+                }
+                Some(Overlay::Static(_) | Overlay::Analytics(_)) => false,
+            };
+        if !browsing_owns_chords
+            && (self
+                .overlay
+                .as_ref()
+                .and_then(Overlay::input_transcript)
+                .is_some_and(|view| view.owns_interaction_key(key_event))
+                || (tui.is_owned_screen()
+                    && self.overlay.is_none()
+                    && !self.focused_sidebar_chooser(tui)
+                    && self.chat_widget.no_modal_or_popup_active()
+                    && self.focused_document().map_or_else(
+                        || {
+                            self.transcript_view.owns_interaction_key(key_event)
+                                && (self.transcript_view.has_active_interaction()
+                                    || self.backtrack.overlay_preview_active
+                                    || self.transcript_view.is_review_browser()
+                                    || self.transcript_view.is_detailed()
+                                    || crate::transcript_view::JumpTarget::from_key(key_event)
+                                        .is_none())
+                        },
+                        |document| {
+                            document.owns_interaction_key(key_event)
+                                && (!document.allows_tab_shortcut(key_event, &self.keymap)
+                                    || crate::transcript_view::JumpTarget::from_key(key_event)
+                                        .is_none())
+                        },
+                    )))
             && !select_entry_chord
             && !select_mode_chord
             && !self.workspace_center_owns_input()
         {
             let close = tui.is_owned_screen()
                 && self.overlay.is_none()
-                && self.transcript_view.is_detailed()
+                && (self.transcript_view.is_review_browser() || self.transcript_view.is_detailed())
                 && !self.transcript_view.has_active_interaction()
                 && !self.backtrack.overlay_preview_active;
             let allowed = |action: crate::keymap::KeymapActionId| {
@@ -431,6 +458,11 @@ impl App {
         if self.backtrack.overlay_preview_active && self.chat_widget.no_modal_or_popup_active() {
             return KeymapContextSet::browsing().with_voice_toggle(&self.keymap);
         }
+        if self.transcript_view.is_review_browser() && self.chat_widget.no_modal_or_popup_active() {
+            return KeymapContextSet::new(KeymapContext::Pager)
+                .with(KeymapContext::Global)
+                .with_voice_toggle(&self.keymap);
+        }
         let voice_available = self.chat_widget.realtime_microphone_shortcut_available()
             || self.voice_owner_thread_id().is_some();
         let contexts = self.chat_widget.keymap_contexts();
@@ -438,16 +470,19 @@ impl App {
             let contexts = contexts
                 .with(KeymapContext::Global)
                 .with(KeymapContext::Chat);
-            let contexts = if self.transcript_view.is_detailed() {
-                contexts.with_transcript_close()
-            } else if self.local_settings.transcript_mode.is_owned()
-                && !self.transcript_view.has_active_interaction()
-                && !contexts.contains(KeymapContext::List)
-            {
-                contexts.with_chat_scroll()
-            } else {
-                contexts
-            };
+            let contexts =
+                if self.transcript_view.is_review_browser() || self.transcript_view.is_detailed() {
+                    contexts.with_transcript_close()
+                } else if self.local_settings.transcript_mode.is_owned()
+                    && !self.transcript_view.has_active_interaction()
+                    && !contexts.contains(KeymapContext::List)
+                    && (self.displayed_docked_agent().is_none()
+                        || !self.chat_widget.parent_controls_input())
+                {
+                    contexts.with_chat_scroll()
+                } else {
+                    contexts
+                };
             if voice_available {
                 contexts.with(KeymapContext::Voice)
             } else {

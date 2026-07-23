@@ -3,10 +3,10 @@
 //! Mutable cells refresh each frame, then share that frame's layout across measurement and paint.
 //! Stable cells also invalidate when animation ticks, syntax themes, or terminal colors change.
 
-use crate::history_cell::ActivityDisclosure;
 use std::sync::Weak;
 
 use super::*;
+use crate::history_cell::ActivityDisclosure;
 
 const MIN_ENTRY_LIMIT: usize = 64;
 // Bound the work of the linear lookup even for exceptionally tall viewports.
@@ -110,6 +110,22 @@ fn cell_content_layout(
             presentation.expanded,
             presentation.bidi_layout,
         )
+    } else if presentation.review {
+        let lines = if cell.as_any().is::<crate::history_cell::ClearScreenHeader>() {
+            // Clearing the conversation does not add content to transcript review.
+            Vec::new()
+        } else if cell.as_any().is::<crate::history_cell::SessionInfoCell>() {
+            // Review has its own fullscreen tips rather than the inline startup tooltip.
+            crate::history_cell::fullscreen_session_lines(
+                cell.as_ref(),
+                width,
+                /*detailed*/ false,
+                HistoryRenderMode::Rich,
+            )
+        } else {
+            cell.display_hyperlink_lines(width)
+        };
+        TextLayout::new(bidi::session_lines(lines, presentation.bidi_layout), width)
     } else {
         let lines = crate::history_cell::fullscreen_session_lines(
             cell.as_ref(),
@@ -166,6 +182,7 @@ pub(super) struct CellPresentation {
     bidi_layout: bool,
     disclosure: bool,
     detailed: bool,
+    review: bool,
     image_protocol: Option<crate::pets::ImageProtocol>,
 }
 
@@ -182,7 +199,10 @@ impl TranscriptView {
         mode: HistoryRenderMode,
     ) -> CellPresentation {
         let ids = cell.activity_ids();
-        let disclosure = !self.detailed && mode == HistoryRenderMode::Rich && !ids.is_empty();
+        let disclosure = !self.is_review_browser()
+            && !self.detailed
+            && mode == HistoryRenderMode::Rich
+            && !ids.is_empty();
         let manually_expanded = self.disclosure.is_expanded(&ids);
         let reveal_image = ids.is_empty() || manually_expanded || self.detailed;
         if manually_expanded {
@@ -197,6 +217,7 @@ impl TranscriptView {
             expanded: disclosure && (full_content || manually_expanded),
             disclosure,
             detailed: full_content,
+            review: !full_content && self.review_mode() == Some(ReviewMode::Review),
             image_protocol: self.rich_image_protocol(mode).filter(|_| reveal_image),
         }
     }

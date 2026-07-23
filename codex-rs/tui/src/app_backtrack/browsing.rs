@@ -17,14 +17,17 @@ impl ThreadView {
         mut overlay: Option<&mut Overlay>,
     ) {
         if let Some(cell_idx) = nth_user_position(&self.transcript_cells, nth_user_message) {
+            let changed = self.backtrack.nth_user_message != nth_user_message;
             self.backtrack.nth_user_message = nth_user_message;
             if let Some(Overlay::Transcript(t)) = overlay.as_deref_mut() {
                 t.set_highlight_cell(Some(cell_idx));
             }
             if overlay.is_none() {
                 self.transcript_view.set_highlight(Some(cell_idx));
-                self.transcript_view
-                    .ensure_entry_visible(&self.transcript_cells, cell_idx);
+                if changed {
+                    self.transcript_view
+                        .ensure_entry_visible(&self.transcript_cells, cell_idx);
+                }
             }
         } else {
             self.backtrack.nth_user_message = usize::MAX;

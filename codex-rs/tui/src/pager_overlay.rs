@@ -79,6 +79,32 @@ impl Overlay {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_review_transcript(
+        cells: Vec<Arc<dyn HistoryCell>>,
+        keymap: PagerKeymap,
+        copy_on_select: bool,
+        mouse_scroll_speed: f64,
+    ) -> Self {
+        Self::new_transcript(
+            cells,
+            keymap,
+            copy_on_select,
+            mouse_scroll_speed,
+            /*bidi_layout*/ false,
+        )
+        .with_review_browser()
+    }
+
+    pub(crate) fn with_review_browser(mut self) -> Self {
+        if let Self::Transcript(transcript) = &mut self {
+            transcript
+                .view
+                .open_review_browser(crate::history_cell::HistoryRenderMode::Rich);
+        }
+        self
+    }
+
     pub(crate) fn new_static_with_lines(
         lines: Vec<Line<'static>>,
         title: String,
