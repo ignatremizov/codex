@@ -32,8 +32,16 @@ impl App {
                 return Ok(true);
             }
             let thread_view = self.thread_views.current_mut();
+            if thread_view
+                .transcript_view
+                .handle_review_key(*key, &thread_view.transcript_cells)
+                .is_some()
+            {
+                tui.frame_requester().schedule_frame();
+                return Ok(true);
+            }
             if self.keymap.pager.find.is_pressed(*key) {
-                self.transcript_view.begin_search();
+                thread_view.transcript_view.begin_search();
             } else if self.keymap.pager.close.is_pressed(*key)
                 || self.keymap.pager.close_transcript.is_pressed(*key)
             {
@@ -48,7 +56,7 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(true);
         }
-        if !self.transcript_view.is_detailed() {
+        if !self.transcript_view.is_review_browser() && !self.transcript_view.is_detailed() {
             return Ok(false);
         }
         if self.keymap.pager.close_transcript.is_pressed(*key) {

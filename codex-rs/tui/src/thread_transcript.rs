@@ -337,18 +337,22 @@ fn item_to_cells(
             cells.push(Arc::new(cell));
         }
         ThreadItemPayload::AgentMessage {
-            id,
             text,
+            phase,
             inter_agent_source: Some(_),
             ..
         } => {
-            cells.push(Arc::new(AgentMarkdownCell::new_with_inline_visualizations(
-                text,
-                cwd.as_path(),
-                inline_visualization_context,
-            )));
+            cells.push(Arc::new(
+                AgentMarkdownCell::new_with_inline_visualizations_and_phase(
+                    text,
+                    cwd,
+                    inline_visualization_context,
+                    phase,
+                ),
+            ));
         }
         ThreadItemPayload::AgentMessage {
+            id,
             text,
             questions,
             phase,
@@ -357,13 +361,13 @@ fn item_to_cells(
             let parsed = parse_assistant_markdown(&text, cwd);
             if !parsed.visible_markdown.trim().is_empty() {
                 cells.push(Arc::new(
-                    AgentMarkdownCell::new_with_inline_visualizations(
+                    AgentMarkdownCell::new_with_inline_visualizations_and_phase(
                         parsed.visible_markdown,
                         cwd,
                         inline_visualization_context,
+                        phase,
                     )
                     .with_completed_item(Some(id))
-                    .with_phase(phase)
                     .with_questions(questions.as_deref().unwrap_or_default()),
                 ));
             }

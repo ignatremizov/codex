@@ -304,6 +304,7 @@ async fn inactive_thread_user_verification_preserves_foreground_stream() -> Resu
                 copy_source,
                 cwd,
                 inline_visualization_context,
+                phase,
                 scrollback_reflow,
                 deferred_history_cell,
                 ..
@@ -311,10 +312,11 @@ async fn inactive_thread_user_verification_preserves_foreground_stream() -> Resu
                 completed_messages.push(source.clone());
                 app.handle_consolidate_agent_message(
                     &mut tui,
-                    history_cell::AgentMarkdownCell::new_with_inline_visualizations(
+                    history_cell::AgentMarkdownCell::new_with_inline_visualizations_and_phase(
                         source,
                         &cwd,
                         inline_visualization_context,
+                        phase,
                     )
                     .with_copy_source(copy_source),
                     emitted_cells,

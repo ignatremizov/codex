@@ -200,6 +200,10 @@ impl ThreadView {
             view.sync_live_tail(transcript_width, active_key, |width| {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             })
+        } else if view.is_review_browser() {
+            view.sync_live_tail(transcript_width, active_key, |width| {
+                chat_widget.active_cell_review_hyperlink_lines(width)
+            })
         } else {
             view.sync_tool_tail(transcript_width, active_key, summary, active, |width| {
                 chat_widget.active_auxiliary_lines(width)
@@ -1374,6 +1378,9 @@ impl App {
         if !tui.is_owned_screen() || self.overlay.is_some() {
             return Ok(false);
         }
+        if matches!(event, TuiEvent::Resize(_)) {
+            self.transcript_view.invalidate_highlight_paint();
+        }
         if matches!(event, TuiEvent::FocusLost)
             && self
                 .chat_widget
@@ -1474,6 +1481,19 @@ impl App {
                 return Ok(false);
             }
         }
+        if let TuiEvent::Key(key) = event
+            && self.transcript_view.review_key_needs_layout(*key)
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(true);
+        }
+        // Do not let the eager input repaint turn an unpainted selection into confirmation.
+        if self.backtrack.overlay_preview_active
+            && !self.transcript_view.has_active_interaction()
+            && matches!(event, TuiEvent::Key(key) if key.code == KeyCode::Enter && key.modifiers.is_empty())
+        {
+            return self.handle_owned_backtrack_event(tui, event);
+        }
         // Raw pastes can arrive as thousands of Char/Enter/Tab events. Honor the composer's
         // paste batching instead of rendering the entire screen before each buffered key.
         // Keys owned by the transcript and non-text keys still need fresh geometry immediately.
@@ -1483,6 +1503,7 @@ impl App {
             && !self.chat_widget.interrupts_acknowledged_steer(*key)
             && (!self.chat_widget.is_in_paste_burst()
                 || self.transcript_view.is_search_editing()
+                || self.transcript_view.is_review_browser()
                 || self.transcript_view.is_activity_focused()
                 || self.transcript_view.owns_interaction_key(*key)
                 || self.backtrack.overlay_preview_active
@@ -1573,8 +1594,10 @@ impl App {
         if let TuiEvent::Key(key) = event
             && !self.transcript_view.has_active_interaction()
             && !self.backtrack.overlay_preview_active
-            && self.transcript_view.is_detailed()
-            && self.keymap.pager.close_transcript.is_pressed(*key)
+            && (self.transcript_view.is_review_browser() || self.transcript_view.is_detailed())
+            && (self.keymap.pager.close_transcript.is_pressed(*key)
+                || (self.transcript_view.is_review_browser()
+                    && self.keymap.pager.close.is_pressed(*key)))
         {
             self.close_transcript_overlay(tui);
             return Ok(true);
@@ -1595,6 +1618,18 @@ impl App {
             })
         ) && self.enter_returns_to_latest()
             && self.transcript_view.can_return_to_latest();
+        if let TuiEvent::Key(key) = event
+            && {
+                let thread_view = self.thread_views.current_mut();
+                thread_view
+                    .transcript_view
+                    .handle_review_key(*key, &thread_view.transcript_cells)
+                    .is_some()
+            }
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(true);
+        }
         if let TuiEvent::Key(key) = event
             && !self.transcript_view.has_active_interaction()
             && chat_scroll.is_none()
@@ -1621,6 +1656,18 @@ impl App {
             return Ok(false);
         }
         let thread_view = self.thread_views.current_mut();
+        if let TuiEvent::Key(key) = event
+            && thread_view.transcript_view.is_review_browser()
+            && !thread_view.transcript_view.has_active_interaction()
+            && thread_view.transcript_view.navigate_pager(
+                *key,
+                &thread_view.transcript_cells,
+                &self.keymap.pager,
+            )
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(true);
+        }
         let was_select_mode = thread_view.transcript_view.is_select_mode();
         let select_exit_key = Self::transcript_select_exit_key(event);
         let action = match event {
@@ -1693,7 +1740,8 @@ impl App {
             }
             if self.reconnect.offline {
                 if let TuiEvent::Key(key) = event
-                    && self.transcript_view.is_detailed()
+                    && (self.transcript_view.is_review_browser()
+                        || self.transcript_view.is_detailed())
                     && self.keymap.pager.close_transcript.is_pressed(*key)
                 {
                     self.close_transcript_overlay(tui);

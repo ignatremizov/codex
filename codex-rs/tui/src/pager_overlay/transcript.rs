@@ -52,6 +52,9 @@ impl Overlay {
         }
     }
 }
+#[cfg(test)]
+#[path = "review_tests.rs"]
+mod review_tests;
 
 impl TranscriptOverlay {
     pub(crate) fn bookmark(&mut self) -> TranscriptBookmark {
@@ -107,11 +110,6 @@ impl TranscriptOverlay {
         if self.is_dot_exchange() {
             body.height = area.height.saturating_sub(self.reply_footer_height());
         } else {
-            let header = Rect::new(area.x, area.y, area.width, area.height.min(/*other*/ 1));
-            Span::from("/ ".repeat(area.width as usize / 2))
-                .dim()
-                .render(header, buf);
-            "/ T R A N S C R I P T".dim().render(header, buf);
             body.y = area.y.saturating_add(/*rhs*/ 1);
             body.height = area.height.saturating_sub(if browsing { 2 } else { 5 });
         }
@@ -128,6 +126,17 @@ impl TranscriptOverlay {
         if let Some(index) = self.pending_highlight.take() {
             self.view.ensure_entry_visible(&self.cells, index);
             self.view.render(self.content_area, buf, &self.cells);
+        }
+        if !self.is_dot_exchange() {
+            let header = Rect::new(area.x, area.y, area.width, area.height.min(/*other*/ 1));
+            if let Some(title) = self.view.review_title(header.width) {
+                title.render(header, buf);
+            } else {
+                Span::from("/ ".repeat(area.width as usize / 2))
+                    .dim()
+                    .render(header, buf);
+                "/ T R A N S C R I P T".dim().render(header, buf);
+            }
         }
         let status = Rect::new(
             area.x,
@@ -519,6 +528,7 @@ impl TranscriptOverlay {
         if self.is_dot_exchange() {
             return;
         }
+        self.view.clear_review_target();
         self.replace_projection(cells);
     }
 
@@ -617,9 +627,27 @@ impl TranscriptOverlay {
     }
 
     pub(crate) fn set_highlight_cell(&mut self, cell: Option<usize>) {
-        self.highlight_cell = cell.filter(|index| *index < self.cells.len());
-        self.pending_highlight = self.highlight_cell;
+        let cell = cell.filter(|index| *index < self.cells.len());
+        if self.highlight_cell != cell {
+            self.pending_highlight = cell;
+        }
+        self.highlight_cell = cell;
         self.view.set_highlight(self.highlight_cell);
+    }
+
+    pub(crate) fn highlighted_content_is_drawn(&self) -> bool {
+        self.pending_highlight.is_none()
+            && self
+                .highlight_cell
+                .is_some_and(|index| self.view.highlighted_content_is_drawn(&self.cells, index))
+    }
+
+    pub(crate) fn invalidate_highlight_paint(&mut self) {
+        self.view.invalidate_highlight_paint();
+    }
+
+    pub(crate) fn review_key_needs_layout(&self, key: KeyEvent) -> bool {
+        self.view.review_key_needs_layout(key)
     }
 
     /// Apply prompt navigation before scrolling, even when both keys precede the next draw.
@@ -641,6 +669,7 @@ impl TranscriptOverlay {
         }
         if !self.view.is_search_editing()
             && !self.view.is_select_mode()
+            && (!self.view.owns_review_key(key) || self.view.has_active_interaction())
             && (!self.view.has_active_interaction() || !self.view.owns_interaction_key(key))
             && self.keymap.find.is_pressed(key)
         {
@@ -649,6 +678,7 @@ impl TranscriptOverlay {
         }
         if !self.view.is_search_editing()
             && !self.view.is_select_mode()
+            && (!self.view.owns_review_key(key) || self.view.has_active_interaction())
             && self.find_transcript.is_pressed(key)
         {
             self.view.begin_search();
@@ -674,14 +704,15 @@ impl TranscriptOverlay {
             }
             return Some(ViewAction::Changed);
         }
-        if self.view.has_active_interaction()
-            && let Some(action) = self.view.handle_key(key, &self.cells)
-        {
-            return Some(action);
+        if self.view.has_active_interaction() {
+            return self.view.handle_key(key, &self.cells);
         }
         if self.keymap.close.is_pressed(key) || self.keymap.close_transcript.is_pressed(key) {
             self.is_done = true;
             return Some(ViewAction::Changed);
+        }
+        if let Some(action) = self.view.handle_review_key(key, &self.cells) {
+            return Some(action);
         }
         if self.view.navigate_pager(key, &self.cells, &self.keymap) {
             return Some(ViewAction::Changed);
@@ -798,6 +829,18 @@ impl TranscriptOverlay {
         let first = Rect::new(area.x, area.y, area.width, /*height*/ 1).intersection(area);
         render_navigation_hints(first, buf, &self.keymap);
         let second = Rect::new(area.x, first.bottom(), area.width, /*height*/ 1).intersection(area);
+        if let Some(footer) = self.view.review_footer(
+            second.width,
+            &self
+                .keymap
+                .close
+                .first()
+                .map(|key| key.display_label())
+                .unwrap_or_default(),
+        ) {
+            Paragraph::new(footer.text).render(second, buf);
+            return;
+        }
         let mut pairs = vec![(
             first_or_empty(&self.keymap, "close", &self.keymap.close),
             "close",

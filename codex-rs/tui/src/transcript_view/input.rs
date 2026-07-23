@@ -256,6 +256,9 @@ impl TranscriptView {
         if key.kind == KeyEventKind::Release {
             return false;
         }
+        if self.owns_review_key(key) {
+            return true;
+        }
         let (code, modifiers) = crate::key_hint::normalize_key_parts(key.code, key.modifiers);
         if START_TRANSCRIPT_SELECTION.is_press(key) || JumpTarget::from_key(key).is_some() {
             return true;
