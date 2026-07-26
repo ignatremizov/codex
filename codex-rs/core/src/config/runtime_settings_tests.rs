@@ -44,6 +44,24 @@ use tempfile::tempdir;
 use toml::Value as TomlValue;
 
 #[tokio::test]
+async fn runtime_config_preserves_approval_timeout_ms() -> anyhow::Result<()> {
+    let from_toml = load_base_toml(tempdir()?.abs(), "approval_timeout_ms = 120000").await?;
+    assert_eq!(from_toml.approval_timeout_ms, Some(120_000));
+    for approval_timeout_ms in [None, Some(0), Some(1), Some(u64::MAX)] {
+        let config = load_base_config(
+            tempdir()?.abs(),
+            ConfigToml {
+                approval_timeout_ms,
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(config.approval_timeout_ms, approval_timeout_ms);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn runtime_config_preserves_zero_user_shell_command_timeout_ms() -> anyhow::Result<()> {
     let toml = "user_shell_command_timeout_ms = 0";
     let parsed: ConfigToml = toml::from_str(toml)?;

@@ -256,14 +256,15 @@ fn windows_local_managed_configuration_ignores_legacy_file_but_detects_requireme
     assert_eq!((legacy_only, with_system_requirements), (false, true));
 }
 
-async fn load_work_profile(codex_home: &Path, base_config: &str) -> io::Result<ConfigLayerStack> {
+async fn load_work_profile(
+    codex_home: &Path,
+    base_config: &str,
+    selected_config: &str,
+) -> io::Result<ConfigLayerStack> {
     std::fs::write(codex_home.join(CONFIG_TOML_FILE), base_config)
         .expect("write default user config");
-    std::fs::write(
-        codex_home.join("work.config.toml"),
-        r#"model = "gpt-work-v2""#,
-    )
-    .expect("write selected user config");
+    std::fs::write(codex_home.join("work.config.toml"), selected_config)
+        .expect("write selected user config");
 
     let mut overrides = LoaderOverrides::without_managed_config_for_tests();
     overrides.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
@@ -307,7 +308,7 @@ async fn profile_v2_rejects_matching_legacy_profile_in_base_user_config(
     conflict: &str,
 ) {
     let tmp = tempdir().expect("tempdir");
-    let err = load_work_profile(tmp.path(), base_config)
+    let err = load_work_profile(tmp.path(), base_config, r#"model = "gpt-work-v2""#)
         .await
         .expect_err("profile-v2 should reject conflicting legacy config");
 
@@ -337,7 +338,21 @@ model = "gpt-main"
 [profiles.dev]
 model = "gpt-dev"
 "#;
-    load_work_profile(tmp.path(), base_config)
+    load_work_profile(tmp.path(), base_config, r#"model = "gpt-work-v2""#)
         .await
         .expect("profile-v2 should allow unrelated legacy profiles in base user config");
+}
+
+#[tokio::test]
+async fn profile_overrides_and_inherits_approval_timeout() -> io::Result<()> {
+    let tmp = tempdir()?;
+    for (profile, expected) in [("approval_timeout_ms = 0\n", 0), ("", 120_000)] {
+        let stack =
+            load_work_profile(tmp.path(), "approval_timeout_ms = 120000\n", profile).await?;
+        assert_eq!(
+            stack.effective_config().get("approval_timeout_ms"),
+            Some(&TomlValue::Integer(expected))
+        );
+    }
+    Ok(())
 }

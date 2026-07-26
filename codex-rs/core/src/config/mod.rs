@@ -733,6 +733,9 @@ pub struct Config {
     /// `None` uses `approvals_reviewer`, including programmatically constructed configs.
     pub requested_approvals_reviewer: Option<ApprovalsReviewer>,
 
+    /// Maximum time to wait for a command approval response.
+    pub approval_timeout_ms: Option<u64>,
+
     /// Model used specifically to decode remote compaction handoff text for display.
     pub remote_compaction_handoff_model: Option<String>,
 
@@ -4341,6 +4344,7 @@ impl Config {
             );
             approval_policy = constrained_approval_policy.value();
         }
+        let approval_timeout_ms = cfg.approval_timeout_ms;
         let web_search_mode = resolve_web_search_mode(&cfg, &features, &constrained_web_search_mode);
         let web_search_config = resolve_web_search_config(&cfg);
         let experimental_request_user_input_enabled =
@@ -4994,6 +4998,7 @@ impl Config {
             approvals_reviewer: constrained_approvals_reviewer.value(),
             requested_approvals_reviewer: requested_approvals_reviewer
                 .filter(|reviewer| *reviewer != constrained_approvals_reviewer.value()),
+            approval_timeout_ms,
             remote_compaction_handoff_model,
             remote_compaction_handoff_fallback_model,
             remote_compaction_handoff_enabled: true,

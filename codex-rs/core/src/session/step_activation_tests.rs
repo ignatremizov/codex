@@ -687,7 +687,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
         },
     );
     submissions
-        .send(Box::new(submission))
+        .send(submission.into())
         .await
         .expect("submit model update");
     lookup.wait_until_blocked().await;
@@ -727,7 +727,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
     ] {
         let (submission, reply) = settings_submission(id, &turn.sub_id, update);
         submissions
-            .send(Box::new(submission))
+            .send(submission.into())
             .await
             .expect("queue update");
         replies.push(reply);

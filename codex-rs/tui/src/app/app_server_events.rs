@@ -927,6 +927,10 @@ impl App {
             // A shared server may deliver a request owned by another client.
             return;
         }
+        // Receipt precedes startup/subagent buffering and any asynchronous metadata lookup.
+        self.threads
+            .pending_app_server_requests
+            .note_request_receipt(request, std::time::Instant::now());
         if let Some((kind, _)) =
             thread_id.and_then(|id| self.threads.temporary_structured_requests.get(&id))
         {

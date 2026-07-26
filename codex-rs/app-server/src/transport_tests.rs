@@ -355,7 +355,8 @@ async fn approval_fields_follow_each_recipient(audience: Audience) {
             thread_id: "thr_123".to_string(),
             turn_id: "turn_123".to_string(),
             item_id: "call_123".to_string(),
-            started_at_ms: 0,
+            started_at_ms: Some(40),
+            expires_at_ms: Some(12_340),
             approval_id: None,
             environment_id: None,
             reason: Some("Need extra read access".to_string()),
@@ -401,6 +402,10 @@ async fn approval_fields_follow_each_recipient(audience: Audience) {
     let stable = serde_json::to_value(stable.try_recv().unwrap().message).unwrap();
     assert_eq!(stable["params"].get("additionalPermissions"), None);
     let experimental = serde_json::to_value(experimental.try_recv().unwrap().message).unwrap();
+    for message in [&stable, &experimental] {
+        assert_eq!(message["params"]["startedAtMs"], json!(40));
+        assert_eq!(message["params"]["expiresAtMs"], json!(12_340));
+    }
     let allowed_path = absolute_path("/tmp/allowed").to_string_lossy().into_owned();
     assert_eq!(
         experimental["params"]["additionalPermissions"],
