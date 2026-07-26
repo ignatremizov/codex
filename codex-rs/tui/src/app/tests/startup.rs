@@ -949,6 +949,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     app.chat_widget.handle_server_request(
         exec_approval_request(thread_id, "turn-1", "next", /*approval_id*/ None),
         /*replay_kind*/ None,
+        /*received_at*/ None,
     );
     let esc = TuiEvent::Key(KeyCode::Esc.into());
     app.handle_tui_event(&mut tui, &mut app_server, esc).await?;
@@ -1010,7 +1011,11 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     let request = exec_approval_request(id, "new-turn", "new-call", /*approval_id*/ None);
     let ledger = &mut app.threads.pending_app_server_requests;
     ledger.note_server_request(&request);
-    widget.handle_server_request(request.clone(), /*replay_kind*/ None);
+    widget.handle_server_request(
+        request.clone(),
+        /*replay_kind*/ None,
+        /*received_at*/ None,
+    );
     app.insert_attached_widget(destination, widget);
     assert!(app.thread_views.switch(destination).is_some());
     app.startup_protected_input_boundary = false;
@@ -1653,7 +1658,8 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
             thread_id: other_thread_id.to_string(),
             turn_id: "turn-1".to_string(),
             item_id: "item-1".to_string(),
-            started_at_ms: 0,
+            started_at_ms: Some(0),
+            expires_at_ms: None,
             approval_id: None,
             environment_id: None,
             reason: None,

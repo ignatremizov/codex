@@ -146,6 +146,7 @@ async fn kitty_physical_ctrl_c_cancels_approval_with_safe_layout_accept_binding(
     app.chat_widget.handle_server_request(
         super::exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None),
         /*replay_kind*/ None,
+        /*received_at*/ None,
     );
     assert!(app.chat_widget.has_active_modal());
     assert!(

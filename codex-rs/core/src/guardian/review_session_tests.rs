@@ -142,8 +142,8 @@ async fn run_review_preserves_evidence_during_parent_compaction() {
                 .cookie_header(&parent_uri),
             Some(http::HeaderValue::from_static("__oailb=original-parent"))
         );
-        let id = submission.id;
-        let SubmissionOp::TurnInput { request, reply, .. } = submission.op else {
+        let id = submission.submission.id;
+        let SubmissionOp::TurnInput { request, reply, .. } = submission.submission.op else {
             panic!("expected reviewer prompt");
         };
         let codex_protocol::turn_input::TurnInput::UserInput { content, .. } = request.input else {
@@ -187,7 +187,7 @@ async fn run_review_preserves_evidence_during_parent_compaction() {
 async fn test_review_session() -> (
     GuardianReviewSession,
     async_channel::Sender<Event>,
-    async_channel::Receiver<Box<Submission>>,
+    async_channel::Receiver<crate::session::command_approval::QueuedSubmission>,
 ) {
     let (session, _turn, _rx) = crate::session::tests::make_session_and_context_with_rx().await;
     let (tx_sub, rx_sub) = async_channel::bounded(4);
@@ -200,11 +200,13 @@ async fn test_review_session() -> (
         GuardianContextMode::Legacy,
     );
     let submission_admission = Arc::clone(&session.submission_admission);
+    let submission_session = Arc::downgrade(&session);
 
     (
         GuardianReviewSession {
             session,
             io: SessionIo {
+                session: submission_session,
                 tx_sub,
                 rx_event,
                 submission_admission,
@@ -731,8 +733,8 @@ async fn run_review_on_reused_session_waits_for_submitted_turn() {
         .await
     });
     let submission = rx_sub.recv().await.expect("guardian submission");
-    let id = submission.id;
-    let SubmissionOp::TurnInput { reply, .. } = submission.op else {
+    let id = submission.submission.id;
+    let SubmissionOp::TurnInput { reply, .. } = submission.submission.op else {
         panic!("expected turn-input submission");
     };
     reply
@@ -799,8 +801,8 @@ async fn run_review_removes_trunk_when_event_stream_is_broken() {
     let review =
         tokio::spawn(async move { run_guardian_review_session(manager_for_review, params).await });
     let submission = rx_sub.recv().await.expect("guardian submission");
-    let id = submission.id;
-    let SubmissionOp::TurnInput { reply, .. } = submission.op else {
+    let id = submission.submission.id;
+    let SubmissionOp::TurnInput { reply, .. } = submission.submission.op else {
         panic!("expected turn-input submission");
     };
     reply
@@ -1240,13 +1242,13 @@ async fn compaction_and_review_submissions_share_execution_observer() {
                 expected_country
             );
         } else {
-            let SubmissionOp::TurnInput { reply, .. } = submission.op else {
+            let SubmissionOp::TurnInput { reply, .. } = submission.submission.op else {
                 panic!("expected review input after compaction");
             };
             reply
                 .send(Ok(TurnInputSubmission::Started {
-                    root_turn_id: submission.id.clone(),
-                    turn_id: submission.id.clone(),
+                    root_turn_id: submission.submission.id.clone(),
+                    turn_id: submission.submission.id.clone(),
                 }))
                 .unwrap();
         }
@@ -1263,7 +1265,7 @@ async fn compaction_and_review_submissions_share_execution_observer() {
             .completed(child_start, start + Duration::from_millis(right));
         events
             .send(turn_complete_event(
-                &submission.id,
+                &submission.submission.id,
                 Some("complete"),
                 /*time_to_first_token_ms*/ None,
             ))

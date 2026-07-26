@@ -2,6 +2,7 @@
 //! A question or permission reply consumes only the matching thread and RPC ID.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::app_command::AppCommand;
 use crate::app_server_approval_conversions::granted_permission_profile_from_request;
@@ -81,6 +82,7 @@ pub(super) struct PendingAppServerRequests {
     permissions_approvals: HashMap<(String, AppServerRequestId), PendingServerRequest>,
     user_inputs: HashMap<(String, AppServerRequestId), PendingUserInputRequest>,
     mcp_requests: HashMap<McpRequestKey, PendingServerRequest>,
+    request_received_at: HashMap<(String, AppServerRequestId), Instant>,
     pub(super) user_verification: super::user_verification_requests::UserVerificationRequests,
 }
 
@@ -105,6 +107,8 @@ impl PendingAppServerRequests {
     /// from thread/resume replay, so it lives until resolved or its owner disconnects.
     pub(super) fn retain_replayable_requests(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.exec_approvals.retain(|(thread, _), _| keep(thread));
+        self.request_received_at
+            .retain(|(thread, _), _| keep(thread));
         self.file_change_approvals
             .retain(|(thread, _), _| keep(thread));
         self.permissions_approvals
@@ -153,10 +157,16 @@ impl PendingAppServerRequests {
                     .approval_id
                     .clone()
                     .unwrap_or_else(|| params.item_id.clone());
-                self.exec_approvals.insert(
+                if let Some(replaced) = self.exec_approvals.insert(
                     (Self::canonical_thread_id(&params.thread_id), approval_id),
                     pending(request_id),
-                );
+                ) && replaced.request_id != *request_id
+                {
+                    self.request_received_at.remove(&(
+                        Self::canonical_thread_id(&params.thread_id),
+                        replaced.request_id,
+                    ));
+                }
                 None
             }
             ServerRequest::FileChangeRequestApproval { request_id, params } => {
@@ -333,6 +343,8 @@ impl PendingAppServerRequests {
                 .exec_approvals
                 .remove(&(thread_id.clone(), id.clone()))
                 .map(|request| {
+                    self.request_received_at
+                        .remove(&(thread_id.clone(), request.request_id.clone()));
                     Ok::<PendingResolution, String>(PendingResolution {
                         request,
                         history: None,
@@ -450,6 +462,8 @@ impl PendingAppServerRequests {
         request_id: &AppServerRequestId,
     ) -> Option<ResolvedThreadAppServerRequest> {
         let thread_id = Self::canonical_thread_id(thread_id);
+        self.request_received_at
+            .remove(&(thread_id.clone(), request_id.clone()));
         if let Some(key) = self.exec_approvals.iter().find_map(|(key, value)| {
             (key.0 == thread_id && &value.request_id == request_id).then(|| key.clone())
         }) {
@@ -512,6 +526,29 @@ impl PendingAppServerRequests {
         }
 
         None
+    }
+
+    pub(super) fn request_received_at(&self, request: &ServerRequest) -> Option<Instant> {
+        let ServerRequest::CommandExecutionRequestApproval { params, .. } = request else {
+            return None;
+        };
+        self.request_received_at
+            .get(&(
+                Self::canonical_thread_id(&params.thread_id),
+                request.id().clone(),
+            ))
+            .copied()
+    }
+
+    pub(super) fn note_request_receipt(&mut self, request: &ServerRequest, received_at: Instant) {
+        if let ServerRequest::CommandExecutionRequestApproval { params, .. } = request {
+            self.request_received_at
+                .entry((
+                    Self::canonical_thread_id(&params.thread_id),
+                    request.id().clone(),
+                ))
+                .or_insert(received_at);
+        }
     }
 
     pub(super) fn contains_server_request(&self, request: &ServerRequest) -> bool {
@@ -634,6 +671,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     #[test]
     fn resolves_exec_approval_through_app_server_request_id() {
@@ -645,7 +683,8 @@ mod tests {
                 thread_id: "thread-1".to_string(),
                 turn_id: "turn-1".to_string(),
                 item_id: "call-1".to_string(),
-                started_at_ms: 0,
+                started_at_ms: Some(0),
+                expires_at_ms: None,
                 approval_id: Some("approval-1".to_string()),
                 environment_id: None,
                 reason: None,
@@ -660,6 +699,7 @@ mod tests {
             },
         };
 
+        pending.note_request_receipt(&request, Instant::now());
         assert_eq!(pending.note_server_request(&request), None);
 
         let resolution = pending
@@ -676,6 +716,7 @@ mod tests {
 
         assert_eq!(resolution.request_id, AppServerRequestId::Integer(41));
         assert_eq!(resolution.result, json!({ "decision": "accept" }));
+        assert!(pending.request_received_at.is_empty());
     }
 
     #[test]
@@ -1063,7 +1104,8 @@ mod tests {
                     thread_id: thread_id.to_ascii_uppercase(),
                     turn_id: "turn-1".to_string(),
                     item_id: "call-1".to_string(),
-                    started_at_ms: 0,
+                    started_at_ms: Some(0),
+                    expires_at_ms: None,
                     approval_id: Some("approval-1".to_string()),
                     environment_id: None,
                     reason: None,

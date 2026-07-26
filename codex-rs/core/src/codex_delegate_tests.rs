@@ -43,6 +43,7 @@ async fn forward_events_filters_private_events_before_blocked_send_is_cancelled(
     let (tx_sub, rx_sub) = bounded(SUBMISSION_CHANNEL_CAPACITY);
     let (_agent_status_tx, agent_status) = watch::channel(AgentStatus::PendingInit);
     let io = Arc::new(SessionIo {
+        session: std::sync::Weak::new(),
         tx_sub,
         submission_admission: Arc::new(crate::session::SubmissionAdmission::default()),
         rx_event: rx_events,
@@ -127,7 +128,7 @@ async fn forward_events_filters_private_events_before_blocked_send_is_cancelled(
 
     let mut ops = Vec::new();
     while let Ok(sub) = rx_sub.try_recv() {
-        ops.push(sub.op);
+        ops.push(sub.submission.op);
     }
     assert!(
         ops.iter()
@@ -147,6 +148,7 @@ async fn forwarded_session_preserves_submission_trace_context() {
     let (_tx_events, rx_events) = bounded(SUBMISSION_CHANNEL_CAPACITY);
     let (_agent_status_tx, agent_status) = watch::channel(AgentStatus::PendingInit);
     let io = Arc::new(SessionIo {
+        session: std::sync::Weak::new(),
         tx_sub,
         submission_admission: Arc::new(crate::session::SubmissionAdmission::default()),
         rx_event: rx_events,
@@ -183,7 +185,7 @@ async fn forwarded_session_preserves_submission_trace_context() {
     assert_eq!("sub-1", forwarded.id);
     assert!(matches!(forwarded.op.as_protocol(), Some(Op::Interrupt)));
     assert_eq!(
-        forwarded.trace,
+        forwarded.submission.trace,
         Some(codex_protocol::protocol::W3cTraceContext {
             traceparent: Some(
                 "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01".to_string(),
@@ -191,9 +193,15 @@ async fn forwarded_session_preserves_submission_trace_context() {
             tracestate: Some("vendor=state".to_string()),
         })
     );
-    assert_eq!(Some("parent-turn".to_string()), forwarded.parent_turn_id);
+    assert_eq!(
+        Some("parent-turn".to_string()),
+        forwarded.submission.parent_turn_id
+    );
 
-    assert_eq!(Some("root-turn".to_string()), forwarded.root_turn_id);
+    assert_eq!(
+        Some("root-turn".to_string()),
+        forwarded.submission.root_turn_id
+    );
     cancel.cancel();
 }
 
@@ -202,6 +210,7 @@ async fn forwarded_session_cancellation_preserves_accepted_rollback() {
     let (tx_sub, rx_sub) = bounded(SUBMISSION_CHANNEL_CAPACITY);
     let (_tx_events, rx_events) = bounded(SUBMISSION_CHANNEL_CAPACITY);
     let io = Arc::new(SessionIo {
+        session: std::sync::Weak::new(),
         tx_sub,
         submission_admission: Arc::new(crate::session::SubmissionAdmission::default()),
         rx_event: rx_events,

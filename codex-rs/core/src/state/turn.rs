@@ -23,6 +23,8 @@ use crate::elicitation::PauseGuard;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInputQueue;
 use crate::session::command_approval::CommandApproval;
+use crate::session::command_approval::CommandApprovalIdentity;
+use crate::session::command_approval::PendingCommandApproval;
 use crate::session::prompts::Prompts;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -126,6 +128,7 @@ pub(crate) struct RunningTask {
 #[derive(Default)]
 pub(crate) struct TurnState {
     pending_approvals: Arc<PendingApprovals>,
+    pub(crate) command_approvals: Arc<CommandApprovals>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
     pub(crate) pending_input: TurnInputQueue,
@@ -153,10 +156,20 @@ impl PendingApproval {
     }
 
     pub(crate) fn validate(&self, decision: ReviewDecision) -> ReviewDecision {
-        if self.kind == codex_protocol::approvals::ExecApprovalKind::HumanCommand
+        Self::validate_decision(self.kind, decision)
+    }
+
+    pub(crate) fn validate_decision(
+        kind: codex_protocol::approvals::ExecApprovalKind,
+        decision: ReviewDecision,
+    ) -> ReviewDecision {
+        if kind == codex_protocol::approvals::ExecApprovalKind::HumanCommand
             && !matches!(
                 decision,
-                ReviewDecision::Approved | ReviewDecision::Denied { .. } | ReviewDecision::Abort
+                ReviewDecision::Approved
+                    | ReviewDecision::Denied { .. }
+                    | ReviewDecision::Abort
+                    | ReviewDecision::TimedOut
             )
         {
             ReviewDecision::denied("Managed command policy requires a one-time human approval.")
@@ -172,56 +185,56 @@ struct RegisteredApproval {
 }
 
 type PendingApprovals = SyncMutex<HashMap<String, RegisteredApproval>>;
+type CommandApprovals = SyncMutex<HashMap<String, PendingCommandApproval>>;
 
-/// Remove the pending approval from its original registry if the caller goes away.
-pub(crate) struct ApprovalPrompt<'a> {
-    approvals: Weak<PendingApprovals>,
-    network_events: Option<&'a async_channel::Sender<Event>>,
-    pub(crate) reply: oneshot::Receiver<(ReviewDecision, CommandApproval)>,
-    turn_id: &'a str,
-    approval_id: &'a str,
+/// Resolution follows the original prompt even when a different turn services its decision.
+/// The waiter invalidates its cell before dropping this exact-registration cleanup guard.
+pub(crate) struct CommandApprovalRegistration {
+    approvals: Weak<CommandApprovals>,
+    identity: CommandApprovalIdentity,
+    network_events: Option<async_channel::Sender<Event>>,
+    turn_id: String,
+    approval_id: String,
 }
 
-impl Drop for ApprovalPrompt<'_> {
+impl Drop for CommandApprovalRegistration {
     fn drop(&mut self) {
-        self.reply.close();
         if let Some(approvals) = self.approvals.upgrade() {
             let mut approvals = approvals.lock().unwrap_or_else(PoisonError::into_inner);
-            // A retry can already have a live waiter under the same command ID.
             if approvals
-                .get(self.approval_id)
-                .is_some_and(|entry| entry.approval.sender.is_closed())
+                .get(&self.approval_id)
+                .is_some_and(|pending| self.identity.matches(pending))
             {
-                approvals.remove(self.approval_id);
+                approvals.remove(&self.approval_id);
             }
         }
-        // The session channel is unbounded. Enqueue resolution before a same-host waiter can prompt.
-        let Some(events) = self.network_events else {
+        // The session channel is unbounded. Resolve before a same-host waiter can prompt.
+        let Some(events) = &self.network_events else {
             return;
         };
         let _ = events.try_send(Event {
-            id: self.turn_id.to_owned(),
+            id: self.turn_id.clone(),
             msg: EventMsg::NetworkApprovalResolved {
-                approval_id: self.approval_id.to_owned(),
+                approval_id: self.approval_id.clone(),
             },
         });
     }
 }
 
 impl TurnState {
-    pub(crate) fn track_prompt<'a>(
+    pub(crate) fn track_command_approval(
         &self,
-        network_events: Option<&'a async_channel::Sender<Event>>,
-        reply: oneshot::Receiver<(ReviewDecision, CommandApproval)>,
-        turn_id: &'a str,
-        approval_id: &'a str,
-    ) -> ApprovalPrompt<'a> {
-        ApprovalPrompt {
-            approvals: Arc::downgrade(&self.pending_approvals),
-            network_events,
-            reply,
-            turn_id,
-            approval_id,
+        network_events: Option<&async_channel::Sender<Event>>,
+        turn_id: &str,
+        approval_id: &str,
+        identity: CommandApprovalIdentity,
+    ) -> CommandApprovalRegistration {
+        CommandApprovalRegistration {
+            approvals: Arc::downgrade(&self.command_approvals),
+            identity,
+            network_events: network_events.cloned(),
+            turn_id: turn_id.to_owned(),
+            approval_id: approval_id.to_owned(),
         }
     }
 
@@ -263,6 +276,10 @@ impl TurnState {
 
     pub(crate) fn clear_pending_waiters(&mut self) {
         self.pending_approvals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.command_approvals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
