@@ -749,7 +749,35 @@ impl Session {
         error: Option<ErrorEvent>,
         publication: impl Future<Output = ()>,
     ) -> bool {
-        let active_turn = self.take_named_active_turn(turn_id, &reason).await;
+        self.abort_turn_with_publication(turn_id, None, reason, error, publication)
+            .await
+    }
+
+    pub(crate) async fn abort_command_approval_turn(
+        self: &Arc<Self>,
+        originating_turn: &Arc<tokio::sync::Mutex<crate::state::TurnState>>,
+        turn_id: &str,
+        publication: impl Future<Output = ()>,
+    ) -> bool {
+        self.abort_turn_with_publication(
+            turn_id,
+            Some(originating_turn),
+            TurnAbortReason::Interrupted,
+            /*error*/ None,
+            publication,
+        )
+        .await
+    }
+
+    async fn abort_turn_with_publication(
+        self: &Arc<Self>,
+        turn_id: &str,
+        origin: Option<&Arc<tokio::sync::Mutex<crate::state::TurnState>>>,
+        reason: TurnAbortReason,
+        error: Option<ErrorEvent>,
+        publication: impl Future<Output = ()>,
+    ) -> bool {
+        let active_turn = self.take_named_active_turn(turn_id, origin, &reason).await;
         let Some(active_turn) = active_turn else {
             publication.await;
             return false;
@@ -763,11 +791,15 @@ impl Session {
     async fn take_named_active_turn(
         &self,
         turn_id: &str,
+        origin: Option<&Arc<tokio::sync::Mutex<crate::state::TurnState>>>,
         reason: &TurnAbortReason,
     ) -> Option<ActiveTurn> {
         let mut active = self.active_turn.lock().await;
-        let turn = &active.as_ref()?.task.as_ref()?.turn_context;
-        if turn.sub_id != turn_id {
+        let owner = active.as_ref()?;
+        let turn = &owner.task.as_ref()?.turn_context;
+        if turn.sub_id != turn_id
+            || origin.is_some_and(|origin| !Arc::ptr_eq(origin, &owner.turn_state))
+        {
             return None;
         }
         if matches!(

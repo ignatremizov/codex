@@ -617,7 +617,7 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
         )
         .await?;
     let prompt = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::ExecApprovalRequest(prompt) if prompt.starts_command() => Some(prompt.clone()),
+        EventMsg::ExecApprovalRequest(prompt) if prompt.call_id == "prompt" => Some(prompt.clone()),
         _ => None,
     })
     .await;
@@ -905,7 +905,10 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
         .await?;
     let decide = async |decision: ReviewDecision| {
         let approval = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::ExecApprovalRequest(prompt) if prompt.starts_command() => {
+            EventMsg::ExecApprovalRequest(prompt)
+                if prompt.network_approval_context.is_none()
+                    && prompt.kind == codex_protocol::approvals::ExecApprovalKind::Command =>
+            {
                 Some(Op::ExecApproval {
                     id: prompt.effective_approval_id(),
                     turn_id: Some(prompt.turn_id.clone()),

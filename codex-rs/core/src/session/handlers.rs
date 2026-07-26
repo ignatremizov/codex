@@ -15,9 +15,12 @@ use tracing::Instrument;
 use tracing::debug_span;
 use tracing::info_span;
 
+use crate::session::command_approval::CommandApprovalClaim;
+use crate::session::command_approval::QueuedSubmission;
 use crate::session::session::Session;
 use crate::session::thread_settings;
 use crate::session::turn_input;
+use codex_protocol::approvals::ExecApprovalKind;
 
 use crate::config::Config;
 use crate::context::ContextualUserFragment;
@@ -31,7 +34,6 @@ use crate::tasks::UserShellCommandTask;
 use crate::tasks::execute_user_shell_command;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use crate::thread_manager::thread_store_error_kind;
-use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
@@ -68,7 +70,7 @@ use tracing::debug;
 use tracing::info;
 use tracing::warn;
 
-type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<Box<Submission>>>>;
+type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<QueuedSubmission>>>;
 
 /// Only the front write is polled. It stays here if another decline or Stop
 /// arrives while we are waiting for it to reach history.
@@ -85,7 +87,7 @@ impl PendingDeclines {
         span: tracing::Span,
     ) {
         let publish = async move {
-            pending.resolve_command(&decision).await;
+            pending.command.resolve(&decision).await;
             pending.reply(decision);
         };
         self.writes.push_back(Box::pin(publish.instrument(span)));
@@ -98,13 +100,10 @@ impl PendingDeclines {
         }
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "claim consecutive declines only while the same turn owns the approval registry"
-    )]
     async fn publish_with_interrupt(
         mut self,
         session: &Arc<Session>,
+        origin: &Arc<tokio::sync::Mutex<crate::state::TurnState>>,
         active_turn_id: &str,
         mut submissions: SubmissionQueue<'_>,
     ) {
@@ -121,32 +120,35 @@ impl PendingDeclines {
             match sub.op.as_protocol() {
                 Some(Op::ExecApproval {
                     id,
-                    turn_id,
                     decision: decision @ ReviewDecision::Denied { .. },
-                }) => {
-                    let active = session.active_turn.lock().await;
-                    let Some(turn) = active.as_ref().filter(|turn| {
-                        turn.task
-                            .as_ref()
-                            .is_some_and(|task| task.turn_context.sub_id == active_turn_id)
-                    }) else {
+                    ..
+                }) if sub
+                    .approval
+                    .as_ref()
+                    .is_some_and(|claim| claim.belongs_to_servicer(origin, active_turn_id)) =>
+                {
+                    let id = id.clone();
+                    let decision = decision.clone();
+                    let span = submission_dispatch_span(sub);
+                    let Some(QueuedSubmission {
+                        submission,
+                        approval: Some(claim),
+                        ..
+                    }) = submissions.next().await
+                    else {
                         break;
                     };
-                    if let Some(pending) = turn.take_pending_approval(id, turn_id.as_deref()).await
+                    if let Some(accepted) = session
+                        .consume_command_approval(&id, &submission.id, claim)
+                        .await
                     {
-                        self.push(pending, decision.clone(), submission_dispatch_span(sub));
+                        drop(accepted.active_guard);
+                        self.push(accepted.pending, decision, span);
                     }
-                    drop(active);
-                    submissions.next().await;
                 }
                 Some(Op::Interrupt) => {
                     if session
-                        .abort_turn_if_active_with_publication(
-                            active_turn_id,
-                            TurnAbortReason::Interrupted,
-                            /*error*/ None,
-                            self.publish(),
-                        )
+                        .abort_command_approval_turn(origin, active_turn_id, self.publish())
                         .instrument(submission_dispatch_span(sub))
                         .await
                     {
@@ -279,68 +281,106 @@ pub async fn resolve_elicitation(
     }
 }
 
-impl Session {
-    /// Claim the prompt before applying a decision that can outlive the requesting execution.
-    pub(crate) async fn resolve_exec_approval(
-        self: &Arc<Self>,
-        approval_id: String,
-        turn_id: Option<String>,
-        decision: ReviewDecision,
-        submissions: Option<SubmissionQueue<'_>>,
-    ) {
-        let Some((mut pending, active_turn_id)) = self
-            .take_pending_approval(&approval_id, turn_id.as_deref())
+/// Propagate a user's exec approval decision to the session.
+/// Also optionally applies an execpolicy amendment.
+#[allow(
+    clippy::await_holding_invalid_type,
+    reason = "the accepted claim excludes turn replacement until policy persistence finishes"
+)]
+async fn resolve_exec_approval(
+    sess: &Arc<Session>,
+    approval_id: String,
+    _turn_id: Option<String>,
+    decision: ReviewDecision,
+    submission_id: &str,
+    claim: Option<CommandApprovalClaim>,
+    submissions: Option<SubmissionQueue<'_>>,
+) {
+    let Some(claim) = claim else {
+        return;
+    };
+    let Some(accepted) = sess
+        .consume_command_approval(&approval_id, submission_id, claim)
+        .await
+    else {
+        return;
+    };
+    // A valid callback does not broaden a managed one-time command grant.
+    let mut pending = accepted.pending;
+    let decision = pending.validate(decision);
+    let amendment_error = if let ReviewDecision::ApprovedExecpolicyAmendment {
+        proposed_execpolicy_amendment,
+    } = &decision
+    {
+        sess.persist_execpolicy_amendment(&accepted.codex_home, proposed_execpolicy_amendment)
             .await
-        else {
-            return;
-        };
-        let decision = pending.validate(decision);
-        if matches!(decision, ReviewDecision::Denied { .. })
-            && let Some(active_turn_id) = active_turn_id.as_ref()
-            && let Some(submissions) = submissions
-        {
-            let mut declines = PendingDeclines::default();
-            declines.push(pending, decision, tracing::Span::current());
-            return declines
-                .publish_with_interrupt(self, active_turn_id, submissions)
-                .await;
-        }
-        if decision == ReviewDecision::Abort {
-            let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {
-                Some(pending.turn_id.clone())
-            } else {
-                active_turn_id
-            };
-            if let Some(turn_id) = turn_id {
-                self.abort_turn_if_active_with_publication(
-                    &turn_id,
-                    TurnAbortReason::Interrupted,
-                    /*error*/ None,
-                    pending.resolve_command(&decision),
-                )
-                .await;
-                pending.reply(decision);
-                return;
-            }
-        }
-        pending.resolve_command(&decision).await;
-        if let ReviewDecision::ApprovedExecpolicyAmendment {
-            proposed_execpolicy_amendment,
-        } = &decision
-            && let Err(err) = self
-                .persist_execpolicy_amendment(proposed_execpolicy_amendment)
-                .await
-        {
-            let message = format!("Failed to apply execpolicy amendment: {err}");
-            tracing::warn!("{message}");
-            self.send_event_raw(Event {
-                id: turn_id.unwrap_or(approval_id),
-                msg: EventMsg::Warning(WarningEvent { message }),
-            })
-            .await;
-        }
-        pending.reply(decision);
+            .err()
+    } else {
+        None
+    };
+    // The accepted claim retains active-turn exclusion through policy persistence.
+    // Release it before event delivery or the exact-origin abort cleanup acquires it again.
+    drop(accepted.active_guard);
+    if let Some(err) = amendment_error {
+        let message = format!("Failed to apply execpolicy amendment: {err}");
+        tracing::warn!("{message}");
+        let warning = EventMsg::Warning(WarningEvent { message });
+        sess.send_event_raw(Event {
+            id: accepted.turn_id.clone(),
+            msg: warning,
+        })
+        .await;
     }
+    if matches!(decision, ReviewDecision::Denied { .. })
+        && let Some(submissions) = submissions
+    {
+        let mut declines = PendingDeclines::default();
+        declines.push(pending, decision, tracing::Span::current());
+        declines
+            .publish_with_interrupt(
+                sess,
+                &accepted.turn,
+                &accepted.servicing_turn_id,
+                submissions,
+            )
+            .await;
+        return;
+    }
+    if decision == ReviewDecision::Abort
+        && (pending.kind != ExecApprovalKind::HumanCommand
+            || accepted.turn_id == accepted.servicing_turn_id)
+    {
+        sess.abort_command_approval_turn(
+            &accepted.turn,
+            &accepted.servicing_turn_id,
+            pending.command.resolve(&decision),
+        )
+        .await;
+    } else {
+        pending.command.resolve(&decision).await;
+    }
+    pending.reply(decision);
+}
+
+#[cfg(test)]
+pub(super) async fn exec_approval(
+    sess: &Arc<Session>,
+    approval_id: String,
+    turn_id: Option<String>,
+    decision: ReviewDecision,
+    submission_id: &str,
+    claim: Option<CommandApprovalClaim>,
+) {
+    resolve_exec_approval(
+        sess,
+        approval_id,
+        turn_id,
+        decision,
+        submission_id,
+        claim,
+        None,
+    )
+    .await;
 }
 
 async fn cancel_patch_approval(sess: &Arc<Session>, id: &str, expected_turn_id: Option<&str>) {
@@ -713,7 +753,7 @@ pub async fn review(
 pub(super) async fn submission_loop(
     sess: Arc<Session>,
     config: Arc<Config>,
-    rx_sub: Receiver<Box<Submission>>,
+    rx_sub: Receiver<QueuedSubmission>,
 ) {
     let submissions = rx_sub.clone().peekable();
     tokio::pin!(submissions);
@@ -730,7 +770,10 @@ pub(super) async fn submission_loop(
         updates.mark_changed();
     }
     loop {
-        let mut sub = tokio::select! {
+        let QueuedSubmission {
+            submission: mut sub,
+            approval,
+        } = tokio::select! {
             biased;
             _ = sess.services.local_agent_runtime.shutdown.cancelled() => {
                 if sess.services.local_agent_runtime.suspension_root().is_some() {
@@ -744,6 +787,7 @@ pub(super) async fn submission_loop(
                         },
                         async {
                             while let Some(sub) = submissions.next().await {
+                                let sub = sub.submission;
                                 if let SubmissionOp::Protocol(op) = sub.op
                                     && let Op::InterAgentCommunication { communication, start_options } = *op
                                     && sub.message_delivery.as_ref().is_some_and(crate::agent_communication::MessageDelivery::awaits_result_write)
@@ -772,7 +816,7 @@ pub(super) async fn submission_loop(
                 continue;
             }
             sub = submissions.next() => match sub {
-                Some(sub) => *sub,
+                Some(sub) => sub,
                 None => break,
             },
             _ = sess.input_queue.pending_work_wake.notified() => {
@@ -1043,10 +1087,13 @@ pub(super) async fn submission_loop(
                     turn_id,
                     decision,
                 } => {
-                    sess.resolve_exec_approval(
+                    resolve_exec_approval(
+                        &sess,
                         approval_id,
                         turn_id,
                         decision,
+                        &sub.id,
+                        approval,
                         Some(submissions.as_mut()),
                     )
                     .await;
