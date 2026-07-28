@@ -69,6 +69,7 @@ fn failed_current_turn_remains_available_to_live_snapshots() {
         &EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-a".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(10),

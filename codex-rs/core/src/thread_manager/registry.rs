@@ -68,6 +68,7 @@ impl ThreadRegistry {
             let services = &thread.session.services;
             services.local_agent_runtime.forget_v2_residency(*id);
             services.mcp_runtime.revoke_ema();
+            thread.session.prepare_for_thread_removal();
         })
     }
 

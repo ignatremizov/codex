@@ -258,8 +258,7 @@ async fn explicit_fork_source_bounds_live_instructions_history_initialization_an
     source.thread.ensure_rollout_materialized().await;
     source.thread.flush_rollout().await.expect("flush source");
     let source_path = source.thread.rollout_path().expect("source rollout");
-    let source_environment =
-        codex_environment_id::RegisteredEnvironmentId::new("source-only");
+    let source_environment = codex_environment_id::RegisteredEnvironmentId::new("source-only");
     let source_model_id_key = serde_json::to_string(&source_environment).expect("model ID key");
     let _ = source
         .thread
@@ -341,7 +340,9 @@ async fn explicit_fork_source_bounds_live_instructions_history_initialization_an
             .await
             .expect("read fork model IDs");
             assert_eq!(
-                model_ids.iter().any(|map| map.keys.contains(&source_model_id_key)),
+                model_ids
+                    .iter()
+                    .any(|map| map.keys.contains(&source_model_id_key)),
                 same_source
             );
             let inherited = fork.thread.session.inherited_instructions().await;
@@ -1616,6 +1617,81 @@ async fn shutdown_all_threads_bounded_submits_shutdown_to_every_thread() {
     assert!(report.submit_failed.is_empty());
     assert!(report.timed_out.is_empty());
     assert!(manager.list_thread_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn exact_thread_removal_preserves_a_replaced_manager_entry() {
+    let temp_dir = tempdir().expect("tempdir");
+    let mut config = test_config().await;
+    config.codex_home = temp_dir.path().join("codex-home").abs();
+    config.cwd = config.codex_home.abs();
+    std::fs::create_dir_all(&config.codex_home).expect("create codex home");
+    let manager = ThreadManager::with_models_provider_and_home_for_tests(
+        CodexAuth::from_api_key("dummy"),
+        config.model_provider.clone(),
+        config.codex_home.to_path_buf(),
+        Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+    );
+    let old = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start old thread");
+    old.thread.ensure_rollout_materialized().await;
+    old.thread.flush_rollout().await.expect("flush old thread");
+    let rollout_path = old
+        .thread
+        .rollout_path()
+        .expect("materialized old thread rollout");
+    old.thread
+        .shutdown_and_wait()
+        .await
+        .expect("shutdown old thread");
+    let removed = manager
+        .remove_thread(&old.thread_id)
+        .await
+        .expect("remove old manager entry");
+    assert!(Arc::ptr_eq(&removed, &old.thread));
+    let replacement = manager
+        .resume_legacy_thread_from_rollout(
+            config,
+            rollout_path,
+            Arc::clone(&manager.state.auth_manager),
+            /*parent_trace*/ None,
+            ClientMcpExtensions::default(),
+        )
+        .await
+        .expect("resume replacement thread");
+    assert_eq!(replacement.thread_id, old.thread_id);
+    assert!(!Arc::ptr_eq(&replacement.thread, &old.thread));
+    assert!(
+        manager
+            .state
+            .remove_thread_if_matches(&old.thread_id, &old.thread)
+            .await
+            .is_none()
+    );
+    assert!(
+        manager
+            .remove_thread_if_matches(&old.thread_id, &old.thread)
+            .await
+            .is_none()
+    );
+    assert!(
+        replacement
+            .thread
+            .session
+            .submission_admission
+            .try_accept_completion_delivery()
+            .is_some()
+    );
+    let current = manager
+        .get_thread(old.thread_id)
+        .await
+        .expect("replacement manager entry");
+    assert!(Arc::ptr_eq(&current, &replacement.thread));
+    let _ = manager
+        .shutdown_all_threads_bounded(Duration::from_secs(10))
+        .await;
 }
 
 #[tokio::test]

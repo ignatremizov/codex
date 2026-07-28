@@ -6,6 +6,7 @@ use crate::protocol::item_builders::build_file_change_end_item;
 use crate::protocol::item_builders::build_item_from_guardian_event;
 use crate::protocol::item_builders::review_output_text;
 use crate::protocol::v2::AgentMessageModeration;
+use crate::protocol::v2::CollabAgentRef;
 use crate::protocol::v2::CollabAgentState;
 use crate::protocol::v2::CollabAgentTool;
 use crate::protocol::v2::CollabAgentToolCallStatus;
@@ -1010,6 +1011,22 @@ impl ThreadHistoryBuilder {
         turn_id: &str,
         item: &codex_protocol::items::TurnItem,
     ) {
+        let is_completion_presentation = item.is_sub_agent_completion_presentation();
+        let turn_exists = self
+            .current_turn
+            .as_ref()
+            .is_some_and(|turn| turn.id == turn_id)
+            || self.turns.iter().any(|turn| turn.id == turn_id);
+        let is_orphaned_standalone_item = is_completion_presentation && !turn_exists;
+        if is_orphaned_standalone_item {
+            self.upsert_inter_agent_item_in_turn_id(
+                turn_id,
+                ThreadItem::untimed(ThreadItemPayload::from(
+                    orphaned_sub_agent_completion_presentation(item),
+                )),
+            );
+            return;
+        }
         if let codex_protocol::items::TurnItem::CommandExecution(command) = item {
             self.non_paginated_exec_history
                 .mark_authoritative(&command.id, turn_id);
@@ -1021,6 +1038,14 @@ impl ThreadHistoryBuilder {
         );
         let should_upsert = match item {
             codex_protocol::items::TurnItem::Plan(plan) => !plan.text.is_empty(),
+            codex_protocol::items::TurnItem::AgentMessage(_) => {
+                is_completion_presentation
+                    && (self
+                        .current_turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.id == turn_id)
+                        || self.turns.iter().any(|turn| turn.id == turn_id))
+            }
             codex_protocol::items::TurnItem::HookPrompt(_)
             | codex_protocol::items::TurnItem::FunctionCallOutput(_)
             | codex_protocol::items::TurnItem::CommandExecution(_)
@@ -1031,7 +1056,6 @@ impl ThreadHistoryBuilder {
             | codex_protocol::items::TurnItem::EnteredReviewMode(_)
             | codex_protocol::items::TurnItem::ExitedReviewMode(_) => true,
             codex_protocol::items::TurnItem::UserMessage(_)
-            | codex_protocol::items::TurnItem::AgentMessage(_)
             | codex_protocol::items::TurnItem::Reasoning(_)
             | codex_protocol::items::TurnItem::WebSearch(_)
             | codex_protocol::items::TurnItem::ImageView(_)
@@ -1341,6 +1365,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: Vec::new(),
             prompt: Some(payload.prompt.clone()),
+            receiver_agents: Vec::new(),
             model: Some(payload.model.clone()),
             reasoning_effort: Some(payload.reasoning_effort.clone()),
             agents_states: HashMap::new(),
@@ -1359,16 +1384,21 @@ impl ThreadHistoryBuilder {
             _ if has_receiver => CollabAgentToolCallStatus::Completed,
             _ => CollabAgentToolCallStatus::Failed,
         };
-        let (receiver_thread_ids, agents_states) = match &payload.new_thread_id {
+        let (receiver_thread_ids, receiver_agents, agents_states) = match &payload.new_thread_id {
             Some(id) => {
                 let receiver_id = id.to_string();
                 let received_status = CollabAgentState::from(payload.status.clone());
                 (
                     vec![receiver_id.clone()],
+                    vec![CollabAgentRef {
+                        thread_id: receiver_id.clone(),
+                        agent_nickname: payload.new_agent_nickname.clone(),
+                        agent_role: payload.new_agent_role.clone(),
+                    }],
                     [(receiver_id, received_status)].into_iter().collect(),
                 )
             }
-            None => (Vec::new(), HashMap::new()),
+            None => (Vec::new(), Vec::new(), HashMap::new()),
         };
         let item = ThreadItemPayload::CollabAgentToolCall {
             id: payload.call_id.clone(),
@@ -1377,6 +1407,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids,
             prompt: Some(payload.prompt.clone()),
+            receiver_agents,
             model: Some(payload.model.clone()),
             reasoning_effort: Some(payload.reasoning_effort.clone()),
             agents_states,
@@ -1396,6 +1427,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![payload.receiver_thread_id.to_string()],
             prompt: Some(payload.prompt.clone()),
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states: HashMap::new(),
@@ -1421,6 +1453,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![receiver_id.clone()],
             prompt: Some(payload.prompt.clone()),
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states: [(receiver_id, received_status)].into_iter().collect(),
@@ -1461,6 +1494,7 @@ impl ThreadHistoryBuilder {
                 .map(ToString::to_string)
                 .collect(),
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states: HashMap::new(),
@@ -1512,6 +1546,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids,
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states,
@@ -1531,6 +1566,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![payload.receiver_thread_id.to_string()],
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states: HashMap::new(),
@@ -1558,6 +1594,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![receiver_id],
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states,
@@ -1577,6 +1614,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![payload.receiver_thread_id.to_string()],
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states: HashMap::new(),
@@ -1607,6 +1645,7 @@ impl ThreadHistoryBuilder {
             sender_thread_id: payload.sender_thread_id.to_string(),
             receiver_thread_ids: vec![receiver_id],
             prompt: None,
+            receiver_agents: Vec::new(),
             model: None,
             reasoning_effort: None,
             agents_states,
@@ -2144,13 +2183,34 @@ impl ThreadHistoryBuilder {
 /// These items get synthetic IDs when reconstructed from compatibility events.
 fn has_idless_legacy_copy(item: &codex_protocol::items::TurnItem) -> bool {
     use codex_protocol::items::TurnItem;
-    matches!(
-        item,
-        TurnItem::UserMessage(_)
-            | TurnItem::AgentMessage(_)
-            | TurnItem::Reasoning(_)
-            | TurnItem::ContextCompaction(_)
-    )
+    // Owned completion messages keep their canonical IDs in both history modes.
+    !item.is_sub_agent_completion_presentation()
+        && matches!(
+            item,
+            TurnItem::UserMessage(_)
+                | TurnItem::AgentMessage(_)
+                | TurnItem::Reasoning(_)
+                | TurnItem::ContextCompaction(_)
+        )
+}
+
+fn orphaned_sub_agent_completion_presentation(
+    item: &codex_protocol::items::TurnItem,
+) -> codex_protocol::items::TurnItem {
+    let mut item = item.clone();
+    if let codex_protocol::items::TurnItem::CollabAgentToolCall(wait) = &mut item {
+        let owned_agent_ids = wait
+            .completion_presentation_agent_ids
+            .clone()
+            .unwrap_or_default();
+        wait.receiver_thread_ids
+            .retain(|id| owned_agent_ids.contains(id));
+        wait.receiver_agents
+            .retain(|agent| owned_agent_ids.contains(&agent.thread_id));
+        wait.agents_states
+            .retain(|id, _| owned_agent_ids.contains(id));
+    }
+    item
 }
 
 fn convert_dynamic_tool_content_items(

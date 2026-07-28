@@ -108,6 +108,14 @@ impl Handler {
         };
 
         let deadline_at_ms = now_unix_timestamp_ms().checked_add(timeout_ms);
+        let presentation_guard = session
+            .services
+            .local_agent_runtime
+            .control(session.session_id())
+            .register_targeted_wait_agent_presentation(
+                session.presentation_id(),
+                receiver_thread_ids.as_slice(),
+            );
         session
             .emit_turn_item_started(
                 &turn,
@@ -126,6 +134,7 @@ impl Handler {
                     model: None,
                     reasoning_effort: None,
                     agents_states: Default::default(),
+                    completion_presentation_agent_ids: None,
                 }),
             )
             .await;
@@ -155,8 +164,9 @@ impl Handler {
                     initial_final_statuses.push((*id, AgentStatus::NotFound));
                 }
                 Err(err) => {
+                    let presentation_commit = presentation_guard.freeze_none();
                     session
-                        .emit_turn_item_completed(
+                        .emit_turn_item_completed_with_primary_delivery(
                             &turn,
                             TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
                                 id: call_id.to_string(),
@@ -170,7 +180,9 @@ impl Handler {
                                 model: None,
                                 reasoning_effort: None,
                                 agents_states: Default::default(),
+                                completion_presentation_agent_ids: None,
                             }),
+                            move || presentation_commit.commit(),
                         )
                         .await;
                     return Err(collab_agent_error(*id, err));
@@ -217,6 +229,10 @@ impl Handler {
         statuses_by_id.retain(|id, status| {
             target_by_thread_id.contains_key(id) && !matches!(status, AgentStatus::NotFound)
         });
+        let presentation_commit =
+            presentation_guard.freeze_for_children(statuses_by_id.keys().copied());
+        let completion_presentation_agent_ids =
+            presentation_commit.completion_presentation_agent_ids();
         let result = WaitAgentResult {
             status: statuses
                 .into_iter()
@@ -229,7 +245,7 @@ impl Handler {
         };
 
         session
-            .emit_turn_item_completed(
+            .emit_turn_item_completed_with_primary_delivery(
                 &turn,
                 TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
                     id: call_id.into(),
@@ -243,7 +259,9 @@ impl Handler {
                     model: None,
                     reasoning_effort: None,
                     agents_states: statuses_by_id,
+                    completion_presentation_agent_ids,
                 }),
+                move || presentation_commit.commit(),
             )
             .await;
 

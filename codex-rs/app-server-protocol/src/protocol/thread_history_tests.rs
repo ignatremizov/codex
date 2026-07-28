@@ -16,6 +16,8 @@ use codex_extension_items::image_generation::ImageGenerationInputImage;
 use codex_extension_items::sleep::SleepItem as CoreSleepItem;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
+use codex_protocol::items::AgentMessageContent as CoreAgentMessageContent;
+use codex_protocol::items::AgentMessageItem as CoreAgentMessageItem;
 use codex_protocol::items::CommandExecutionItem as CoreCommandExecutionItem;
 use codex_protocol::items::CommandExecutionStatus as CoreCommandExecutionStatus;
 use codex_protocol::items::ContextCompactionItem;
@@ -67,6 +69,185 @@ use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
+
+#[test]
+fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items() {
+    let owner = ThreadId::new();
+    let other = ThreadId::new();
+    let parent = ThreadId::new();
+    let completion = CoreTurnItem::AgentMessage(
+        codex_protocol::protocol::sub_agent_completion_item(
+            "/root/worker",
+            &AgentStatus::Completed(Some("done".into())),
+        )
+        .expect("terminal completion"),
+    );
+    let wait = codex_protocol::items::CollabAgentToolCallItem {
+        id: "wait-completion".into(),
+        deadline_at_ms: None,
+        tool: codex_protocol::items::CollabAgentTool::Wait,
+        status: codex_protocol::items::CollabAgentToolCallStatus::Completed,
+        sender_thread_id: parent,
+        receiver_thread_ids: vec![owner, other],
+        receiver_agents: vec![
+            codex_protocol::protocol::CollabAgentRef {
+                thread_id: owner,
+                agent_nickname: Some("Worker".into()),
+                agent_role: None,
+            },
+            codex_protocol::protocol::CollabAgentRef {
+                thread_id: other,
+                agent_nickname: Some("Other".into()),
+                agent_role: None,
+            },
+        ],
+        prompt: None,
+        model: None,
+        reasoning_effort: None,
+        agents_states: HashMap::from([
+            (owner, AgentStatus::Completed(Some("owned result".into()))),
+            (other, AgentStatus::Completed(Some("unowned result".into()))),
+        ]),
+        completion_presentation_agent_ids: Some(vec![owner]),
+    };
+    let mut expected_wait = wait.clone();
+    expected_wait.receiver_thread_ids = vec![owner];
+    expected_wait.receiver_agents.truncate(/*len*/ 1);
+    expected_wait.agents_states =
+        HashMap::from([(owner, AgentStatus::Completed(Some("owned result".into())))]);
+
+    for started_at_ms in [None, Some(10_000)] {
+        for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+            for (item, expected_payload) in [
+                (
+                    completion.clone(),
+                    ThreadItemPayload::from(completion.clone()),
+                ),
+                (
+                    CoreTurnItem::CollabAgentToolCall(wait.clone()),
+                    ThreadItemPayload::from(CoreTurnItem::CollabAgentToolCall(
+                        expected_wait.clone(),
+                    )),
+                ),
+            ] {
+                let expected_item = ThreadItem {
+                    payload: expected_payload,
+                    started_at_ms,
+                    completed_at_ms: Some(11_000),
+                };
+                let mut builder = ThreadHistoryBuilder::new();
+                builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
+                    turn_attribution: None,
+                    turn_id: "turn-a".into(),
+                    client_turn_id: None,
+                    root_turn_id: None,
+                    trace_id: None,
+                    started_at: Some(10),
+                    model_context_window: None,
+                    collaboration_mode_kind: Default::default(),
+                }));
+                let mut expected_active = builder.active_turn_snapshot().expect("active turn");
+                let changes = builder.handle_event_for_history_mode_with_changes(
+                    &EventMsg::ItemCompleted(ItemCompletedEvent {
+                        content_token_count: None,
+                        thread_id: parent,
+                        turn_id: "orphan-b".into(),
+                        item,
+                        started_at_ms,
+                        completed_at_ms: 11_000,
+                    }),
+                    mode,
+                );
+                assert_eq!(
+                    changes.changed_items,
+                    vec![ThreadHistoryItemChange {
+                        turn_id: "orphan-b".into(),
+                        item: expected_item.clone(),
+                    }],
+                );
+                assert_eq!(
+                    builder.active_turn_snapshot(),
+                    Some(expected_active.clone())
+                );
+
+                let (following_event, following_id, following_completed_at_ms) = match mode {
+                    ThreadHistoryMode::Legacy => (
+                        EventMsg::AgentMessage(AgentMessageEvent {
+                            moderation: None,
+                            message: "Parent continues".into(),
+                            phase: Some(CoreMessagePhase::Commentary),
+                            memory_citation: None,
+                            delivery: None,
+                            questions: None,
+                        }),
+                        "item-1",
+                        None,
+                    ),
+                    ThreadHistoryMode::Paginated => (
+                        EventMsg::ItemCompleted(ItemCompletedEvent {
+                            content_token_count: None,
+                            thread_id: parent,
+                            turn_id: "turn-a".into(),
+                            item: CoreTurnItem::AgentMessage(CoreAgentMessageItem {
+                                moderation: None,
+                                id: "parent-continues".into(),
+                                content: vec![CoreAgentMessageContent::Text {
+                                    text: "Parent continues".into(),
+                                }],
+                                phase: Some(CoreMessagePhase::Commentary),
+                                memory_citation: None,
+                                delivery: None,
+                                questions: None,
+                                sub_agent_completion: None,
+                            }),
+                            started_at_ms: None,
+                            completed_at_ms: 12_000,
+                        }),
+                        "parent-continues",
+                        Some(12_000),
+                    ),
+                };
+                builder.handle_event_for_history_mode(&following_event, mode);
+                expected_active.items.push(ThreadItem {
+                    payload: ThreadItemPayload::AgentMessage {
+                        moderation: None,
+                        id: following_id.into(),
+                        text: "Parent continues".into(),
+                        inter_agent_source: None,
+                        phase: Some(CoreMessagePhase::Commentary),
+                        memory_citation: None,
+                        delivery: None,
+                        questions: None,
+                    },
+                    started_at_ms: None,
+                    completed_at_ms: following_completed_at_ms,
+                });
+                assert_eq!(
+                    builder.active_turn_snapshot(),
+                    Some(expected_active.clone())
+                );
+                assert_eq!(
+                    builder.finish(),
+                    vec![
+                        Turn {
+                            client_turn_id: None,
+                            root_turn_id: None,
+                            id: "orphan-b".into(),
+                            items: vec![expected_item],
+                            items_view: TurnItemsView::Full,
+                            status: TurnStatus::Completed,
+                            error: None,
+                            started_at: None,
+                            completed_at: None,
+                            duration_ms: None,
+                        },
+                        expected_active,
+                    ],
+                );
+            }
+        }
+    }
+}
 
 fn turn_started(turn_id: &str) -> EventMsg {
     EventMsg::TurnStarted(TurnStartedEvent {
@@ -2324,6 +2505,7 @@ fn live_paginated_turn_releases_superseded_agent_text() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                sub_agent_completion: None,
             }),
             started_at_ms: None,
             completed_at_ms: 1,
@@ -2844,6 +3026,7 @@ fn reconstructs_collab_resume_end_item() {
             status: CollabAgentToolCallStatus::Completed,
             sender_thread_id: "00000000-0000-0000-0000-000000000001".into(),
             receiver_thread_ids: vec!["00000000-0000-0000-0000-000000000002".into()],
+            receiver_agents: Vec::new(),
             prompt: None,
             model: None,
             reasoning_effort: None,
@@ -2897,6 +3080,11 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
             status: CollabAgentToolCallStatus::Completed,
             sender_thread_id: "00000000-0000-0000-0000-000000000001".into(),
             receiver_thread_ids: vec!["00000000-0000-0000-0000-000000000002".into()],
+            receiver_agents: vec![CollabAgentRef {
+                thread_id: spawned_thread_id.to_string(),
+                agent_nickname: Some("Scout".into()),
+                agent_role: Some("explorer".into()),
+            }],
             prompt: Some("inspect the repo".into()),
             model: Some("gpt-5.4-mini".into()),
             reasoning_effort: Some(codex_protocol::openai_models::ReasoningEffort::Medium),
@@ -2962,6 +3150,7 @@ fn reconstructs_interrupted_send_input_as_completed_collab_call() {
             status: CollabAgentToolCallStatus::Completed,
             sender_thread_id: sender.to_string(),
             receiver_thread_ids: vec![receiver.to_string()],
+            receiver_agents: Vec::new(),
             prompt: Some("new task".into()),
             model: None,
             reasoning_effort: None,
@@ -3217,6 +3406,7 @@ fn legacy_wait_end_preserves_canonical_failure() {
             model: None,
             reasoning_effort: None,
             agents_states: HashMap::new(),
+            completion_presentation_agent_ids: None,
         }),
         started_at_ms: None,
         completed_at_ms: 1,
