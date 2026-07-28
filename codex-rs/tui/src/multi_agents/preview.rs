@@ -258,7 +258,18 @@ pub(super) fn wait_complete_agent_lines(
     status: &CollabAgentState,
     agent_response_preview_lines: usize,
 ) -> Vec<CollabDetail> {
-    let mut heading = agent_label_line(agent_label(thread_id, metadata));
+    completion_agent_lines(
+        agent_label_line(agent_label(thread_id, metadata)),
+        status,
+        agent_response_preview_lines,
+    )
+}
+
+pub(super) fn completion_agent_lines(
+    mut heading: HyperlinkLine,
+    status: &CollabAgentState,
+    agent_response_preview_lines: usize,
+) -> Vec<CollabDetail> {
     heading.line.push_span(Span::from(": ").dim());
     heading
         .line

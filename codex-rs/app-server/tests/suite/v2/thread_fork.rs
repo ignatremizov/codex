@@ -1448,6 +1448,7 @@ async fn thread_fork_borrows_runtime_and_goals_only_from_the_actual_source(
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: unfinished_turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,

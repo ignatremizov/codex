@@ -98,6 +98,7 @@ async fn agent_mail_clears_native_realtime_origin() {
     use codex_protocol::protocol::InterAgentCommunication;
 
     let (session, turn) = make_session_and_context().await;
+    let session = Arc::new(session);
     InputOrigin::Accepted(NativeRealtimeOrigin::Voice {
         media_call_id: "rtc_a".to_owned(),
     })

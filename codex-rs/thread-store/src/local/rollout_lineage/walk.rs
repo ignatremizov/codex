@@ -111,6 +111,10 @@ impl<'a> LineageWalk<'a> {
         Ok(&self.segments)
     }
 
+    pub(in crate::local) fn resolved_segments(&self) -> &[RolloutLineageSegment] {
+        &self.segments
+    }
+
     /// Returns the segment at the given depth from the leaf and all newer segments.
     pub(in crate::local) async fn at_depth(
         &mut self,

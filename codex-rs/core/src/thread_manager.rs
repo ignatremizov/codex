@@ -2463,9 +2463,7 @@ impl ThreadManagerState {
             .get(thread_id)
             .is_some_and(|thread| Arc::ptr_eq(thread, expected))
         {
-            threads.remove(thread_id).inspect(|thread| {
-                thread.session.services.mcp_runtime.revoke_ema();
-            })
+            ThreadRegistry::remove(&mut threads, thread_id)
         } else {
             None
         }

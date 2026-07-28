@@ -53,6 +53,7 @@ pub(crate) struct AgentCommunicationContext {
 }
 
 impl AgentCommunicationContext {
+    #[cfg(test)]
     pub(crate) fn new(kind: AgentCommunicationKind, sender_thread_id: ThreadId) -> Self {
         Self {
             kind,

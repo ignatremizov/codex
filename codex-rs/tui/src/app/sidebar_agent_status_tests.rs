@@ -62,6 +62,7 @@ fn idle_preserves_explicit_outcome_until_new_work() {
             status: codex_app_server_protocol::CollabAgentToolCallStatus::Completed,
             sender_thread_id: ThreadId::new().to_string(),
             receiver_thread_ids: vec![id.to_string()],
+            receiver_agents: Vec::new(),
             prompt: None,
             model: None,
             reasoning_effort: None,

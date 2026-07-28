@@ -137,8 +137,11 @@ pub trait AgentControl: Send + Sync {
     fn record_usage(&self, usage: Option<TokenUsage>, hook_units: f64)
     -> BoxFuture<'_, Result<()>>;
 
-    /// Report completion activity and deliver results according to the worker's version.
-    /// V3 workers send successful results explicitly. Local delivery is best effort.
+    /// Report a terminal result through the selected controller. Local controllers emit
+    /// best-effort initiator activity; exact-session completion publication is owned by the
+    /// reporting Session's separately admitted capability, not reconstructed by this hook.
+    /// Host implementations retain this notification without receiving private delivery tokens.
+    /// V3 workers send successful results explicitly.
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,

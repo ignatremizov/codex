@@ -827,12 +827,12 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
     app.primary_thread_id = Some(root);
 
     let call = |id: &str, tool, status| ThreadItemPayload::CollabAgentToolCall {
-        lifecycle: None,
         id: id.to_string(),
         tool,
         status,
         sender_thread_id: root.to_string(),
         receiver_thread_ids: vec![receiver_thread_id.to_string()],
+        receiver_agents: Vec::new(),
         prompt: None,
         model: None,
         reasoning_effort: None,

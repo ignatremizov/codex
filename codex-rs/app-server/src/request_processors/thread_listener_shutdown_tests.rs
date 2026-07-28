@@ -39,7 +39,7 @@ use std::collections::HashSet;
 use test_case::test_case;
 use tokio::sync::mpsc;
 
-pub(super) async fn test_processor(
+pub(in crate::request_processors) async fn test_processor(
     test: &TestCodex,
 ) -> Result<(ThreadRequestProcessor, mpsc::Receiver<OutgoingEnvelope>)> {
     let config = Arc::new(test.config.clone());
@@ -750,6 +750,7 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
         processor.pending_thread_unloads.clone(),
         processor.thread_state_manager.clone(),
         processor.thread_watch_manager.clone(),
+        processor.thread_list_state_permit.clone(),
         processor.skills_watcher.clone(),
         /*turn_cost_worker*/ None,
     );
