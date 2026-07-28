@@ -1338,6 +1338,7 @@ mod thread_processor_behavior_tests {
                 outgoing: outgoing.clone(),
                 pending_thread_unloads: Default::default(),
                 thread_watch_manager: thread_watch_manager.clone(),
+                thread_list_state_permit: Arc::new(ThreadListState::default()),
                 codex_home: test.config.codex_home.to_path_buf(),
                 skills_watcher: skills_watcher.clone(),
                 turn_cost_worker: None,

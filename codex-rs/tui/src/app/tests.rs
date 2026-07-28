@@ -2387,6 +2387,48 @@ async fn token_usage_update_refreshes_status_line_with_runtime_context_window() 
 }
 
 #[tokio::test]
+async fn collab_receiver_notification_caches_thread_without_app_server_read() {
+    let mut app = make_test_app().await;
+    let receiver_thread_id =
+        ThreadId::from_string("00000000-0000-0000-0000-000000000123").expect("valid thread id");
+
+    app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
+        ServerNotification::ItemStarted(ItemStartedNotification::new(
+            ThreadId::new().to_string(),
+            "turn-1".to_string(),
+            ThreadItemPayload::CollabAgentToolCall {
+                id: "wait-1".to_string(),
+                tool: codex_app_server_protocol::CollabAgentTool::Wait,
+                status: codex_app_server_protocol::CollabAgentToolCallStatus::InProgress,
+                sender_thread_id: ThreadId::new().to_string(),
+                receiver_thread_ids: vec![receiver_thread_id.to_string()],
+                receiver_agents: vec![codex_app_server_protocol::CollabAgentRef {
+                    thread_id: receiver_thread_id.to_string(),
+                    agent_nickname: Some("Parfit".to_string()),
+                    agent_role: Some("reviewer".to_string()),
+                }],
+                prompt: None,
+                model: None,
+                reasoning_effort: None,
+                agents_states: HashMap::new(),
+            },
+            /*started_at_ms*/ 0,
+        )),
+    )));
+
+    assert_eq!(
+        app.agent_navigation.get(&receiver_thread_id),
+        Some(&AgentPickerThreadEntry {
+            agent_nickname: Some("Parfit".to_string()),
+            agent_role: Some("reviewer".to_string()),
+            agent_path: None,
+            is_running: false,
+            is_closed: false,
+        })
+    );
+}
+
+#[tokio::test]
 async fn collab_receiver_notification_does_not_cache_not_found_thread() {
     let mut app = make_test_app().await;
     let receiver_thread_id =
@@ -2403,6 +2445,7 @@ async fn collab_receiver_notification_does_not_cache_not_found_thread() {
                     status: codex_app_server_protocol::CollabAgentToolCallStatus::Failed,
                     sender_thread_id: ThreadId::new().to_string(),
                     receiver_thread_ids: vec![receiver_thread_id.to_string()],
+                    receiver_agents: Vec::new(),
                     prompt: Some("hello".to_string()),
                     model: None,
                     reasoning_effort: None,
@@ -12522,6 +12565,7 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
                                 codex_app_server_protocol::CollabAgentToolCallStatus::InProgress,
                             sender_thread_id: ThreadId::new().to_string(),
                             receiver_thread_ids: vec![receiver_thread_id.to_string()],
+                            receiver_agents: Vec::new(),
                             prompt: None,
                             model: None,
                             reasoning_effort: None,

@@ -256,6 +256,9 @@ impl ThreadStore for HostedClockStore {
     }
 
     delegate_store_methods! {
+        fn append_completion_items_and_flush(params: AppendThreadItemsParams) -> ();
+        fn load_sub_agent_completion_context_item(params: codex_thread_store::LoadSubAgentCompletionContextItemParams) -> Option<codex_protocol::models::ResponseItem>;
+        fn load_sub_agent_completion_presentation(params: codex_thread_store::LoadSubAgentCompletionPresentationParams) -> codex_thread_store::StoredSubAgentCompletionPresentation;
         fn read_thread(params: ReadThreadParams) -> StoredThread;
         fn resume_thread(params: ResumeThreadParams) -> Arc<Vec<RolloutItem>>;
         fn create_thread(params: CreateThreadParams) -> ();

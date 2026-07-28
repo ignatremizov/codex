@@ -129,7 +129,7 @@ impl ProposedCommand {
         self.item.status = status;
         let event = self
             .session
-            .prepare_item_completed(
+            .prepare_turn_item_completed_event(
                 &self.turn,
                 TurnItem::CommandExecution(self.item),
                 /*content_token_count*/ None,

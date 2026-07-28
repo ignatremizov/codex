@@ -194,7 +194,7 @@ LEFT JOIN thread_items AS final_agent
                     } else {
                         Vec::new()
                     };
-                    let mut turn = stored_turn_row(row)?;
+                    let mut turn = stored_turn_row(segment.rollout_id(), row)?;
                     turn.summary_items = summary_items;
                     Ok(turn)
                 })
