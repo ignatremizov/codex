@@ -120,15 +120,29 @@ impl AgentControl for LocalAgentControl {
                 mut start_options,
             } = request;
             let target = self.resolve_target(caller, &target)?;
+            let version = self
+                .runtime
+                .upgrade()?
+                .get_thread(caller)
+                .await?
+                .multi_agent_version();
             let (metadata, submission_id) = match input {
                 AgentInput::UserInput(input) => {
                     let receiver = self.get_agent_metadata(target);
-                    let _residency_pin = if receiver.is_some() {
-                        self.ensure_v2_agent_loaded(resume_config, target, /*parent*/ None)
-                            .await?
+                    let _residency_pin = if receiver.is_some()
+                        && version.is_some_and(MultiAgentVersion::uses_v2_runtime)
+                    {
+                        if version == Some(MultiAgentVersion::V3) {
+                            self.ensure_v3_agent_loaded(resume_config, target, /*parent*/ None)
+                                .await?
+                        } else {
+                            self.ensure_v2_agent_loaded(resume_config, target, /*parent*/ None)
+                                .await?
+                        }
                     } else {
                         None
                     };
+                    let receiver = self.get_agent_metadata(target);
                     let submission_id = self.send_input(target, input, start_options).await?;
                     (receiver.unwrap_or_default(), submission_id)
                 }
@@ -164,8 +178,13 @@ impl AgentControl for LocalAgentControl {
                         || (self.runtime.upgrade()?.get_thread(target).await.is_err()
                             && self.runtime.registry.evicted_environments(target).is_none())
                     {
-                        self.ensure_v2_agent_loaded(resume_config, target, /*parent*/ None)
-                            .await?
+                        if version == Some(MultiAgentVersion::V3) {
+                            self.ensure_v3_agent_loaded(resume_config, target, /*parent*/ None)
+                                .await?
+                        } else {
+                            self.ensure_v2_agent_loaded(resume_config, target, /*parent*/ None)
+                                .await?
+                        }
                     } else {
                         None
                     };
@@ -213,9 +232,15 @@ impl AgentControl for LocalAgentControl {
         Box::pin(async move {
             let parent = self.runtime.upgrade()?.get_thread(parent).await?;
             let config = parent.session.get_config().await.as_ref().clone();
-            self.ensure_v2_agent_loaded(config, child, Some(parent))
-                .await
-                .map(drop)
+            if parent.multi_agent_version() == Some(MultiAgentVersion::V3) {
+                self.ensure_v3_agent_loaded(config, child, Some(parent))
+                    .await
+                    .map(drop)
+            } else {
+                self.ensure_v2_agent_loaded(config, child, Some(parent))
+                    .await
+                    .map(drop)
+            }
         })
     }
 

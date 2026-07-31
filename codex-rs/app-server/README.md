@@ -647,12 +647,8 @@ Direct input still requires ordinary turn validation, an active turn for steerin
 the managed provider checks. Queueing via app-server for an unloaded spawned child
 requires resuming that child first.
 
-Stored V1 and V2 children can be resumed directly without first loading their parent. Cold resume
-applies caller configuration overrides under the ordinary config and permission rules.
-Overrides do not replace a loaded session that has subscribers or is running. An idle
-session without subscribers can be replaced only after its shutdown completes.
-Parent-driven follow-up tasks retain their separate inherited-instruction and role
-configuration behavior.
+Stored V1 children can be resumed directly without first loading their parent.
+Persisted V2 children can be resumed through their live owning control only when the direct parent is loaded and its ownership identity matches the recorded spawn edge. An absent or mismatched owner fails recoverably; resume does not create a detached fallback control. Generic `thread/resume` continues to accept stored child IDs and paths. Restored V2 children retain their recorded model, provider and reasoning settings; explicit developer instructions and workspace overrides follow the owner, role and permission rules described in [agent restoration lifecycle](../../docs/agent-restoration.md). Loaded sessions with subscribers or active work are not replaced; an idle session without subscribers can be replaced only after shutdown completes. Parent-driven follow-up tasks retain their separate inherited-instruction and role configuration behavior.
 
 On native V2 and V3 workers, `thread/inject_items` accepts only typed native agent mail.
 Direct user turns use the ordinary user input APIs.
