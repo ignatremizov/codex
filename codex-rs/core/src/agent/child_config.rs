@@ -178,6 +178,7 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
         .cloned();
     config.model_reasoning_summary = Some(turn.reasoning_summary());
     config.developer_instructions = inherited_developer_instructions(turn);
+    config.developer_instructions_explicit = false;
     apply_spawn_agent_runtime_overrides(&mut config, turn)?;
 
     Ok(config)

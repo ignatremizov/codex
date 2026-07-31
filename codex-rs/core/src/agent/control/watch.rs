@@ -1,12 +1,13 @@
 //! Exposes local status changes as shared agent snapshots instead of Tokio receivers.
 //! Subscriptions retain no runtime handle and preserve the watch channel's coalescing.
 
+#![cfg(test)]
+
 use super::LocalAgentControl;
 use crate::CodexThread;
 use crate::agent::api::AgentInfo;
 use crate::agent::types::LiveAgent;
 use codex_protocol::ThreadId;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use futures::StreamExt;
 use futures::stream;
@@ -25,17 +26,6 @@ impl LocalAgentControl {
         let manager = self.runtime.upgrade()?;
         let thread = manager.get_thread(agent_id).await?;
         Ok(self.subscribe_thread_status(thread).await)
-    }
-
-    pub(crate) async fn owned_live_thread(
-        &self,
-        agent_id: ThreadId,
-    ) -> CodexResult<Arc<CodexThread>> {
-        let thread = self.runtime.upgrade()?.get_thread(agent_id).await?;
-        if thread.session.session_id() != self.session_id() {
-            return Err(CodexErr::ThreadNotFound(agent_id));
-        }
-        Ok(thread)
     }
 
     pub(crate) async fn subscribe_thread_status(

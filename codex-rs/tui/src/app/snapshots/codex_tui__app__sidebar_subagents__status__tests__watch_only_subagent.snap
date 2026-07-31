@@ -12,13 +12,13 @@ expression: "crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
   /status - show current session configuration                                                                         │› Review result
   /permissions - choose what Codex is allowed to do                                                                    │
   /model - choose what model and reasoning effort to use                                                               │
-  /review - review any changes and find issues                                                                         │• Agent thread [agent id] could
-                                                                                                                       │not be resumed live. Replaying saved transcript.
+  /review - review any changes and find issues                                                                         │• Agent thread [agent id] is
+                                                                                                                       │closed. Replaying saved transcript.
 • Started `/root/reviewer`                                                                                             │
                                                                                                                        │
                                                                                                                        │
                                                                                                                        │
 ›                                                                                                                      │
                                                                                                                        │
-  GPT-6.2-Sol default · /tmp/project                                                                                   │
+  gpt-6.2-sol default · /tmp/project                                                                                   │
                                                                                                                        │↑/↓ read · f3 find · ⌃x [ select

@@ -316,6 +316,7 @@ mod thread_links;
 mod thread_open;
 use thread_open::ThreadOpenState;
 mod thread_replay_processes;
+mod thread_resume;
 mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
