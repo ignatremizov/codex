@@ -9,6 +9,7 @@ use crate::config::AgentRoleConfig;
 use crate::config::DEFAULT_AGENT_MAX_DEPTH;
 use crate::config::MultiAgentMessageDelivery;
 use crate::config::PermissionProfileSnapshot;
+use crate::context::SubagentNotification;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::TurnEnvironmentState;
@@ -24,6 +25,7 @@ use crate::session::tests::update_selected_settings_for_test;
 use crate::session::tests::update_turn_settings_for_test;
 use crate::session::turn_context::TurnContext;
 use crate::session_prefix::format_inter_agent_completion_message;
+use crate::session_prefix::format_subagent_notification_message;
 use crate::tools::context::ToolOutput;
 use crate::tools::handlers::multi_agents_v2::FollowupTaskHandler as FollowupTaskHandlerV2;
 use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
@@ -32,6 +34,7 @@ use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHa
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
 use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
 use crate::turn_diff_tracker::TurnDiffTracker;
+use codex_context_fragments::ContextualUserFragment;
 use codex_extension_api::empty_extension_registry;
 use codex_features::Feature;
 use codex_history::InitialHistory;
@@ -76,6 +79,7 @@ use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
+use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
 use codex_state::DirectionalThreadSpawnEdgeStatus;
 use codex_user_input::ResolvedUserInput;
@@ -195,6 +199,33 @@ async fn wait_for_agent_turn_started(thread: &crate::CodexThread) {
     .expect("child turn start");
 }
 
+async fn subagent_notification_texts(session: &crate::session::session::Session) -> Vec<String> {
+    session
+        .clone_history()
+        .await
+        .raw_items()
+        .filter_map(|item| {
+            let ResponseItem::Message { role, content, .. } = item else {
+                return None;
+            };
+            if role != "user" {
+                return None;
+            }
+            content.iter().find_map(|content| match content {
+                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
+                    if SubagentNotification::matches_text(text) =>
+                {
+                    Some(text.clone())
+                }
+                ContentItem::InputText { .. }
+                | ContentItem::OutputText { .. }
+                | ContentItem::InputImage { .. }
+                | ContentItem::InputAudio { .. } => None,
+            })
+        })
+        .collect()
+}
+
 async fn publish_agent_turn_started(
     thread: &crate::CodexThread,
     turn: &crate::session::turn_context::TurnContext,
@@ -207,7 +238,7 @@ async fn publish_agent_turn_started(
                 turn_attribution: Some(turn.attribution()),
                 turn_id: turn.sub_id.clone(),
                 client_turn_id: None,
-                root_turn_id: None,
+                root_turn_id: turn.turn_metadata_state.root_turn_id(),
                 trace_id: None,
                 started_at: None,
                 model_context_window: None,
@@ -1350,6 +1381,12 @@ async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_pat
     }
 
     let (mut session, mut turn) = make_session_and_context().await;
+    let mut config = (*turn.config).clone();
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("test config should allow feature update");
+    set_turn_config(&mut turn, config);
     let manager = thread_manager();
     let root = manager
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
@@ -1357,12 +1394,6 @@ async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_pat
         .expect("root thread should start");
     set_agent_control(&mut session, manager.agent_control());
     session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
 
     // V2 tools and model context must use the controller's tree, even when the
     // caller's local runtime has no registry entries.
@@ -1561,8 +1592,19 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
         .await
         .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
+    set_agent_control(
+        &mut session,
+        root.thread
+            .session
+            .services
+            .local_agent_runtime
+            .control(root.thread.session.session_id()),
+    );
     session.thread_id = root.thread_id;
+    session
+        .services
+        .local_agent_runtime
+        .register_session_root(root.thread_id, /*current_parent_thread_id*/ None);
 
     let child_path = AgentPath::try_from("/root/worker").expect("agent path");
     let child_thread_id = session
@@ -1585,6 +1627,7 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
         .expect("worker spawn should succeed")
         .thread_id;
     session.thread_id = child_thread_id;
+    turn.parent_thread_id = Some(root.thread_id);
     turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id: root.thread_id,
         depth: 1,
@@ -1636,8 +1679,19 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
         .await
         .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
+    set_agent_control(
+        &mut session,
+        root.thread
+            .session
+            .services
+            .local_agent_runtime
+            .control(root.thread.session.session_id()),
+    );
     session.thread_id = root.thread_id;
+    session
+        .services
+        .local_agent_runtime
+        .register_session_root(root.thread_id, /*current_parent_thread_id*/ None);
 
     let child_path = AgentPath::try_from("/root/worker").expect("agent path");
     let child_thread_id = session
@@ -1660,6 +1714,7 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
         .expect("worker spawn should succeed")
         .thread_id;
     session.thread_id = child_thread_id;
+    turn.parent_thread_id = Some(root.thread_id);
     turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id: root.thread_id,
         depth: 1,
@@ -1706,6 +1761,12 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
 #[tokio::test]
 async fn multi_agent_v2_list_agents_returns_completed_status() {
     let (mut session, mut turn) = make_session_and_context().await;
+    let mut config = (*turn.config).clone();
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("test config should allow V2 before starting its owner");
+    set_turn_config(&mut turn, config);
     let manager = thread_manager();
     let root = manager
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
@@ -1713,9 +1774,6 @@ async fn multi_agent_v2_list_agents_returns_completed_status() {
         .expect("root thread should start");
     set_agent_control(&mut session, manager.agent_control());
     session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    let _ = config.features.enable(Feature::MultiAgentV2);
-    set_turn_config(&mut turn, config);
 
     let session = Arc::new(session);
     let turn = Arc::new(turn);
@@ -3118,6 +3176,134 @@ async fn resume_agent_noops_for_active_agent() {
 }
 
 #[tokio::test]
+async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_tool_access() {
+    let (_session, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("parent thread should start");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("independently resumed child thread should be live");
+    let child_thread_id = child.thread_id;
+    let parent_session = parent.thread.session.clone();
+    let child_turn = child.thread.session.new_history_only_turn().await;
+
+    let owner = parent_session
+        .services
+        .local_agent_runtime
+        .control(parent_session.session_id());
+    let adoption_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent.thread_id,
+        depth: 1,
+        agent_path: None,
+        agent_nickname: None,
+        agent_role: None,
+    });
+    assert_eq!(
+        owner
+            .ensure_v1_completion_watcher(child_thread_id, adoption_source.clone())
+            .await
+            .expect("bind future completion to the parent"),
+        crate::agent::control::CompletionParentAdoption::Adopted
+    );
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(
+            child_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: child_turn.turn_metadata_state.root_turn_id(),
+                turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some("child done".to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+    let second_child_turn = child.thread.session.new_history_only_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), second_child_turn.as_ref()).await;
+    assert_eq!(
+        owner
+            .ensure_v1_completion_watcher(child_thread_id, adoption_source)
+            .await
+            .expect("repeated binding should succeed"),
+        crate::agent::control::CompletionParentAdoption::AlreadyBoundToCaller
+    );
+    let foreign_resume = invocation(
+        parent_session.clone(),
+        parent_session.new_history_only_turn().await,
+        "resume_agent",
+        function_payload(json!({"id": child_thread_id.to_string()})),
+    );
+    assert!(matches!(
+        ResumeAgentHandler.handle(foreign_resume).await,
+        Err(FunctionCallError::RespondToModel(message))
+            if message == format!("agent with id {child_thread_id} not found")
+    ));
+    assert!(owner.get_agent_metadata(child_thread_id).is_none());
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if subagent_notification_texts(parent_session.as_ref())
+                .await
+                .len()
+                == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("completion should survive an immediate running transition");
+    assert_eq!(
+        subagent_notification_texts(parent_session.as_ref()).await,
+        vec![format_subagent_notification_message(
+            child_thread_id.to_string().as_str(),
+            &AgentStatus::Completed(Some("child done".to_string())),
+        )]
+    );
+
+    child.thread.session.prepare_for_thread_removal();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if subagent_notification_texts(parent_session.as_ref())
+                .await
+                .len()
+                == 2
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("removal should deliver a terminal fallback to the adopting parent");
+    assert_eq!(
+        subagent_notification_texts(parent_session.as_ref()).await,
+        vec![
+            format_subagent_notification_message(
+                child_thread_id.to_string().as_str(),
+                &AgentStatus::Completed(Some("child done".to_string())),
+            ),
+            format_subagent_notification_message(
+                child_thread_id.to_string().as_str(),
+                &AgentStatus::NotFound,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn resume_agent_restores_closed_agent_and_accepts_send_input() {
     let (mut session, turn) = make_session_and_context().await;
     let manager = thread_manager();
@@ -4039,6 +4225,98 @@ async fn wait_agent_returns_final_status_without_timeout() {
         wait::WaitAgentResult {
             status: HashMap::from([(agent_id.to_string(), AgentStatus::Shutdown)]),
             timed_out: false
+        }
+    );
+    assert_eq!(success, None);
+}
+
+#[tokio::test]
+async fn wait_agent_preserves_terminal_status_across_immediate_next_turn() {
+    let (mut session, turn, events) = make_session_and_context_with_rx().await;
+    let manager = thread_manager();
+    let child = manager
+        .start_thread(StartThreadOptions::new(turn.config.as_ref().clone()))
+        .await
+        .expect("start child thread");
+    bind_session_to_thread(
+        Arc::get_mut(&mut session).expect("unique session"),
+        &child.thread,
+    );
+    let child_thread_id = child.thread_id;
+    let wait_task = tokio::spawn({
+        let session = Arc::clone(&session);
+        let turn = Arc::clone(&turn);
+        async move {
+            WaitAgentHandler::default()
+                .handle(invocation(
+                    session,
+                    turn,
+                    "wait_agent",
+                    function_payload(json!({
+                        "targets": [child_thread_id.to_string()],
+                        "timeout_ms": 10_000
+                    })),
+                ))
+                .await
+        }
+    });
+    timeout(Duration::from_secs(1), async {
+        loop {
+            let event = events.recv().await.expect("wait start event");
+            if matches!(
+                event.msg,
+                EventMsg::ItemStarted(ref event)
+                    if matches!(
+                        event.item,
+                        TurnItem::CollabAgentToolCall(ref item)
+                            if item.tool == CollabAgentTool::Wait
+                    )
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("wait handler should subscribe before emitting its start item");
+
+    let child_turn = child.thread.session.new_history_only_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(
+            child_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: child_turn.turn_metadata_state.root_turn_id(),
+                turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some("child done".to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+    let next_child_turn = child.thread.session.new_history_only_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), next_child_turn.as_ref()).await;
+    let output = timeout(Duration::from_secs(1), wait_task)
+        .await
+        .expect("wait should observe the lossless terminal transition")
+        .expect("wait task should join")
+        .expect("wait_agent should succeed");
+    let (content, success) = expect_text_output(output);
+    let result: wait::WaitAgentResult =
+        serde_json::from_str(&content).expect("wait_agent result should be json");
+    assert_eq!(
+        result,
+        wait::WaitAgentResult {
+            status: HashMap::from([(
+                child_thread_id.to_string(),
+                AgentStatus::Completed(Some("child done".to_string())),
+            )]),
+            timed_out: false,
         }
     );
     assert_eq!(success, None);

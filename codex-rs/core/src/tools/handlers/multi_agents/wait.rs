@@ -1,10 +1,8 @@
 use super::*;
-use crate::agent::control::StatusSubscription;
 use crate::agent::status::is_final;
 use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_spec::create_wait_agent_tool_v1;
 use crate::turn_timing::now_unix_timestamp_ms;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_tools::ToolSpec;
 use futures::FutureExt;
@@ -116,45 +114,13 @@ impl Handler {
                 session.presentation_id(),
                 receiver_thread_ids.as_slice(),
             );
-        session
-            .emit_turn_item_started(
-                &turn,
-                &TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
-                    id: call_id.to_string(),
-                    tool: CollabAgentTool::Wait,
-                    status: CollabAgentToolCallStatus::InProgress,
-                    deadline_at_ms,
-                    sender_thread_id: session.thread_id,
-                    receiver_thread_ids: receiver_agents
-                        .iter()
-                        .map(|agent| agent.thread_id)
-                        .collect(),
-                    receiver_agents: receiver_agents.clone(),
-                    prompt: None,
-                    model: None,
-                    reasoning_effort: None,
-                    agents_states: Default::default(),
-                    completion_presentation_agent_ids: None,
-                }),
-            )
-            .await;
-
         let mut status_rxs = Vec::with_capacity(receiver_thread_ids.len());
         let mut initial_final_statuses = Vec::new();
         for (id, thread) in receiver_thread_ids.iter().zip(threads) {
-            let subscription = async {
-                let mut updates = local_agent_control.subscribe_thread_status(thread?).await;
-                let initial = updates
-                    .next()
-                    .await
-                    .transpose()?
-                    .ok_or(CodexErr::InternalAgentDied)?;
-                Ok::<_, CodexErr>((initial, updates))
-            }
-            .await;
-            match subscription {
-                Ok((initial, updates)) => {
-                    let status = initial.status().cloned().unwrap_or(AgentStatus::NotFound);
+            match thread {
+                Ok(thread) => {
+                    let updates = thread.session.subscribe_agent_status_events();
+                    let status = updates.initial_status().clone();
                     if is_final(&status) {
                         initial_final_statuses.push((*id, status));
                     }
@@ -189,6 +155,28 @@ impl Handler {
                 }
             }
         }
+        session
+            .emit_turn_item_started(
+                &turn,
+                &TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+                    id: call_id.clone(),
+                    tool: CollabAgentTool::Wait,
+                    status: CollabAgentToolCallStatus::InProgress,
+                    deadline_at_ms,
+                    sender_thread_id: session.thread_id,
+                    receiver_thread_ids: receiver_agents
+                        .iter()
+                        .map(|agent| agent.thread_id)
+                        .collect(),
+                    receiver_agents: receiver_agents.clone(),
+                    prompt: None,
+                    model: None,
+                    reasoning_effort: None,
+                    agents_states: Default::default(),
+                    completion_presentation_agent_ids: None,
+                }),
+            )
+            .await;
 
         let statuses = if !initial_final_statuses.is_empty() {
             initial_final_statuses
@@ -201,21 +189,19 @@ impl Handler {
             let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
             loop {
                 match timeout_at(deadline, futures.next()).await {
-                    Ok(Some(Ok(Some(result)))) => {
+                    Ok(Some(Some(result))) => {
                         results.push(result);
                         break;
                     }
-                    Ok(Some(Ok(None))) => continue,
-                    Ok(Some(Err(err))) => return Err(err),
+                    Ok(Some(None)) => continue,
                     Ok(None) | Err(_) => break,
                 }
             }
             if !results.is_empty() {
                 loop {
                     match futures.next().now_or_never() {
-                        Some(Some(Ok(Some(result)))) => results.push(result),
-                        Some(Some(Ok(None))) => continue,
-                        Some(Some(Err(err))) => return Err(err),
+                        Some(Some(Some(result))) => results.push(result),
+                        Some(Some(None)) => continue,
                         Some(None) | None => break,
                     }
                 }
@@ -350,15 +336,14 @@ impl ToolOutput for WaitAgentResult {
 
 async fn wait_for_final_status(
     thread_id: ThreadId,
-    mut updates: StatusSubscription,
-) -> Result<Option<(ThreadId, AgentStatus)>, FunctionCallError> {
-    while let Some(snapshot) = updates.next().await {
-        let snapshot = snapshot.map_err(|err| collab_agent_error(thread_id, err))?;
-        let status = snapshot.status().cloned().unwrap_or(AgentStatus::NotFound);
+    mut status_rx: crate::session::AgentStatusSubscription,
+) -> Option<(ThreadId, AgentStatus)> {
+    while let Some(status) = status_rx.recv().await {
         if is_final(&status) {
-            return Ok(Some((thread_id, status)));
+            return Some((thread_id, status));
         }
     }
-    // The authorized runtime is gone; a new runtime with this ID has a different subscription.
-    Ok(Some((thread_id, AgentStatus::NotFound)))
+    // Explicit removal is an observed NotFound. Silent retirement must not fetch a
+    // replacement runtime's status or expose an incidental eviction Shutdown.
+    None
 }

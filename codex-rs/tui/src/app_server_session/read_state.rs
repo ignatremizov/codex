@@ -17,10 +17,12 @@ impl AppServerSession {
     }
 
     pub(crate) fn freeze_viewed_receipt(&mut self, thread_id: ThreadId) {
-        self.frozen_receipt = self
-            .unread_revisions
-            .remove(&thread_id)
-            .map(|revision| (thread_id, revision));
+        if let Some(revision) = self.unread_revisions.remove(&thread_id) {
+            self.frozen_receipt = Some((thread_id, revision));
+        } else {
+            // A retry can hit the same writer before another read-state revision is observed.
+            self.frozen_receipt.take_if(|(id, _)| *id != thread_id);
+        }
     }
 
     /// Keep the observed revision for a later visit if the write fails, but send it

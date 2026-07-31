@@ -91,7 +91,7 @@ pub(super) async fn open_thread_link(
         for (ancestor, role) in ancestors.into_iter().rev() {
             // A durable alias can seed the picker before its first metadata read.
             if role.is_some()
-                && let Some(entry) = app.agent_navigation.get(&ancestor)
+                && let Some(entry) = app.threads.agent_navigation.get(&ancestor)
                 && entry.agent_role.is_none()
             {
                 app.upsert_agent_picker_thread(

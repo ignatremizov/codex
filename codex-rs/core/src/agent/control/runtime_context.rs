@@ -3,6 +3,7 @@
 
 use super::LocalAgentControl;
 use super::LocalAgentRuntime;
+use crate::CodexThread;
 use crate::agent::types::AgentMetadata;
 use crate::session_prefix::format_subagent_context_line;
 use crate::thread_manager::ThreadManagerState;
@@ -20,6 +21,18 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 impl LocalAgentControl {
+    pub(crate) async fn owned_live_thread(
+        &self,
+        agent_id: ThreadId,
+    ) -> CodexResult<Arc<CodexThread>> {
+        let thread = self.runtime.upgrade()?.get_thread(agent_id).await?;
+        if thread.session_source().is_internal() || thread.session.session_id() != self.session_id()
+        {
+            return Err(CodexErr::ThreadNotFound(agent_id));
+        }
+        Ok(thread)
+    }
+
     /// Validate ownership before V1 tools can interrupt, reload or operate on a target.
     pub(crate) async fn ensure_agent_in_session(&self, agent_id: ThreadId) -> CodexResult<()> {
         let owner = self
