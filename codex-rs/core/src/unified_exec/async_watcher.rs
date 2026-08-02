@@ -1,16 +1,15 @@
 use codex_protocol::openai_models::CatalogModel;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use tokio::time::Duration;
 use tokio::time::Instant;
-use tokio::time::Sleep;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::SharedPluginMetricsSidecar;
 use super::UnifiedExecContext;
 use super::process::OutputBuffers;
+use super::process::OutputHandles;
 use super::process::UnifiedExecProcess;
 use super::take_plugin_metrics_sidecar;
 use crate::exec::MAX_EXEC_OUTPUT_DELTAS_PER_CALL;
@@ -30,7 +29,10 @@ use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::ExecOutputStream;
 use codex_utils_path_uri::PathUri;
 
-pub(crate) const TRAILING_OUTPUT_GRACE: Duration = Duration::from_millis(100);
+pub(crate) const TRAILING_OUTPUT_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const TRAILING_OUTPUT_HARD_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const INCOMPLETE_OUTPUT_WARNING: &[u8] =
+    b"\nWarning: the process output stream did not close; trailing output may be missing.\n";
 
 /// Upper bound for a single ExecCommandOutputDelta chunk emitted by unified exec.
 ///
@@ -39,6 +41,7 @@ pub(crate) const TRAILING_OUTPUT_GRACE: Duration = Duration::from_millis(100);
 /// downstream event consumers (especially app-server JSON-RPC) don't have to
 /// process arbitrarily large delta payloads.
 const UNIFIED_EXEC_OUTPUT_DELTA_MAX_BYTES: usize = 8192;
+const OUTPUT_DELIVERY_YIELD_INTERVAL: usize = 64;
 
 struct Emitter {
     remaining_deltas: usize,
@@ -52,12 +55,24 @@ struct Buffer<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_DELTA_MAX_BYTES> {
     emitter: Emitter,
 }
 
-/// Spawn a background task that emits ExecCommandOutputDelta events on UTF‑8 boundaries.
-pub(crate) fn start_streaming_output(process: &UnifiedExecProcess, context: &UnifiedExecContext) {
-    let mut receiver = process.output_receiver();
-    let output_drained = process.output_drained_notify();
+/// Spawn a background task that continuously reads from the PTY and emits
+/// ExecCommandOutputDelta events on UTF‑8 boundaries.
+pub(crate) fn start_streaming_output(
+    process: &Arc<UnifiedExecProcess>,
+    context: &UnifiedExecContext,
+) {
+    let output_stream_complete = process.output_stream_completion();
+    let Some(mut receiver) = process.take_output_receiver() else {
+        return;
+    };
+    let output_task_abort_handle = process.output_task_abort_handle();
     let exit_token = process.cancellation_token();
-    let output_closed = process.output_handles().output_closed.clone();
+    let OutputHandles {
+        output_buffer,
+        output_notify,
+        output_closed,
+        ..
+    } = process.output_handles().clone();
 
     let emitter = Emitter {
         remaining_deltas: MAX_EXEC_OUTPUT_DELTAS_PER_CALL,
@@ -66,63 +81,157 @@ pub(crate) fn start_streaming_output(process: &UnifiedExecProcess, context: &Uni
         call_id: context.call_id.clone(),
     };
 
+    let output_stream_completion_guard = output_stream_complete.drop_guard();
     tokio::spawn(async move {
-        use tokio::sync::broadcast::error::RecvError;
-
+        let _output_stream_completion_guard = output_stream_completion_guard;
         let mut output: Buffer = Buffer {
             pending: Vec::new(),
             emitter,
         };
 
-        let mut grace_sleep: Option<Pin<Box<Sleep>>> = None;
+        let close_deadline = tokio::time::sleep(TRAILING_OUTPUT_CLOSE_TIMEOUT);
+        tokio::pin!(close_deadline);
+        let hard_close_deadline = tokio::time::sleep(TRAILING_OUTPUT_HARD_TIMEOUT);
+        tokio::pin!(hard_close_deadline);
+        let mut waiting_for_output_close = false;
+        let mut hard_close_at = None;
+        let mut output_incomplete = false;
 
         loop {
+            if waiting_for_output_close && output_closed.is_cancelled() {
+                break;
+            }
+
             tokio::select! {
-                _ = exit_token.cancelled(), if grace_sleep.is_none() => {
-                    let deadline = Instant::now() + TRAILING_OUTPUT_GRACE;
-                    grace_sleep.replace(Box::pin(tokio::time::sleep_until(deadline)));
+                biased;
+
+                _ = exit_token.cancelled(), if !waiting_for_output_close => {
+                    waiting_for_output_close = true;
+                    let now = Instant::now();
+                    let hard_deadline = now + TRAILING_OUTPUT_HARD_TIMEOUT;
+                    hard_close_at = Some(hard_deadline);
+                    close_deadline.as_mut().reset(
+                        now + TRAILING_OUTPUT_CLOSE_TIMEOUT,
+                    );
+                    hard_close_deadline.as_mut().reset(hard_deadline);
                 }
 
-                _ = async {
-                    if let Some(sleep) = grace_sleep.as_mut() {
-                        sleep.as_mut().await;
-                    }
-                }, if grace_sleep.is_some() => {
+                _ = &mut hard_close_deadline, if waiting_for_output_close => {
+                    output_incomplete = !output_closed.is_cancelled();
                     break;
                 }
 
-                _ = output_closed.cancelled(), if grace_sleep.is_some() => break,
+                _ = &mut close_deadline, if waiting_for_output_close => {
+                    output_incomplete = !output_closed.is_cancelled();
+                    break;
+                }
+
+                _ = output_closed.cancelled(), if waiting_for_output_close => break,
 
                 received = receiver.recv() => {
-                    let chunk = match received {
-                        Ok(chunk) => chunk,
-                        Err(RecvError::Lagged(_)) => continue,
-                        Err(RecvError::Closed) => break,
+                    let Some(chunk) = received else {
+                        break;
                     };
 
-                    output.push(chunk).await;
+                    let delivery = output.push(chunk);
+                    tokio::pin!(delivery);
+                    if waiting_for_output_close {
+                        close_deadline.as_mut().reset(
+                            Instant::now() + TRAILING_OUTPUT_CLOSE_TIMEOUT,
+                        );
+                        tokio::select! {
+                            biased;
+
+                            _ = &mut hard_close_deadline => {
+                                output_incomplete = !output_closed.is_cancelled();
+                                break;
+                            }
+
+                            _ = &mut close_deadline => {
+                                output_incomplete = !output_closed.is_cancelled();
+                                break;
+                            }
+
+                            _ = &mut delivery => {}
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+
+                            _ = exit_token.cancelled() => {
+                                waiting_for_output_close = true;
+                                let now = Instant::now();
+                                let hard_deadline = now + TRAILING_OUTPUT_HARD_TIMEOUT;
+                                hard_close_at = Some(hard_deadline);
+                                close_deadline.as_mut().reset(
+                                    now + TRAILING_OUTPUT_CLOSE_TIMEOUT,
+                                );
+                                hard_close_deadline.as_mut().reset(hard_deadline);
+                                // Keep polling the same delivery future: dropping it here
+                                // would lose the rest of a chunk when exit races emission.
+                                tokio::select! {
+                                    biased;
+
+                                    _ = &mut hard_close_deadline => {
+                                        output_incomplete = !output_closed.is_cancelled();
+                                        break;
+                                    }
+                                    _ = &mut close_deadline => {
+                                        output_incomplete = !output_closed.is_cancelled();
+                                        break;
+                                    }
+                                    _ = &mut delivery => {}
+                                }
+                            }
+
+                            _ = &mut delivery => {}
+                        }
+                    }
                 }
             }
         }
 
-        // Closure can win the select while the receiver still has queued chunks.
-        if output_closed.is_cancelled() {
-            loop {
-                let chunk = match receiver.try_recv() {
-                    Ok(chunk) => chunk,
-                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
-                    Err(
-                        tokio::sync::broadcast::error::TryRecvError::Empty
-                        | tokio::sync::broadcast::error::TryRecvError::Closed,
-                    ) => break,
-                };
-
-                output.push(chunk).await;
+        if !output_incomplete {
+            // A closed producer can leave bounded chunks queued for live delta
+            // delivery. The transcript already contains those bytes, so stop
+            // flushing deltas at the absolute post-exit deadline rather than
+            // delaying the terminal event indefinitely.
+            while let Ok(chunk) = receiver.try_recv() {
+                let delivery = output.push(chunk);
+                match hard_close_at {
+                    Some(hard_close_at) => {
+                        if tokio::time::timeout_at(hard_close_at, delivery)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    None => delivery.await,
+                }
             }
         }
 
-        output.finish().await;
-        output_drained.notify_one();
+        let finish = output.finish();
+        match hard_close_at {
+            Some(hard_close_at) => {
+                let _ = tokio::time::timeout_at(hard_close_at, finish).await;
+            }
+            None => finish.await,
+        }
+
+        if output_incomplete {
+            if let Some(output_task_abort_handle) = output_task_abort_handle {
+                output_task_abort_handle.abort();
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), output_closed.cancelled()).await;
+            }
+            output_buffer.lock().await.push_chunk(
+                codex_exec_server::ExecOutputStream::Stdout,
+                INCOMPLETE_OUTPUT_WARNING,
+            );
+            output_notify.notify_waiters();
+        }
     });
 }
 
@@ -148,13 +257,13 @@ pub(crate) fn exit_watcher(
     let model_context = context.step_context.model_context();
     let call_id = context.call_id.clone();
     let exit_token = process.cancellation_token();
-    let output_drained = process.output_drained_notify();
+    let output_stream_complete = process.output_stream_completion();
     let interaction_lock = process.interaction_lock();
 
     async move {
         let _publication = publication;
         exit_token.cancelled().await;
-        output_drained.notified().await;
+        output_stream_complete.cancelled().await;
         process.wait_for_graceful_termination().await;
         // Deferred network denial deliberately remains observable for a short
         // window after process exit. Do not classify the terminal event until
@@ -256,7 +365,13 @@ impl<const MAX_BYTES: usize> Buffer<MAX_BYTES> {
             pending.extend(chunk.drain(complete..));
             chunk
         };
-        while emitter.emit(&mut next_chunk).await {}
+        let mut emitted_frames = 0;
+        while emitter.emit(&mut next_chunk).await {
+            emitted_frames += 1;
+            if emitted_frames % OUTPUT_DELIVERY_YIELD_INTERVAL == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
     }
 
     async fn finish(self) {
@@ -372,11 +487,7 @@ pub(crate) async fn emit_failed_exec_end_for_unified_exec(
     message: String,
     duration: Duration,
 ) {
-    let stdout = if fallback_output.is_empty() {
-        resolve_aggregated_output(&output_buffer, fallback_output).await
-    } else {
-        fallback_output
-    };
+    let stdout = resolve_aggregated_output(&output_buffer, fallback_output).await;
     let aggregated_output = if stdout.is_empty() {
         message.clone()
     } else {
@@ -438,12 +549,17 @@ async fn resolve_aggregated_output(
     output_buffer: &Arc<Mutex<OutputBuffers>>,
     fallback: String,
 ) -> String {
+    // Completion owns the transcript now. Release its allocations even when collected output
+    // takes precedence; the independent pending buffer still serves late polls and denial checks.
+    let transcript = {
+        let mut buffers = output_buffer.lock().await;
+        buffers.transcript.drain()
+    };
     if !fallback.is_empty() {
         return fallback;
     }
 
-    let guard = output_buffer.lock().await;
-    String::from_utf8_lossy(&guard.transcript.to_bytes_with_omission_marker()).to_string()
+    String::from_utf8_lossy(&transcript.to_bytes_with_omission_marker()).into_owned()
 }
 
 #[cfg(test)]

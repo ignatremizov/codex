@@ -718,7 +718,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             assert!(serde_json::to_string(&snapshot.turns)?.contains("Linked conversation"));
         }
         if scenario.starts_with("archived") {
-            assert!(app.chat_widget.is_archived_view());
+            assert!(app.chat_widget.is_archived_view(), "{scenario}");
             insta::allow_duplicates! {
                 insta::assert_snapshot!(render_bottom_popup(&app.chat_widget, /*width*/ 100), @r"
                   This thread was archived                                                          u to unarchive

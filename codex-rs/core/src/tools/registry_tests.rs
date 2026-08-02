@@ -1539,20 +1539,16 @@ async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
     if !matches!(point, PatchCancellationPoint::OnAllow) {
         token.cancel();
     }
-    let mut outcome = None;
     if matches!(order, PatchCancellationOrder::HandlerFirst) {
-        if post_hook {
-            tokio::time::timeout(deadline, recorder.stopped.cancelled()).await?;
-        } else {
-            let finish = tokio::time::timeout(deadline, finish_rx.recv()).await;
-            assert_eq!(std::fs::read_to_string(&target)?, "before\n");
-            outcome = finish?;
-        }
+        // Let the dispatch-side hook unwind before polling the outer cancellation watcher.
+        // The watcher, not the handler, owns the pre-execution abort lifecycle event.
+        tokio::time::timeout(deadline, recorder.stopped.cancelled()).await?;
     }
     let result = tokio::time::timeout(deadline, completion).await??;
-    assert!(recorder.stopped.is_cancelled());
+    // The watcher can return its abort before the retained dispatch worker has stopped.
+    tokio::time::timeout(deadline, recorder.stopped.cancelled()).await?;
     assert_eq!(
-        outcome.or_else(|| finish_rx.try_recv().ok()),
+        tokio::time::timeout(deadline, finish_rx.recv()).await?,
         Some((call_id.to_string(), expected)),
     );
     assert!(result.result.was_aborted());
