@@ -145,6 +145,12 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         )
     }
 
+    /// Whether cancellation retains the handler in an independently owned cleanup task.
+    /// The host may return its aborted response before that teardown completes.
+    fn waits_for_runtime_cancellation(&self) -> bool {
+        false
+    }
+
     fn telemetry_tags(&self, _invocation: &ToolInvocation) -> ToolTelemetryTags {
         Vec::new()
     }
@@ -917,6 +923,7 @@ impl ToolRegistry {
                 dispatch_trace.record_failed(&err);
                 notify_tool_finish_if_unclaimed(
                     invocation,
+                    tool.as_ref(),
                     call_state.as_deref(),
                     ToolCallOutcome::Failed {
                         handler_executed: false,
@@ -950,6 +957,7 @@ impl ToolRegistry {
                 dispatch_trace.record_failed(&err);
                 notify_tool_finish_if_unclaimed(
                     &invocation,
+                    tool.as_ref(),
                     call_state.as_deref(),
                     ToolCallOutcome::Blocked,
                 )
@@ -1036,6 +1044,7 @@ impl ToolRegistry {
             dispatch_trace.record_result(&invocation, &result, ExecutionStatus::Aborted);
             notify_tool_finish_if_unclaimed(
                 &invocation,
+                tool.as_ref(),
                 call_state.as_deref(),
                 ToolCallOutcome::Aborted,
             )
@@ -1118,7 +1127,13 @@ impl ToolRegistry {
                 lifecycle_outcome
             };
             drop(invocation_guard);
-            notify_tool_finish_if_unclaimed(&invocation, call_state.as_deref(), outcome).await;
+            notify_tool_finish_if_unclaimed(
+                &invocation,
+                tool.as_ref(),
+                call_state.as_deref(),
+                outcome,
+            )
+            .await;
         };
         let payload = if success && let Ok(output) = &mut result {
             output.post_tool_use_payload.take()
@@ -1191,9 +1206,21 @@ impl ToolRegistry {
 
 async fn notify_tool_finish_if_unclaimed(
     invocation: &ToolInvocation,
+    tool: &dyn CoreToolRuntime,
     call_state: Option<&ToolCallState>,
     outcome: ToolCallOutcome,
 ) -> bool {
+    // A runtime that owns cancellation cleanup may return an ordinary tool result after the turn
+    // has already been cancelled. Leave the terminal claim to ToolCallRuntime in that case so the
+    // model receives the canonical abort result rather than the cleanup result. A terminal outcome
+    // claimed before cancellation remains authoritative.
+    if tool.waits_for_runtime_cancellation()
+        && !tool.finishes_on_cancellation()
+        && invocation.cancellation_token.is_cancelled()
+        && call_state.is_some()
+    {
+        return false;
+    }
     if call_state.is_some_and(|state| state.terminal_outcome.set(outcome).is_err()) {
         return false;
     }
