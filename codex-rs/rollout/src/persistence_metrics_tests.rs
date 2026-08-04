@@ -391,7 +391,11 @@ fn sub_agent_completion_item_is_persisted_in_both_history_modes() {
             history_mode
         ));
     }
-    let RolloutItem::EventMsg(EventMsg::ItemCompleted(mut untrusted)) = item else {
+    let RolloutItem::EventMsg {
+        event: EventMsg::ItemCompleted(mut untrusted),
+        ..
+    } = item
+    else {
         unreachable!("completion fixture");
     };
     let TurnItem::AgentMessage(message) = &mut untrusted.item else {
@@ -415,6 +419,8 @@ fn completed_wait_items_are_persisted_with_or_without_ownership() {
             id: "wait-call".to_string(),
             tool: CollabAgentTool::Wait,
             status: CollabAgentToolCallStatus::Completed,
+            observe_commentary: None,
+            wake_on_completion: None,
             deadline_at_ms: None,
             sender_thread_id: ThreadId::new(),
             receiver_thread_ids: vec![child_thread_id],
@@ -438,7 +444,11 @@ fn completed_wait_items_are_persisted_with_or_without_ownership() {
             history_mode
         ));
     }
-    let RolloutItem::EventMsg(EventMsg::ItemCompleted(mut unowned)) = item else {
+    let RolloutItem::EventMsg {
+        event: EventMsg::ItemCompleted(mut unowned),
+        ..
+    } = item
+    else {
         unreachable!("wait fixture");
     };
     let TurnItem::CollabAgentToolCall(wait) = &mut unowned.item else {
@@ -466,6 +476,8 @@ fn send_input_item_is_persisted_in_both_history_modes() {
             id: "send-input-call".to_string(),
             tool: CollabAgentTool::SendInput,
             status: CollabAgentToolCallStatus::Completed,
+            observe_commentary: Some(false),
+            wake_on_completion: Some(false),
             deadline_at_ms: None,
             sender_thread_id: ThreadId::new(),
             receiver_thread_ids: vec![receiver_thread_id],

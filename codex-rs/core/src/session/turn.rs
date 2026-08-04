@@ -760,8 +760,12 @@ pub(crate) async fn run_turn(
                 let trailing_commentary = trailing_commentary.filter(|_| !worker_self_stop);
                 let sampling_request_last_agent_message =
                     work.assistant_message(final_answer, trailing_commentary);
+                // An empty follow-up to late input should preserve the last visible answer.
+                if let Some(message) = &sampling_request_last_agent_message {
+                    last_agent_message = Some(message.clone());
+                }
                 completion_hooks = TurnCompletionHooks {
-                    last_assistant_message: sampling_request_last_agent_message,
+                    last_assistant_message: last_agent_message.clone(),
                     notify_messages: Some(notify_messages),
                     stop_ran: false,
                 };
