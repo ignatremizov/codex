@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::render_input_preview;
+use crate::agent::response_observation::ResponseObservationPolicy;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::Op;
@@ -92,6 +93,8 @@ impl Handler {
                     id: call_id.to_string(),
                     tool: CollabAgentTool::SendInput,
                     status: CollabAgentToolCallStatus::InProgress,
+                    observe_commentary: Some(args.w.commentary()),
+                    wake_on_completion: args.w.wake_on_completion_item_value(),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
@@ -104,19 +107,28 @@ impl Handler {
                 }),
             )
             .await;
-        let result = local_agent_control
-            .send_input_to_thread(
-                &thread,
-                input_items,
-                crate::TurnStartOptions {
-                    parent_turn_id: Some(turn.sub_id.clone()),
-                    root_turn_id: turn.turn_metadata_state.root_turn_id(),
-                    turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
-                    cyber_access_program: turn.cyber_access_program,
-                    ..Default::default()
-                },
-            )
-            .await;
+        let start = crate::TurnStartOptions {
+            parent_turn_id: Some(turn.sub_id.clone()),
+            root_turn_id: turn.turn_metadata_state.root_turn_id(),
+            turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
+            cyber_access_program: turn.cyber_access_program,
+            ..Default::default()
+        };
+        let result = if receiver_thread_id == session.thread_id() {
+            local_agent_control
+                .send_input_to_thread(&thread, input_items, start)
+                .await
+        } else {
+            local_agent_control
+                .send_input_observing_response(
+                    Arc::clone(&thread),
+                    input_items,
+                    start,
+                    session.presentation_id(),
+                    args.w,
+                )
+                .await
+        };
         drop(residency_pin);
         let status = if result
             .as_ref()
@@ -133,6 +145,8 @@ impl Handler {
                     id: call_id.into(),
                     tool: CollabAgentTool::SendInput,
                     status: collab_tool_call_status(&status, Some(receiver_thread_id)),
+                    observe_commentary: Some(args.w.commentary()),
+                    wake_on_completion: args.w.wake_on_completion_item_value(),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
@@ -168,6 +182,8 @@ struct SendInputArgs {
     items: Option<Vec<UserInput>>,
     #[serde(default)]
     interrupt: bool,
+    #[serde(default)]
+    w: ResponseObservationPolicy,
 }
 
 #[derive(Debug, Serialize)]

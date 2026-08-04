@@ -299,14 +299,13 @@ pub(crate) async fn apply_spawn_agent_service_tier(
     if service_tier == SERVICE_TIER_DEFAULT_REQUEST_VALUE {
         return Ok(());
     }
-
     let model = config.model.clone().ok_or_else(|| {
         "spawn_agent could not resolve the child model for service tier validation".to_string()
     })?;
     let model_info = session
         .services
         .models_manager
-        .get_model_info(model.as_str(), &config.to_models_manager_config())
+        .get_model_info(&model, &config.to_models_manager_config())
         .await;
 
     let supported = model_info.supports_service_tier(service_tier);

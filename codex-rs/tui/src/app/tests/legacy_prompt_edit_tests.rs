@@ -261,6 +261,7 @@ async fn legacy_rejection_and_ambiguous_outcomes_preserve_draft_without_retry() 
             ));
             assert_eq!(app.chat_widget.capture_thread_input_state(), input);
             let mut snapshot = app
+                .threads
                 .thread_event_channels
                 .get(&source_id)
                 .expect("source thread")

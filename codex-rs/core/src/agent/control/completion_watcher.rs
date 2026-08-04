@@ -6,20 +6,23 @@ use crate::codex_thread::CodexThread;
 
 impl LocalAgentControl {
     /// Explicitly adopts only future live V1 completions; no cold status is a receipt.
-    pub(crate) async fn ensure_v1_completion_watcher(
+    pub(crate) async fn ensure_native_v1_completion_watcher(
         &self,
-        child_thread_id: ThreadId,
+        child: &Arc<CodexThread>,
         requested_source: SessionSource,
     ) -> CodexResult<CompletionParentAdoption> {
         let parent_id = requested_source.parent_thread_id().ok_or_else(|| {
             CodexErr::InvalidRequest("completion adoption requires a parent".to_string())
         })?;
         let manager = self.runtime.upgrade()?;
+        let child_thread_id = child.session.thread_id();
         let restoration_lock = manager.v2_spawn_resume_lock(child_thread_id);
         let _restoration_guard = restoration_lock.lock_owned().await;
-        let child = manager.get_thread(child_thread_id).await?;
+        if !Arc::ptr_eq(child, &manager.get_thread(child_thread_id).await?) {
+            return Err(CodexErr::ThreadNotFound(child_thread_id));
+        }
         let parent = manager.get_thread(parent_id).await?;
-        if Arc::ptr_eq(&child, &parent) {
+        if Arc::ptr_eq(child, &parent) {
             return Err(CodexErr::InvalidRequest(
                 "an agent cannot adopt itself".to_string(),
             ));
@@ -63,7 +66,7 @@ impl LocalAgentControl {
                 .map(ToString::to_string)
                 .unwrap_or_else(|| child_thread_id.to_string());
             owner.bind_completion_watcher_with_parent(
-                &child,
+                child,
                 &original,
                 child.session_source.clone(),
                 reference,
@@ -89,7 +92,7 @@ impl LocalAgentControl {
             .adopt_v1_completion_parent(self.clone(), &parent)?;
         if let Some(registration) = registration {
             self.start_completion_watcher(
-                &child,
+                child,
                 registration,
                 child.session_source.clone(),
                 child_thread_id.to_string(),

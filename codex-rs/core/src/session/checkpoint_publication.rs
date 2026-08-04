@@ -35,13 +35,27 @@ impl Session {
                 );
             }
         }
+        let _observation = self
+            .services
+            .local_agent_runtime
+            .control(self.session_id())
+            .acquire_response_observation_transaction(self.presentation_id())
+            .await;
         let permit = thread_settings::acquire_persistence_lock(self).await;
         self.check_history_publication()?;
         let observation_clock_floor_ms = match &self.realtime_history {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let (compacted_item, metadata, started_item, advance_window, trace, compacted_prefix_len) = {
+        let (
+            compacted_item,
+            metadata,
+            started_item,
+            advance_window,
+            trace,
+            compacted_prefix_len,
+            observation_artifacts,
+        ) = {
             let mut state = self.state.lock().await;
             let mut audio_prefix_len = None;
             let (replacement, advance_window, trace) = match installation {
@@ -321,6 +335,45 @@ impl Session {
                 &mut canonical_items,
                 canonical_prefix_len,
             );
+            let observations = self
+                .services
+                .local_agent_runtime
+                .control(self.session_id())
+                .response_observation_snapshots_for_parent(self.presentation_id());
+            let mut observation_artifacts = Vec::new();
+            for completion in &state.acknowledged_completion_contexts {
+                let Some(id) = completion.item.id() else {
+                    continue;
+                };
+                if !canonical_items.contains(&completion.item) {
+                    continue;
+                }
+                let committed = observations
+                    .iter()
+                    .filter(|observation| {
+                        observation
+                            .committed_delivery_response_item_ids
+                            .contains(id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !committed.is_empty() {
+                    observation_artifacts.push(RolloutItem::InterAgentCommunicationMetadata {
+                        trigger_turn: false,
+                    });
+                    observation_artifacts.push(RolloutItem::ResponseItem(completion.item.clone()));
+                    observation_artifacts.extend(
+                        committed
+                            .into_iter()
+                            .map(RolloutItem::AgentResponseObservation),
+                    );
+                }
+            }
+            observation_artifacts.extend(
+                observations
+                    .into_iter()
+                    .map(RolloutItem::AgentResponseObservation),
+            );
             let mut projected = state.history.clone();
             projected.extend_rejected_audio_file_ids(rejected_audio_file_ids.clone());
             projected.replace_compacted(
@@ -365,6 +418,7 @@ impl Session {
                 advance_window,
                 trace,
                 prefix_len,
+                observation_artifacts,
             )
         };
         if let Some((turn_context, item)) = started_item {
@@ -379,6 +433,7 @@ impl Session {
         rollout_items.push(RolloutItem::EventMsg(
             thread_settings::applied_event(self).await,
         ));
+        rollout_items.extend(observation_artifacts);
         let receiver = self.dispatch_history_publication(
             permit,
             rollout_items,

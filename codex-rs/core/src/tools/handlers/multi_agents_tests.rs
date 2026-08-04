@@ -41,7 +41,6 @@ use codex_history::InitialHistory;
 use codex_history::RolloutItem;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
-use codex_model_provider::create_model_provider;
 use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::StaticModelsManager;
@@ -56,6 +55,7 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
+use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::ContentItem;
@@ -74,11 +74,13 @@ use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentCompletionModelVisibility;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
+use codex_protocol::protocol::sub_agent_completion_model_visibility_from_response_item_id;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
 use codex_state::DirectionalThreadSpawnEdgeStatus;
@@ -204,24 +206,47 @@ async fn subagent_notification_texts(session: &crate::session::session::Session)
         .clone_history()
         .await
         .raw_items()
-        .filter_map(|item| {
-            let ResponseItem::Message { role, content, .. } = item else {
-                return None;
-            };
-            if role != "user" {
-                return None;
+        .filter_map(|item| match item {
+            ResponseItem::Message { role, content, .. } if role == "user" => {
+                content.iter().find_map(|content| match content {
+                    ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
+                        if SubagentNotification::matches_text(text) =>
+                    {
+                        Some(text.clone())
+                    }
+                    ContentItem::InputText { .. }
+                    | ContentItem::OutputText { .. }
+                    | ContentItem::InputImage { .. }
+                    | ContentItem::InputAudio { .. } => None,
+                })
             }
-            content.iter().find_map(|content| match content {
-                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
-                    if SubagentNotification::matches_text(text) =>
-                {
-                    Some(text.clone())
-                }
-                ContentItem::InputText { .. }
-                | ContentItem::OutputText { .. }
-                | ContentItem::InputImage { .. }
-                | ContentItem::InputAudio { .. } => None,
-            })
+            ResponseItem::AgentMessage { content, .. } => {
+                content.iter().find_map(|content| match content {
+                    AgentMessageInputContent::InputText { text }
+                        if SubagentNotification::matches_text(text) =>
+                    {
+                        Some(text.clone())
+                    }
+                    AgentMessageInputContent::InputText { .. }
+                    | AgentMessageInputContent::EncryptedContent { .. } => None,
+                })
+            }
+            ResponseItem::AdditionalTools { .. }
+            | ResponseItem::Message { .. }
+            | ResponseItem::Reasoning { .. }
+            | ResponseItem::LocalShellCall { .. }
+            | ResponseItem::FunctionCall { .. }
+            | ResponseItem::ToolSearchCall { .. }
+            | ResponseItem::FunctionCallOutput { .. }
+            | ResponseItem::CustomToolCall { .. }
+            | ResponseItem::CustomToolCallOutput { .. }
+            | ResponseItem::ToolSearchOutput { .. }
+            | ResponseItem::WebSearchCall { .. }
+            | ResponseItem::ImageGenerationCall { .. }
+            | ResponseItem::Compaction { .. }
+            | ResponseItem::CompactionTrigger { .. }
+            | ResponseItem::ContextCompaction { .. }
+            | ResponseItem::Other => None,
         })
         .collect()
 }
@@ -505,9 +530,8 @@ async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
         nickname: Option<String>,
     }
 
-    let (mut session, mut turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
     let mut config = (*turn.config).clone();
     let provider_info =
         built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["ollama"].clone();
@@ -518,8 +542,12 @@ async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
         .approval_policy
         .set(AskForApproval::OnRequest)
         .expect("approval policy should be set");
-    turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
-    turn.config = Arc::new(config);
+    let root = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("root thread should start");
+    let session = Arc::clone(&root.thread.session);
+    let turn = root.thread.session.new_default_turn().await;
 
     let mut invocation = invocation(
         Arc::new(session),
@@ -1048,7 +1076,7 @@ async fn spawn_agent_full_history_fork_inherits_root_service_tier() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
+async fn multi_agent_v2_full_history_fork_inherits_or_overrides_root_service_tier() {
     #[derive(Debug, Deserialize)]
     struct SpawnAgentResult {
         task_name: String,
@@ -1121,6 +1149,38 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
         snapshot.service_tier,
         Some(ServiceTier::Fast.request_value().to_string())
     );
+
+    let output = SpawnAgentHandlerV2::default()
+        .handle(invocation(
+            session.clone(),
+            turn.clone(),
+            "spawn_agent",
+            function_payload(json!({
+                "message": "inspect with the default service tier",
+                "task_message": "inspect with the default service tier",
+                "task_name": "fork_with_explicit_tier",
+                "fork_turns": "all",
+                "service_tier": "default"
+            })),
+        ))
+        .await
+        .expect("explicit tier should reach the shared child-spawn path");
+    let (content, _) = expect_text_output(output);
+    let result: SpawnAgentResult =
+        serde_json::from_str(&content).expect("spawn_agent result should be json");
+    let child_thread_id = session
+        .services
+        .local_agent_runtime
+        .resolve_agent_reference(session.thread_id, &turn.session_source, &result.task_name)
+        .await
+        .expect("overridden child task should resolve");
+    let snapshot = manager
+        .get_thread(child_thread_id)
+        .await
+        .expect("overridden child should exist")
+        .config_snapshot()
+        .await;
+    assert_eq!(snapshot.service_tier.as_deref(), Some("default"));
 }
 
 #[tokio::test]
@@ -1183,14 +1243,17 @@ async fn multi_agent_v2_spawn_without_history_allows_agent_type_override() {
 
 #[tokio::test]
 async fn spawn_agent_returns_agent_id_without_task_name() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
+    let root = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("root thread should start");
 
     let output = SpawnAgentHandler::default()
         .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
+            Arc::clone(&root.thread.session),
+            root.thread.session.new_default_turn().await,
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo"
@@ -1853,6 +1916,7 @@ async fn multi_agent_v2_list_agents_returns_completed_status() {
         .expect("encrypted-only send_message should succeed");
 
     let child_turn = child_thread.session.new_default_turn().await;
+    publish_agent_turn_started(child_thread.as_ref(), child_turn.as_ref()).await;
     timeout(
         Duration::from_secs(5),
         child_thread.session.send_event(
@@ -2648,7 +2712,7 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
         nickname: Option<String>,
     }
 
-    let (mut session, mut turn) = make_session_and_context().await;
+    let (_session, mut initial_turn) = make_session_and_context().await;
     let server = core_test_support::responses::start_mock_server().await;
     let sandbox_runtime = core_test_support::test_codex::test_codex()
         .build_with_auto_env(&server)
@@ -2658,7 +2722,7 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
     let manager = ThreadManager::with_models_provider_and_home_for_tests(
         CodexAuth::from_api_key("dummy"),
         built_in_model_providers(/*openai_base_url*/ None)["openai"].clone(),
-        turn.config.codex_home.to_path_buf(),
+        initial_turn.config.codex_home.to_path_buf(),
         Arc::clone(&environment_manager),
     );
     set_agent_control(&mut session, manager.agent_control());
@@ -2685,55 +2749,68 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
         &expected_file_system_sandbox_policy,
         expected_network_sandbox_policy,
     );
-    Arc::make_mut(&mut turn.config)
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest)
-        .expect("approval policy should be set");
-    let mut config = (*turn.config).clone();
+    let mut config = (*initial_turn.config).clone();
     config.approvals_reviewer = ApprovalsReviewer::AutoReview;
     config
         .permissions
         .set_permission_profile(PermissionProfile::Disabled)
         .expect("test setup should allow updating permission profile");
-    set_turn_config(&mut turn, config);
-    let role_name = install_role_with_model_override(&mut turn).await;
-    let mut role_config = (*turn.config).clone();
+    set_turn_config(&mut initial_turn, config);
+    let role_name = install_role_with_model_override(&mut initial_turn).await;
+    let mut role_config = (*initial_turn.config).clone();
     crate::agent::role::apply_role_to_config(&mut role_config, Some(role_name.as_str()))
         .await
         .expect("non-empty role config should apply");
-    let TurnEnvironmentState::Ready(environment) = turn
-        .initial_environments
-        .environments
-        .first_mut()
-        .expect("parent environment should exist")
-    else {
-        panic!("parent environment should be ready");
-    };
-    let (attachment, _guard, _) = EnvironmentAttachment::new(
-        &environment.selection.environment_id,
-        environment_manager
-            .default_environment()
-            .expect("sandbox-capable test environment should exist"),
-    );
-    environment.attachment = attachment;
-    environment.config_mut().permission_profile =
-        PermissionProfileSnapshot::legacy(expected_permission_profile.clone());
-    environment.config_origin = EnvironmentConfigOrigin::Owner;
+    let root = manager
+        .start_thread(StartThreadOptions::new((*initial_turn.config).clone()))
+        .await
+        .expect("root thread should start");
+    let session = Arc::clone(&root.thread.session);
+    let mut turn = root.thread.session.new_default_turn().await;
+    let _environment_guard;
+    {
+        let turn = Arc::get_mut(&mut turn).expect("turn should be uniquely owned");
+        let mut config = (*turn.config).clone();
+        config
+            .permissions
+            .approval_policy
+            .set(AskForApproval::OnRequest)
+            .expect("approval policy should be set");
+        set_turn_config(turn, config);
+        let TurnEnvironmentState::Ready(environment) = turn
+            .initial_environments
+            .environments
+            .first_mut()
+            .expect("parent environment should exist")
+        else {
+            panic!("parent environment should be ready");
+        };
+        let (attachment, guard, _) = EnvironmentAttachment::new(
+            &environment.selection.environment_id,
+            environment_manager
+                .default_environment()
+                .expect("sandbox-capable test environment should exist"),
+        );
+        _environment_guard = guard;
+        environment.attachment = attachment;
+        environment.config_mut().permission_profile =
+            PermissionProfileSnapshot::legacy(expected_permission_profile.clone());
+        environment.config_origin = EnvironmentConfigOrigin::Owner;
+        assert_ne!(
+            expected_permission_profile,
+            turn.config.permissions.effective_permission_profile(),
+            "test requires an environment profile that differs from the thread profile"
+        );
+    }
     assert_ne!(
         role_config.permissions.effective_permission_profile(),
         expected_permission_profile,
         "role config must discard the runtime permission override before it is reapplied"
     );
-    assert_ne!(
-        expected_permission_profile,
-        turn.config.permissions.effective_permission_profile(),
-        "test requires an environment profile that differs from the thread profile"
-    );
 
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        session,
+        turn,
         "spawn_agent",
         function_payload(json!({
             "message": "await this command",
@@ -2824,14 +2901,20 @@ async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
         nickname: Option<String>,
     }
 
-    let (mut session, mut turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
 
     let mut config = (*turn.config).clone();
     config.agent_max_depth = DEFAULT_AGENT_MAX_DEPTH + 1;
-    turn.config = Arc::new(config);
-    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+    let root = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("root thread should start");
+    let session = Arc::clone(&root.thread.session);
+    let mut turn = root.thread.session.new_default_turn().await;
+    Arc::get_mut(&mut turn)
+        .expect("turn should be uniquely owned")
+        .session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id: session.thread_id,
         depth: DEFAULT_AGENT_MAX_DEPTH,
         agent_path: None,
@@ -2840,8 +2923,8 @@ async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
     });
 
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        session,
+        turn,
         "spawn_agent",
         function_payload(json!({"message": "hello"})),
     );
@@ -2979,13 +3062,16 @@ async fn send_input_rejects_invalid_id() {
 
 #[tokio::test]
 async fn send_input_reports_missing_agent() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
+    let parent = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("parent thread should start");
     let agent_id = ThreadId::new();
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        Arc::clone(&parent.thread.session),
+        parent.thread.session.new_default_turn().await,
         "send_input",
         function_payload(json!({"target": agent_id.to_string(), "message": "hi"})),
     );
@@ -3000,9 +3086,13 @@ async fn send_input_reports_missing_agent() {
 
 #[tokio::test]
 async fn send_input_interrupts_before_prompt() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
     let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
     let thread = manager
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
@@ -3010,8 +3100,8 @@ async fn send_input_interrupts_before_prompt() {
     let agent_id = thread.thread_id;
     bind_session_to_thread(&mut session, &thread.thread);
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        Arc::clone(&parent.thread.session),
+        parent.thread.session.new_default_turn().await,
         "send_input",
         function_payload(json!({
             "target": agent_id.to_string(),
@@ -3042,16 +3132,20 @@ async fn send_input_interrupts_before_prompt() {
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
 }
 
 #[tokio::test]
 async fn send_input_accepts_structured_items() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
     let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
     let thread = manager
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
@@ -3059,8 +3153,8 @@ async fn send_input_accepts_structured_items() {
     let agent_id = thread.thread_id;
     bind_session_to_thread(&mut session, &thread.thread);
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        Arc::clone(&parent.thread.session),
+        parent.thread.session.new_default_turn().await,
         "send_input",
         function_payload(json!({
             "target": agent_id.to_string(),
@@ -3092,7 +3186,7 @@ async fn send_input_accepts_structured_items() {
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
 }
@@ -3117,13 +3211,16 @@ async fn resume_agent_rejects_invalid_id() {
 
 #[tokio::test]
 async fn resume_agent_reports_missing_agent() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
+    let parent = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("parent thread should start");
     let agent_id = ThreadId::new();
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        Arc::clone(&parent.thread.session),
+        parent.thread.session.new_default_turn().await,
         "resume_agent",
         function_payload(json!({"id": agent_id.to_string()})),
     );
@@ -3138,9 +3235,13 @@ async fn resume_agent_reports_missing_agent() {
 
 #[tokio::test]
 async fn resume_agent_noops_for_active_agent() {
-    let (mut session, turn) = make_session_and_context().await;
+    let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
     let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
     let thread = manager
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
@@ -3149,8 +3250,8 @@ async fn resume_agent_noops_for_active_agent() {
     bind_session_to_thread(&mut session, &thread.thread);
     let status_before = manager.agent_control().get_status(agent_id).await;
     let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        Arc::clone(&parent.thread.session),
+        parent.thread.session.new_default_turn().await,
         "resume_agent",
         function_payload(json!({"id": agent_id.to_string()})),
     );
@@ -3165,12 +3266,15 @@ async fn resume_agent_noops_for_active_agent() {
     assert_eq!(result.status, status_before);
     assert_eq!(success, Some(true));
 
-    let thread_ids = manager.list_thread_ids().await;
-    assert_eq!(thread_ids, vec![agent_id]);
+    let mut thread_ids = manager.list_thread_ids().await;
+    thread_ids.sort_by_key(ToString::to_string);
+    let mut expected_thread_ids = vec![parent.thread_id, agent_id];
+    expected_thread_ids.sort_by_key(ToString::to_string);
+    assert_eq!(thread_ids, expected_thread_ids);
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
 }
@@ -3190,7 +3294,8 @@ async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_
         .expect("independently resumed child thread should be live");
     let child_thread_id = child.thread_id;
     let parent_session = parent.thread.session.clone();
-    let child_turn = child.thread.session.new_history_only_turn().await;
+    let child_turn = child.thread.session.new_default_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
 
     let owner = parent_session
         .services
@@ -3205,7 +3310,7 @@ async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_
     });
     assert_eq!(
         owner
-            .ensure_v1_completion_watcher(child_thread_id, adoption_source.clone())
+            .ensure_native_v1_completion_watcher(&child.thread, adoption_source.clone())
             .await
             .expect("bind future completion to the parent"),
         crate::agent::control::CompletionParentAdoption::Adopted
@@ -3233,7 +3338,7 @@ async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_
     publish_agent_turn_started(child.thread.as_ref(), second_child_turn.as_ref()).await;
     assert_eq!(
         owner
-            .ensure_v1_completion_watcher(child_thread_id, adoption_source)
+            .ensure_native_v1_completion_watcher(&child.thread, adoption_source)
             .await
             .expect("repeated binding should succeed"),
         crate::agent::control::CompletionParentAdoption::AlreadyBoundToCaller
@@ -3264,43 +3369,95 @@ async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_
         }
     })
     .await
-    .expect("completion should survive an immediate running transition");
+    .expect("completion should reach the adopting parent");
     assert_eq!(
         subagent_notification_texts(parent_session.as_ref()).await,
         vec![format_subagent_notification_message(
             child_thread_id.to_string().as_str(),
+            child_thread_id,
             &AgentStatus::Completed(Some("child done".to_string())),
         )]
     );
+}
 
-    child.thread.session.prepare_for_thread_removal();
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if subagent_notification_texts(parent_session.as_ref())
-                .await
-                .len()
-                == 2
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("removal should deliver a terminal fallback to the adopting parent");
+#[tokio::test]
+async fn resume_agent_live_adoption_prefers_a_new_active_turn_over_historical_completion() {
+    let (_session, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("parent thread should start");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("independently resumed child thread should be live");
+    let historical_turn = child
+        .thread
+        .session
+        .new_turn_with_default_settings("historical-turn".to_string(), Default::default())
+        .await;
+    let active_turn = child
+        .thread
+        .session
+        .new_turn_with_default_settings("active-turn".to_string(), Default::default())
+        .await;
+    publish_agent_turn_started(child.thread.as_ref(), historical_turn.as_ref()).await;
+    publish_agent_turn_started(child.thread.as_ref(), active_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(
+            historical_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                turn_id: historical_turn.sub_id.clone(),
+                client_turn_id: None,
+                root_turn_id: Some(historical_turn.root_turn_id()),
+                last_agent_message: Some("historical result".to_string()),
+                error: None,
+                started_at: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+    let (snapshot, response_subscription) = child.thread.session.subscribe_agent_responses();
+    drop(response_subscription);
     assert_eq!(
-        subagent_notification_texts(parent_session.as_ref()).await,
-        vec![
-            format_subagent_notification_message(
-                child_thread_id.to_string().as_str(),
-                &AgentStatus::Completed(Some("child done".to_string())),
-            ),
-            format_subagent_notification_message(
-                child_thread_id.to_string().as_str(),
-                &AgentStatus::NotFound,
-            ),
-        ]
+        (
+            snapshot.active_turn_id,
+            snapshot.last_terminal,
+            snapshot.status,
+        ),
+        (
+            Some(active_turn.sub_id.clone()),
+            Some((
+                historical_turn.sub_id.clone(),
+                AgentStatus::Completed(Some("historical result".to_string())).into(),
+            )),
+            AgentStatus::Running,
+        )
     );
+
+    let output = ResumeAgentHandler
+        .handle(invocation(
+            Arc::clone(&parent.thread.session),
+            parent.thread.session.new_default_turn().await,
+            "resume_agent",
+            function_payload(json!({
+                "id": child.thread_id.to_string(),
+                "w": "f",
+            })),
+        ))
+        .await
+        .expect("resume_agent should adopt the live thread");
+    let (content, success) = expect_text_output(output);
+    let result: resume_agent::ResumeAgentResult =
+        serde_json::from_str(&content).expect("resume_agent result should be json");
+
+    assert_eq!((result.status, success), (AgentStatus::Running, Some(true)));
 }
 
 #[tokio::test]
@@ -3386,6 +3543,340 @@ async fn resume_agent_restores_closed_agent_and_accepts_send_input() {
         .shutdown_live_agent(agent_id)
         .await
         .expect("shutdown resumed agent");
+}
+
+#[tokio::test]
+async fn live_adoption_reconciles_terminal_that_raced_observed_running_status() {
+    let (_, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("start child thread");
+    let child_turn = child.thread.session.new_default_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(
+            child_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
+                root_turn_id: Some(child_turn.root_turn_id()),
+                started_at: None,
+                last_agent_message: Some("completed during adoption".to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+
+    let adopted_status = manager
+        .agent_control()
+        .ensure_v1_completion_watcher(
+            Arc::clone(&child.thread),
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent.thread_id,
+                depth: 1,
+                agent_path: None,
+                agent_nickname: None,
+                agent_role: None,
+            }),
+            crate::agent::response_observation::ResponseObservationPolicy::from_parts(
+                /*commentary*/ false,
+                crate::agent::response_observation::FinalResponseObservation::Wake,
+            ),
+            AgentStatus::Running,
+        )
+        .await
+        .expect("adopt completed child");
+    assert_eq!(
+        adopted_status,
+        AgentStatus::Completed(Some("completed during adoption".to_string()))
+    );
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if subagent_notification_texts(parent.thread.session.as_ref())
+                .await
+                .len()
+                == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("racing terminal should reach adopting parent");
+    assert_eq!(
+        subagent_notification_texts(parent.thread.session.as_ref()).await,
+        vec![format_subagent_notification_message(
+            child.thread_id.to_string().as_str(),
+            child.thread_id,
+            &AgentStatus::Completed(Some("completed during adoption".to_string())),
+        )]
+    );
+}
+
+#[tokio::test]
+async fn live_adoption_publishes_presentation_only_terminal_that_raced_running_status() {
+    let (_, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("start child thread");
+    let child_turn = child.thread.session.new_default_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(
+            child_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
+                root_turn_id: Some(child_turn.root_turn_id()),
+                started_at: None,
+                last_agent_message: Some("completed during presentation-only adoption".to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+
+    let adopted_status = manager
+        .agent_control()
+        .ensure_v1_completion_watcher(
+            Arc::clone(&child.thread),
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent.thread_id,
+                depth: 1,
+                agent_path: None,
+                agent_nickname: None,
+                agent_role: None,
+            }),
+            crate::agent::response_observation::ResponseObservationPolicy::from_parts(
+                /*commentary*/ false,
+                crate::agent::response_observation::FinalResponseObservation::PresentationOnly,
+            ),
+            AgentStatus::Running,
+        )
+        .await
+        .expect("adopt completed child for presentation-only delivery");
+    assert_eq!(
+        adopted_status,
+        AgentStatus::Completed(Some(
+            "completed during presentation-only adoption".to_string()
+        ))
+    );
+
+    let completion_visibility = timeout(Duration::from_secs(5), async {
+        loop {
+            let event = parent
+                .thread
+                .next_event()
+                .await
+                .expect("parent completion event");
+            let EventMsg::ItemCompleted(event) = event.msg else {
+                continue;
+            };
+            let TurnItem::AgentMessage(item) = event.item else {
+                continue;
+            };
+            if let Some(visibility) =
+                sub_agent_completion_model_visibility_from_response_item_id(&item.id)
+            {
+                break visibility;
+            }
+        }
+    })
+    .await
+    .expect("presentation-only completion should reach the adopting parent");
+    assert_eq!(
+        completion_visibility,
+        SubAgentCompletionModelVisibility::NotVisible
+    );
+    assert_eq!(
+        subagent_notification_texts(parent.thread.session.as_ref()).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn live_adoption_synthesizes_terminal_from_final_snapshot_status() {
+    let (_, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("start child thread");
+    let child_turn = child.thread.session.new_default_turn().await;
+    publish_agent_turn_started(child.thread.as_ref(), child_turn.as_ref()).await;
+    child
+        .thread
+        .session
+        .send_event(child_turn.as_ref(), EventMsg::ShutdownComplete)
+        .await;
+
+    let adopted_status = manager
+        .agent_control()
+        .ensure_v1_completion_watcher(
+            Arc::clone(&child.thread),
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent.thread_id,
+                depth: 1,
+                agent_path: None,
+                agent_nickname: None,
+                agent_role: None,
+            }),
+            crate::agent::response_observation::ResponseObservationPolicy::from_parts(
+                /*commentary*/ false,
+                crate::agent::response_observation::FinalResponseObservation::Wake,
+            ),
+            AgentStatus::Running,
+        )
+        .await
+        .expect("adopt shutdown child");
+    assert_eq!(adopted_status, AgentStatus::Shutdown);
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if subagent_notification_texts(parent.thread.session.as_ref())
+                .await
+                .len()
+                == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("synthetic terminal should reach adopting parent");
+    assert_eq!(
+        subagent_notification_texts(parent.thread.session.as_ref()).await,
+        vec![format_subagent_notification_message(
+            child.thread_id.to_string().as_str(),
+            child.thread_id,
+            &AgentStatus::Shutdown,
+        )]
+    );
+}
+
+#[tokio::test]
+async fn resume_agent_x_returns_status_and_persists_audit_without_subscribing() {
+    let manager = thread_manager();
+    let (_, turn) = make_session_and_context().await;
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start parent thread");
+    let child = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("start target thread");
+    let session = Arc::clone(&parent.thread.session);
+    let turn = session.new_default_turn().await;
+
+    let output = ResumeAgentHandler
+        .handle(invocation(
+            Arc::clone(&session),
+            turn,
+            "resume_agent",
+            function_payload(json!({
+                "id": child.thread_id.to_string(),
+                "w": "x",
+            })),
+        ))
+        .await
+        .expect("resume_agent x should return the live target status");
+    let (content, success) = expect_text_output(output);
+    let result: resume_agent::ResumeAgentResult =
+        serde_json::from_str(&content).expect("resume_agent result should be json");
+
+    assert_eq!(result.status, child.thread.agent_status().await);
+    assert_eq!(success, Some(true));
+    assert!(
+        manager
+            .agent_control()
+            .response_observation_snapshots(
+                session.presentation_id(),
+                child.thread.session.presentation_id(),
+            )
+            .is_empty(),
+        "x must not create a runtime response watcher relationship"
+    );
+    parent
+        .thread
+        .flush_rollout()
+        .await
+        .expect("flush parent audit record");
+    let stored = parent
+        .thread
+        .session
+        .services
+        .thread_store
+        .load_canonical_artifact_segments(codex_thread_store::LoadThreadHistoryParams {
+            thread_id: parent.thread_id,
+            include_archived: true,
+        })
+        .await
+        .expect("read complete parent audit");
+    assert_eq!(
+        stored.segments.len(),
+        1,
+        "the parent has no inherited lineage"
+    );
+    let observation = stored
+        .segments
+        .into_iter()
+        .flatten()
+        .find_map(|item| match item {
+            RolloutItem::AgentResponseObservation(observation)
+                if observation.target_thread_id == child.thread_id =>
+            {
+                Some(observation)
+            }
+            _ => None,
+        })
+        .expect("resolved x audit observation");
+    assert_eq!(
+        (
+            observation.observer_thread_id,
+            observation.target_thread_id,
+            observation.pending_commentary,
+            observation.final_delivery,
+        ),
+        (
+            parent.thread_id,
+            child.thread_id,
+            false,
+            codex_protocol::protocol::AgentResponseFinalDelivery::None,
+        )
+    );
 }
 
 #[tokio::test]
@@ -4139,7 +4630,7 @@ async fn wait_agent_times_out_when_status_is_not_final() {
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
 }
@@ -4177,7 +4668,7 @@ async fn wait_agent_clamps_short_timeouts_to_minimum() {
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
 }
@@ -4197,7 +4688,7 @@ async fn wait_agent_returns_final_status_without_timeout() {
 
     let _ = thread
         .thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
     let _ = timeout(Duration::from_secs(1), status_rx.changed())
@@ -4952,7 +5443,7 @@ async fn multi_agent_v2_interrupt_agent_accepts_unloaded_task_name_target() {
         .await
         .expect("worker thread should be loaded before removal");
     stale_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("removed worker thread should still accept shutdown");
     stale_thread.wait_until_terminated().await;

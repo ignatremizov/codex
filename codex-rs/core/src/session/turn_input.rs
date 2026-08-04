@@ -353,7 +353,7 @@ pub(super) async fn admit(
                 session,
                 dispatch_span,
                 request,
-                submission_id,
+                submission_id.clone(),
                 realtime_admission,
             )
             .await
@@ -371,7 +371,7 @@ pub(super) async fn admit(
             start_if_idle(
                 session,
                 request,
-                submission_id,
+                submission_id.clone(),
                 kind,
                 /*expected_previous_turn_id*/ None,
                 realtime_admission,
@@ -393,16 +393,18 @@ pub(super) async fn admit(
                 }
                 SubmittedTurnInput::UserInput { .. }
                 | SubmittedTurnInput::InterAgentCommunication(_) => {
-                    return Err(CodexErr::InvalidRequest(
-                        "continuation requires internal response input or an empty wake"
-                            .to_string(),
-                    ));
+                    let message = "continuation requires internal response input or an empty wake";
+                    session.reject_input_turn_admission(
+                        &submission_id,
+                        CodexErr::InvalidRequest(message.to_string()),
+                    );
+                    return Err(CodexErr::InvalidRequest(message.to_string()));
                 }
             }
             start_if_idle(
                 session,
                 request,
-                submission_id,
+                submission_id.clone(),
                 TurnStartKind::Recovery,
                 Some(expected_previous_turn_id),
                 realtime_admission,
@@ -416,7 +418,7 @@ pub(super) async fn admit(
                 dispatch_span,
                 request,
                 expected_turn_id,
-                submission_id,
+                submission_id.clone(),
                 realtime_admission,
             )
             .await
@@ -428,6 +430,21 @@ pub(super) async fn admit(
     ) = &result
     {
         tracing::Span::current().record("turn.id", turn_id);
+    }
+    match &result {
+        Ok(TurnInputSubmission::NotSubmitted { reason }) => session.reject_input_turn_admission(
+            &submission_id,
+            CodexErr::InvalidRequest(format!("turn input was not submitted: {reason:?}")),
+        ),
+        Err(error) => session.reject_input_turn_admission(
+            &submission_id,
+            CodexErr::InvalidRequest(error.to_string()),
+        ),
+        Ok(
+            TurnInputSubmission::Accepted
+            | TurnInputSubmission::Started { .. }
+            | TurnInputSubmission::Steered { .. },
+        ) => {}
     }
     result
 }
@@ -570,8 +587,13 @@ async fn start_or_steer(
         )
         .await
     {
-        Ok((turn_id, root_turn_id)) => {
-            settings.apply_steered(session, submission_id).await?;
+        Ok(resolution) => {
+            settings
+                .apply_steered(session, submission_id.clone())
+                .await?;
+            let turn_id = resolution.target_turn_id.clone();
+            let root_turn_id = resolution.root_turn_id.clone();
+            session.resolve_input_turn_admission(&submission_id, resolution);
             Ok(TurnInputSubmission::Steered {
                 turn_id,
                 root_turn_id,
@@ -653,7 +675,7 @@ async fn start_if_idle(
         submission_id,
         kind,
         expected_previous_turn_id,
-        realtime_handoff_id,
+        realtime_admission,
         goal_daybreak,
         (),
         |_| {},
@@ -687,7 +709,7 @@ impl Session {
             self.next_internal_sub_id(),
             kind,
             /*expected_previous_turn_id*/ None,
-            /*realtime_handoff_id*/ None,
+            /*realtime_admission*/ None,
             goal_daybreak,
             lease,
             on_admitted,
@@ -706,7 +728,7 @@ async fn start_if_idle_with_lease(
     submission_id: String,
     kind: TurnStartKind,
     expected_previous_turn_id: Option<String>,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
     goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
     lease: impl Send,
     on_admitted: impl FnOnce(&str) + Send,
@@ -762,6 +784,29 @@ async fn start_if_idle_with_lease(
         });
     }
 
+    let observation = if kind == TurnStartKind::Automatic {
+        Some(
+            session
+                .services
+                .local_agent_runtime
+                .control(session.session_id())
+                .acquire_response_observation_transaction(session.presentation_id())
+                .await,
+        )
+    } else {
+        None
+    };
+    if kind == TurnStartKind::Automatic
+        && session
+            .services
+            .local_agent_runtime
+            .control(session.session_id())
+            .has_bound_final_response_wake(session.presentation_id())
+    {
+        return Ok(TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::PendingTriggerTurn,
+        });
+    }
     let turn_state = {
         let mut active_turn = session.active_turn.lock().await;
         if let Some(expected) = expected_previous_turn_id {
@@ -789,6 +834,7 @@ async fn start_if_idle_with_lease(
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
     };
+    drop(observation);
     // The reserved turn now owns admission. Lifecycle callbacks may reacquire the goal lease.
     drop(lease);
 
@@ -939,8 +985,13 @@ async fn steer(
         )
         .await
     {
-        Ok((turn_id, root_turn_id)) => {
-            settings.apply_steered(session, submission_id).await?;
+        Ok(resolution) => {
+            settings
+                .apply_steered(session, submission_id.clone())
+                .await?;
+            let turn_id = resolution.target_turn_id.clone();
+            let root_turn_id = resolution.root_turn_id.clone();
+            session.resolve_input_turn_admission(&submission_id, resolution);
             Ok(TurnInputSubmission::Steered {
                 turn_id,
                 root_turn_id,
@@ -1138,6 +1189,7 @@ impl Session {
             && Arc::ptr_eq(&active_turn.turn_state, turn_state)
         {
             *active_turn_guard = None;
+            self.active_turn_transition.notify_waiters();
             true
         } else {
             false
@@ -1165,7 +1217,7 @@ impl Session {
         required_final_output_json_schema: Option<&Value>,
         responsesapi_client_metadata: ResponsesApiClientMetadataUpdate,
         input_metadata: UserInputMetadata,
-    ) -> Result<(String, String), NotSubmittedReason> {
+    ) -> Result<super::InputTurnAdmissionResolution, NotSubmittedReason> {
         let mut active = loop {
             let active = self.active_turn.lock().await;
             let Some(interrupt) = active
@@ -1256,6 +1308,11 @@ impl Session {
         };
         self.bind_realtime_handoffs_to_turn(std::slice::from_ref(&input), active_turn_id)
             .await;
+        // Capture the observation boundary before notifying the model runner of the input.
+        let resolution = self.capture_input_turn_admission_resolution(
+            active_turn_id.clone(),
+            active_task.turn_context.root_turn_id(),
+        );
         self.input_queue
             .extend_pending_input_and_notify_for_turn_state(
                 active_turn.turn_state.as_ref(),
@@ -1268,10 +1325,7 @@ impl Session {
         if let Some(link) = active_task.span_link.clone() {
             link.add_to(dispatch_span);
         }
-        Ok((
-            active_turn_id.clone(),
-            active_task.turn_context.root_turn_id(),
-        ))
+        Ok(resolution)
     }
 }
 

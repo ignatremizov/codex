@@ -106,38 +106,46 @@ impl Handler {
         };
 
         let deadline_at_ms = now_unix_timestamp_ms().checked_add(timeout_ms);
-        let presentation_guard = session
-            .services
-            .local_agent_runtime
-            .control(session.session_id())
-            .register_targeted_wait_agent_presentation(
-                session.presentation_id(),
-                receiver_thread_ids.as_slice(),
-            );
+        // Claim the final-outcome presentation before taking any status snapshot or subscription.
+        // A child can complete during setup, and its watcher must already see this wait as the
+        // owner.
+        let visible_ids = receiver_agents
+            .iter()
+            .map(|agent| agent.thread_id)
+            .collect::<Vec<_>>();
+        let presentation_guard = local_agent_control
+            .register_targeted_wait_agent_presentation(session.presentation_id(), &visible_ids);
         let mut status_rxs = Vec::with_capacity(receiver_thread_ids.len());
         let mut initial_final_statuses = Vec::new();
         for (id, thread) in receiver_thread_ids.iter().zip(threads) {
             match thread {
                 Ok(thread) => {
-                    let updates = thread.session.subscribe_agent_status_events();
-                    let status = updates.initial_status().clone();
-                    if is_final(&status) {
+                    let (status, rx) = thread.session.subscribe_terminal_status_events();
+                    if is_final(&status.status) {
                         initial_final_statuses.push((*id, status));
                     }
-                    status_rxs.push((*id, updates));
+                    status_rxs.push((*id, rx));
                 }
                 Err(err) if matches!(err.details(), CodexErrorDetails::ThreadNotFound(_)) => {
-                    initial_final_statuses.push((*id, AgentStatus::NotFound));
+                    initial_final_statuses.push((
+                        *id,
+                        crate::session::TerminalStatusEvent {
+                            turn_id: None,
+                            status: AgentStatus::NotFound,
+                        },
+                    ));
                 }
                 Err(err) => {
                     let presentation_commit = presentation_guard.freeze_none();
                     session
-                        .emit_turn_item_completed_with_primary_delivery(
+                        .emit_wait_item_completed(
                             &turn,
                             TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
                                 id: call_id.to_string(),
                                 tool: CollabAgentTool::Wait,
                                 status: CollabAgentToolCallStatus::Failed,
+                                observe_commentary: None,
+                                wake_on_completion: None,
                                 deadline_at_ms: None,
                                 sender_thread_id: session.thread_id,
                                 receiver_thread_ids: Vec::new(),
@@ -148,7 +156,7 @@ impl Handler {
                                 agents_states: Default::default(),
                                 completion_presentation_agent_ids: None,
                             }),
-                            move || presentation_commit.commit(),
+                            presentation_commit,
                         )
                         .await;
                     return Err(collab_agent_error(*id, err));
@@ -162,12 +170,11 @@ impl Handler {
                     id: call_id.clone(),
                     tool: CollabAgentTool::Wait,
                     status: CollabAgentToolCallStatus::InProgress,
+                    observe_commentary: None,
+                    wake_on_completion: None,
                     deadline_at_ms,
                     sender_thread_id: session.thread_id,
-                    receiver_thread_ids: receiver_agents
-                        .iter()
-                        .map(|agent| agent.thread_id)
-                        .collect(),
+                    receiver_thread_ids: visible_ids,
                     receiver_agents: receiver_agents.clone(),
                     prompt: None,
                     model: None,
@@ -210,13 +217,24 @@ impl Handler {
         };
 
         let timed_out = statuses.is_empty();
-        let mut statuses_by_id = statuses.clone().into_iter().collect::<HashMap<_, _>>();
+        let terminal_statuses_by_id = statuses
+            .iter()
+            .filter(|(id, event)| {
+                target_by_thread_id.contains_key(id)
+                    && !matches!(event.status, AgentStatus::NotFound)
+            })
+            .map(|(thread_id, status)| {
+                (*thread_id, (status.turn_id.clone(), status.status.clone()))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut statuses_by_id = statuses
+            .iter()
+            .map(|(thread_id, status)| (*thread_id, status.status.clone()))
+            .collect::<HashMap<_, _>>();
         let status = wait_tool_call_status(&statuses_by_id);
-        statuses_by_id.retain(|id, status| {
-            target_by_thread_id.contains_key(id) && !matches!(status, AgentStatus::NotFound)
-        });
+        statuses_by_id.retain(|id, _| terminal_statuses_by_id.contains_key(id));
         let presentation_commit =
-            presentation_guard.freeze_for_children(statuses_by_id.keys().copied());
+            presentation_guard.freeze_for_terminal_statuses(&terminal_statuses_by_id);
         let completion_presentation_agent_ids =
             presentation_commit.completion_presentation_agent_ids();
         let result = WaitAgentResult {
@@ -224,19 +242,21 @@ impl Handler {
                 .into_iter()
                 .map(|(id, status)| {
                     let target = target_by_thread_id.get(&id).cloned();
-                    (target.unwrap_or_else(|| id.to_string()), status)
+                    (target.unwrap_or_else(|| id.to_string()), status.status)
                 })
                 .collect(),
             timed_out,
         };
 
         session
-            .emit_turn_item_completed_with_primary_delivery(
+            .emit_wait_item_completed(
                 &turn,
                 TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
                     id: call_id.into(),
                     tool: CollabAgentTool::Wait,
                     status,
+                    observe_commentary: None,
+                    wake_on_completion: None,
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: statuses_by_id.keys().copied().collect(),
@@ -247,7 +267,7 @@ impl Handler {
                     agents_states: statuses_by_id,
                     completion_presentation_agent_ids,
                 }),
-                move || presentation_commit.commit(),
+                presentation_commit,
             )
             .await;
 
@@ -336,14 +356,12 @@ impl ToolOutput for WaitAgentResult {
 
 async fn wait_for_final_status(
     thread_id: ThreadId,
-    mut status_rx: crate::session::AgentStatusSubscription,
-) -> Option<(ThreadId, AgentStatus)> {
+    mut status_rx: crate::session::TerminalStatusSubscription,
+) -> Option<(ThreadId, crate::session::TerminalStatusEvent)> {
     while let Some(status) = status_rx.recv().await {
-        if is_final(&status) {
+        if is_final(&status.status) {
             return Some((thread_id, status));
         }
     }
-    // Explicit removal is an observed NotFound. Silent retirement must not fetch a
-    // replacement runtime's status or expose an incidental eviction Shutdown.
     None
 }
