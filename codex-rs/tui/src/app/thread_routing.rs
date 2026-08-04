@@ -1431,6 +1431,7 @@ impl App {
         };
         let is_turn_started = matches!(notification, ServerNotification::TurnStarted(_));
         let is_thread_closed = matches!(notification, ServerNotification::ThreadClosed(_));
+        self.cache_collab_wake_subscription_for_notification(&notification);
         let notification_status_change = SideParentStatusChange::for_notification(&notification);
         let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
         let (mut notification, previous_pending_status, pending_status, turn_stopped) = {

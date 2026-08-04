@@ -464,12 +464,18 @@ impl App {
             chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
         } else if same_backend {
             for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
+                if self.primary_thread_id == Some(thread_id) {
+                    continue;
+                }
                 chat_widget.set_collab_agent_metadata(
                     thread_id,
                     entry.agent_nickname.clone(),
                     entry.agent_role.clone(),
                 );
             }
+        }
+        if same_backend && let Some(primary_thread_id) = self.primary_thread_id {
+            chat_widget.set_primary_collab_agent_metadata(primary_thread_id);
         }
         chat_widget.restore_kill_buffer_snapshot(previous.take_kill_buffer_snapshot());
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);

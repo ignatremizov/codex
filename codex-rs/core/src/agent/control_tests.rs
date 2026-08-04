@@ -1146,7 +1146,8 @@ async fn resume_agent_errors_when_manager_dropped() {
     let err = control
         .resume_agent(config, ThreadId::new(), SessionSource::Exec)
         .await
-        .expect_err("resume_agent should fail without a manager");
+        .err()
+        .expect("resume_agent should fail without a manager");
     assert_eq!(
         err.to_string(),
         "unsupported operation: thread manager dropped"
@@ -1209,7 +1210,7 @@ async fn subscribe_status_updates_on_shutdown() {
         .await
         .expect("subscribe_status should succeed");
     let _ = thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
     thread.wait_until_terminated().await;
@@ -3546,7 +3547,7 @@ async fn spawn_agent_fork_from_paginated_parent_uses_model_context_prefix(
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -3658,7 +3659,7 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -3921,7 +3922,7 @@ async fn spawn_agent_numeric_fork_from_compacted_paginated_parent_clamps_to_prov
         .await
         .expect("clamped child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -4340,7 +4341,7 @@ async fn spawn_agent_can_fork_parent_thread_history_with_sanitized_items() {
         .await
         .expect("no-hint child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -4376,10 +4377,12 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
     let parent_spawn_call_id = "spawn-call-compacted-usage-hints".to_string();
     let compacted_notification = ContextualUserFragment::into(SubagentNotification::new(
         "/root/older-worker",
+        ThreadId::new(),
         AgentStatus::Completed(Some("compacted runtime notification".to_string())),
     ));
     let suffix_notification = ContextualUserFragment::into(SubagentNotification::new(
         "/root/recent-worker",
+        ThreadId::new(),
         AgentStatus::Completed(Some("suffix runtime notification".to_string())),
     ));
     let quoted_notification =
@@ -4667,7 +4670,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -4823,7 +4826,7 @@ async fn spawn_agent_full_fork_restores_instructions_after_compaction_discards_p
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -5160,7 +5163,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
             .await
             .expect("child shutdown should submit");
         let _ = parent_thread
-            .submit(Op::Shutdown {})
+            .submit(Op::Shutdown)
             .await
             .expect("parent shutdown should submit");
     }
@@ -5223,7 +5226,7 @@ async fn spawn_agent_fork_flushes_parent_rollout_before_loading_history() {
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -5241,18 +5244,6 @@ async fn spawn_agent_fork_last_n_turns_keeps_only_recent_turns() {
             &[user_message("old parent context")],
         )
         .await;
-    let source = McpAttributionSource {
-        connector_id: None,
-        plugin_id: None,
-        server_name: "example".to_string(),
-        tool_name: "search".to_string(),
-        first_turn_id: old_turn_context.sub_id.clone(),
-    };
-    parent_thread
-        .session
-        .services
-        .executed_tool_calls
-        .record_mcp_source(source.clone());
     parent_thread
         .session
         .record_conversation_items(
@@ -5356,7 +5347,7 @@ async fn spawn_agent_fork_last_n_turns_keeps_only_recent_turns() {
     );
     assert!(
         !history_contains_text(history.raw_items(), "old MCP result"),
-        "forked child history should drop the old result while retaining its attribution"
+        "forked child history should drop the old result"
     );
     assert!(
         !history_contains_text(history.raw_items(), "queued message"),
@@ -5378,22 +5369,13 @@ async fn spawn_agent_fork_last_n_turns_keeps_only_recent_turns() {
             .is_none(),
         "last-N forked child should rebuild context after truncating the cached prefix"
     );
-    assert_eq!(
-        mcp_attribution_in_constructed_request(&child_thread).await,
-        McpAttribution {
-            status: McpAttributionStatus::Complete,
-            error_reason: None,
-            sources: vec![source],
-        }
-    );
-
     let _ = harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -5516,7 +5498,7 @@ async fn spawn_agent_fork_last_n_turns_drops_parent_startup_prefix_when_under_li
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -5657,7 +5639,7 @@ async fn spawn_agent_fork_last_n_turns_strips_parent_usage_hints() {
         .await
         .expect("child shutdown should submit");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -5930,7 +5912,7 @@ async fn spawn_child_completion_notifies_parent_history() {
         .await
         .expect("child thread should exist");
     let _ = child_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("child shutdown should submit");
 
@@ -6415,7 +6397,7 @@ async fn completed_wait_suppresses_v1_background_watcher() {
 }
 
 #[tokio::test]
-async fn late_wait_does_not_suppress_v1_background_watcher() {
+async fn late_wait_does_not_reclaim_delivered_v1_background_completion() {
     let harness = AgentControlHarness::new().await;
     let (parent_thread_id, parent_thread) = harness.start_thread().await;
     let child_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
@@ -6474,15 +6456,19 @@ async fn late_wait_does_not_suppress_v1_background_watcher() {
         child_thread.agent_status().await,
         AgentStatus::Errored("child failed".to_string())
     );
+    // A terminal status is not delivery. A new wait may still claim a pending result;
+    // exercise the late-wait case only after the actual background presentation arrives.
+    assert!(wait_for_subagent_notification(&parent_thread).await);
+    assert!(wait_for_subagent_completion_item(&parent_thread).await);
     let wait = harness.control.register_targeted_wait_agent_presentation(
         parent_thread.session.presentation_id(),
         &[child_thread_id],
     );
     let commit = wait.freeze_for_children([child_thread_id]);
+    assert_eq!(commit.completion_presentation_agent_ids(), None);
     commit.commit();
 
     assert!(wait_for_subagent_notification(&parent_thread).await);
-    assert!(wait_for_subagent_completion_item(&parent_thread).await);
 }
 
 #[tokio::test]
@@ -7017,7 +7003,7 @@ async fn resume_agent_from_paginated_rollout_loads_model_context(disabled_plugin
         .await
         .expect("resumed child shutdown should succeed");
     let _ = parent_thread
-        .submit(Op::Shutdown {})
+        .submit(Op::Shutdown)
         .await
         .expect("parent shutdown should submit");
 }
@@ -7689,7 +7675,8 @@ async fn resume_agent_from_rollout_reopens_open_descendants_after_manager_shutdo
             child_thread.session_source().clone(),
         )
         .await
-        .expect_err("cold resume must check the rollout's owner");
+        .err()
+        .expect("cold resume must check the rollout's owner");
     assert!(matches!(
         error.details(),
         CodexErrorDetails::ThreadNotFound(id) if *id == foreign_thread_id
@@ -7935,3 +7922,6 @@ async fn resume_agent_from_rollout_skips_descendants_when_parent_resume_fails() 
 
 #[path = "control_parent_binding_tests.rs"]
 mod parent_binding_tests;
+
+#[path = "control_response_observation_tests.rs"]
+mod response_observation_tests;

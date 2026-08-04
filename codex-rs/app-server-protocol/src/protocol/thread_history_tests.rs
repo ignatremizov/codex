@@ -83,6 +83,8 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
         .expect("terminal completion"),
     );
     let wait = codex_protocol::items::CollabAgentToolCallItem {
+        observe_commentary: None,
+        wake_on_completion: None,
         id: "wait-completion".into(),
         deadline_at_ms: None,
         tool: codex_protocol::items::CollabAgentTool::Wait,
@@ -3021,6 +3023,8 @@ fn reconstructs_collab_resume_end_item() {
     assert_eq!(
         item.payload,
         ThreadItemPayload::CollabAgentToolCall {
+            observe_commentary: None,
+            wake_on_completion: None,
             id: "resume-1".into(),
             tool: CollabAgentTool::ResumeAgent,
             status: CollabAgentToolCallStatus::Completed,
@@ -3075,6 +3079,8 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            observe_commentary: None,
+            wake_on_completion: None,
             id: "spawn-1".into(),
             tool: CollabAgentTool::SpawnAgent,
             status: CollabAgentToolCallStatus::Completed,
@@ -3145,6 +3151,8 @@ fn reconstructs_interrupted_send_input_as_completed_collab_call() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            observe_commentary: None,
+            wake_on_completion: None,
             id: "send-1".into(),
             tool: CollabAgentTool::SendInput,
             status: CollabAgentToolCallStatus::Completed,
@@ -3395,6 +3403,8 @@ fn legacy_wait_end_preserves_canonical_failure() {
         thread_id,
         turn_id: builder.ensure_turn().id.clone(),
         item: CoreTurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+            observe_commentary: None,
+            wake_on_completion: None,
             id: "wait-1".into(),
             tool: CoreCollabAgentTool::Wait,
             status: CoreCollabAgentToolCallStatus::Failed,

@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::next_thread_spawn_depth;
+use crate::agent::response_observation::ResponseObservationPolicy;
 use crate::tools::handlers::multi_agents_spec::create_resume_agent_tool;
 use codex_tools::ToolSpec;
 
@@ -42,6 +43,11 @@ async fn handle_resume_agent(
     let receiver_thread_id = ThreadId::from_string(&args.id).map_err(|err| {
         FunctionCallError::RespondToModel(format!("invalid agent id {}: {err:?}", args.id))
     })?;
+    if receiver_thread_id == session.thread_id {
+        return Err(FunctionCallError::RespondToModel(
+            "an agent cannot resume itself; continue the current turn directly".to_string(),
+        ));
+    }
     let local_agent_control = session
         .services
         .local_agent_runtime
@@ -68,22 +74,34 @@ async fn handle_resume_agent(
         /*agent_role*/ None,
         /*task_name*/ None,
     )?;
-    let mut status = match local_agent_control
+    let live_thread = local_agent_control
         .owned_live_thread(receiver_thread_id)
         .await
-    {
-        Ok(thread) => thread.agent_status().await,
-        Err(_) => AgentStatus::NotFound,
+        .ok();
+    let mut status = match &live_thread {
+        Some(thread) => thread.agent_status().await,
+        None => AgentStatus::NotFound,
     };
     let was_not_found = matches!(status, AgentStatus::NotFound);
     let mut live_adoption_error = None;
-    if !was_not_found
+    if let Some(thread) = live_thread
+        && !was_not_found
         && receiver_thread_id != session.thread_id()
-        && let Err(err) = local_agent_control
-            .ensure_v1_completion_watcher(receiver_thread_id, resumed_session_source.clone())
-            .await
     {
-        live_adoption_error = Some(collab_agent_error(receiver_thread_id, err));
+        match local_agent_control
+            .ensure_v1_completion_watcher(
+                thread,
+                resumed_session_source.clone(),
+                args.w,
+                status.clone(),
+            )
+            .await
+        {
+            Ok(adopted_status) => status = adopted_status,
+            Err(err) => {
+                live_adoption_error = Some(collab_agent_error(receiver_thread_id, err));
+            }
+        }
     }
 
     session
@@ -93,6 +111,8 @@ async fn handle_resume_agent(
                 id: call_id.to_string(),
                 tool: CollabAgentTool::ResumeAgent,
                 status: CollabAgentToolCallStatus::InProgress,
+                observe_commentary: Some(args.w.commentary()),
+                wake_on_completion: args.w.wake_on_completion_item_value(),
                 deadline_at_ms: None,
                 sender_thread_id: session.thread_id,
                 receiver_thread_ids: vec![receiver_thread_id],
@@ -110,7 +130,7 @@ async fn handle_resume_agent(
         )
         .await;
 
-    let (receiver_agent, mut error) = if was_not_found {
+    let (receiver_agent, error) = if was_not_found {
         let result = async {
             let config =
                 build_agent_resume_config(&turn).map_err(FunctionCallError::RespondToModel)?;
@@ -121,9 +141,30 @@ async fn handle_resume_agent(
         }
         .await;
         match result {
-            Ok((agent, _)) => {
+            Ok((agent, thread)) => {
                 status = agent.status;
-                (agent.metadata, None)
+                let error = if !matches!(status, AgentStatus::NotFound)
+                    && receiver_thread_id != session.thread_id()
+                {
+                    match local_agent_control
+                        .ensure_v1_completion_watcher(
+                            thread,
+                            resumed_session_source,
+                            args.w,
+                            status.clone(),
+                        )
+                        .await
+                    {
+                        Ok(adopted_status) => {
+                            status = adopted_status;
+                            None
+                        }
+                        Err(err) => Some(collab_agent_error(receiver_thread_id, err)),
+                    }
+                } else {
+                    None
+                };
+                (agent.metadata, error)
             }
             Err(error) => {
                 status = AgentStatus::NotFound;
@@ -133,16 +174,6 @@ async fn handle_resume_agent(
     } else {
         (receiver_agent, live_adoption_error)
     };
-    if error.is_none()
-        && was_not_found
-        && !matches!(status, AgentStatus::NotFound)
-        && receiver_thread_id != session.thread_id()
-        && let Err(err) = local_agent_control
-            .ensure_v1_completion_watcher(receiver_thread_id, resumed_session_source)
-            .await
-    {
-        error = Some(collab_agent_error(receiver_thread_id, err));
-    }
     session
         .emit_turn_item_completed(
             &turn,
@@ -150,6 +181,8 @@ async fn handle_resume_agent(
                 id: call_id.into(),
                 tool: CollabAgentTool::ResumeAgent,
                 status: collab_tool_call_status(&status, Some(receiver_thread_id)),
+                observe_commentary: Some(args.w.commentary()),
+                wake_on_completion: args.w.wake_on_completion_item_value(),
                 deadline_at_ms: None,
                 sender_thread_id: session.thread_id(),
                 receiver_thread_ids: vec![receiver_thread_id],
@@ -185,6 +218,8 @@ impl CoreToolRuntime for Handler {
 #[derive(Debug, Deserialize)]
 struct ResumeAgentArgs {
     id: String,
+    #[serde(default)]
+    w: ResponseObservationPolicy,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]

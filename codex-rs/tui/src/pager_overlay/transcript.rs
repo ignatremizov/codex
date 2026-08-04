@@ -528,7 +528,18 @@ impl TranscriptOverlay {
         if self.is_dot_exchange() {
             return;
         }
-        self.view.clear_review_target();
+        if cells.len() != self.cells.len() {
+            self.view.clear_review_target();
+        } else if self.view.pending_dot_anchor(&self.cells).is_none() {
+            // A Dot confirmation can move the anchored upload past a queued sibling. Let
+            // replace_projection follow its request ID before an index-based remap loses it.
+            for (index, (previous, replacement)) in self.cells.iter().zip(&cells).enumerate() {
+                if !Arc::ptr_eq(previous, replacement) {
+                    self.view
+                        .replace_range(&self.cells, index..index + 1, replacement);
+                }
+            }
+        }
         self.replace_projection(cells);
     }
 

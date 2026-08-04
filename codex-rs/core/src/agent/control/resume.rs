@@ -11,7 +11,6 @@ use super::*;
 use crate::CodexThread;
 use crate::agent::history::load_agent_model_context;
 use crate::agent::types::LiveAgent;
-use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
 use crate::thread_manager::LoadedSuspendedAgent;
 use codex_history::RolloutItem;
@@ -120,7 +119,7 @@ impl LocalAgentControl {
         config: Config,
         thread_id: ThreadId,
         source: SessionSource,
-    ) -> CodexResult<(LiveAgent, ThreadConfigSnapshot)> {
+    ) -> CodexResult<(LiveAgent, Arc<CodexThread>)> {
         let manager = self.runtime.upgrade()?;
         let thread = match manager.get_thread(thread_id).await {
             Ok(thread)
@@ -146,8 +145,7 @@ impl LocalAgentControl {
             metadata: self.get_agent_metadata(thread_id).unwrap_or_default(),
             status: thread.agent_status().await,
         };
-        let config = thread.config_snapshot().await;
-        Ok((agent, config))
+        Ok((agent, thread))
     }
 
     pub(crate) async fn ensure_resume_history_in_session(
@@ -619,6 +617,13 @@ impl LocalAgentControl {
                 required_session_id: Some(required_session_id),
             })
             .await?;
+        if resumed_thread.runtime_origin == crate::thread_manager::ThreadRuntimeOrigin::Existing {
+            // Failure cleanup below owns only a runtime allocated by this restoration.
+            // Never tear down an independently admitted runtime if that contract changes.
+            return Err(CodexErr::Fatal(
+                "deferred agent restoration adopted an existing runtime".to_string(),
+            ));
+        }
         let validation = if multi_agent_version == MultiAgentVersion::V2 {
             self.validate_loaded_v2_agent(&resumed_thread.thread, Some(&notification_source))
                 .and_then(|_| {

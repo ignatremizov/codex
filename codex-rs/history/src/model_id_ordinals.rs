@@ -54,6 +54,7 @@ pub fn next_model_id_ordinals(records: &[RolloutItem]) -> (u64, u64) {
             }
             RolloutItem::DynamicToolsUpdated { .. }
             | RolloutItem::InterAgentCommunicationMetadata { .. }
+            | RolloutItem::AgentResponseObservation(_)
             | RolloutItem::TurnContext(_)
             | RolloutItem::TokenUsageRecord(_)
             | RolloutItem::WorldState(_)
