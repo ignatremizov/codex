@@ -171,7 +171,7 @@ impl Session {
         }
         if let Some(error) = input_error {
             self.conversation.stop_for_history_recovery().await;
-            return Err(CodexErr::Io(error));
+            return Err(error);
         }
         Ok(())
     }

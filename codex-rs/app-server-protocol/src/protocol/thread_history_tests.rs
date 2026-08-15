@@ -83,6 +83,8 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
         .expect("terminal completion"),
     );
     let wait = codex_protocol::items::CollabAgentToolCallItem {
+        target_messages: None,
+        queue_input: None,
         observe_commentary: None,
         wake_on_completion: None,
         id: "wait-completion".into(),
@@ -139,6 +141,7 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
                 };
                 let mut builder = ThreadHistoryBuilder::new();
                 builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
+                    agent_queue: None,
                     turn_attribution: None,
                     turn_id: "turn-a".into(),
                     client_turn_id: None,
@@ -253,6 +256,7 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
 
 fn turn_started(turn_id: &str) -> EventMsg {
     EventMsg::TurnStarted(TurnStartedEvent {
+        agent_queue: None,
         turn_attribution: None,
         turn_id: turn_id.to_string(),
         client_turn_id: None,
@@ -2531,6 +2535,7 @@ fn active_turn_summary_preserves_selection_and_completed_metadata() {
         None
     );
     builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
+        agent_queue: None,
         turn_attribution: None,
         turn_id: "turn-1".into(),
         client_turn_id: None,
@@ -2600,6 +2605,7 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
     assert_eq!(builder.active_turn_metadata_snapshot(), None);
     let client_turn_id = "caller:history-turn/01";
     builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
+        agent_queue: None,
         turn_attribution: None,
         turn_id: "turn-1".into(),
         client_turn_id: Some(client_turn_id.into()),
@@ -2815,6 +2821,7 @@ fn late_turn_complete_does_not_close_active_turn() {
 fn late_turn_complete_with_embedded_error_preserves_active_turn() {
     let events = vec![
         EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: "turn-a".into(),
             client_turn_id: None,
@@ -2826,6 +2833,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
         }),
         user_message("first"),
         EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: "turn-b".into(),
             client_turn_id: None,
@@ -3023,6 +3031,8 @@ fn reconstructs_collab_resume_end_item() {
     assert_eq!(
         item.payload,
         ThreadItemPayload::CollabAgentToolCall {
+            target_messages: None,
+            queue_input: None,
             observe_commentary: None,
             wake_on_completion: None,
             id: "resume-1".into(),
@@ -3079,6 +3089,8 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            target_messages: None,
+            queue_input: None,
             observe_commentary: None,
             wake_on_completion: None,
             id: "spawn-1".into(),
@@ -3151,6 +3163,8 @@ fn reconstructs_interrupted_send_input_as_completed_collab_call() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            target_messages: None,
+            queue_input: None,
             observe_commentary: None,
             wake_on_completion: None,
             id: "send-1".into(),
@@ -3289,6 +3303,7 @@ fn error_then_turn_complete_preserves_failed_status() {
 fn turn_complete_with_embedded_error_marks_turn_failed() {
     let events = vec![
         EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: "turn-a".into(),
             client_turn_id: None,
@@ -3403,6 +3418,8 @@ fn legacy_wait_end_preserves_canonical_failure() {
         thread_id,
         turn_id: builder.ensure_turn().id.clone(),
         item: CoreTurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+            target_messages: None,
+            queue_input: None,
             observe_commentary: None,
             wake_on_completion: None,
             id: "wait-1".into(),
@@ -3705,6 +3722,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
 
     let start_changes = builder.handle_rollout_item_with_changes(&RolloutItem::EventMsg(
         EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: "turn-a".into(),
             client_turn_id: None,
@@ -3819,6 +3837,7 @@ fn changed_rollout_items_dedupe_turn_metadata_snapshots() {
     let mut builder = ThreadHistoryBuilder::new();
     let changes = builder.handle_rollout_items_with_changes(&[
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: "turn-a".into(),
             client_turn_id: None,

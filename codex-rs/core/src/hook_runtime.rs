@@ -71,6 +71,7 @@ use crate::guardian::GuardianReviewContext;
 use crate::hook_environment_executor::with_environment_hooks;
 use crate::hook_environment_executor::with_tool_environment_hooks;
 use crate::session::InputOrigin;
+use crate::session::PromptInputKind;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -812,7 +813,9 @@ pub(crate) async fn inspect_pending_input(
             )
             .await
         }
-        TurnInput::ResponseItem(_) | TurnInput::FunctionCallOutput(_) => HookRuntimeOutcome {
+        TurnInput::AgentInput { .. }
+        | TurnInput::ResponseItem(_)
+        | TurnInput::FunctionCallOutput(_) => HookRuntimeOutcome {
             should_stop: false,
             additional_contexts: Vec::new(),
         },
@@ -830,22 +833,51 @@ pub(crate) async fn record_pending_input(
     pending_input: TurnInput,
     additional_contexts: Vec<codex_hooks::HookContext>,
     persist_context: PersistContext,
-) -> std::io::Result<()> {
+) -> codex_protocol::error::Result<()> {
     match pending_input {
         TurnInput::UserInput {
             content,
             client_id,
             metadata,
         } => {
-            sess.record_user_prompt_and_emit_turn_item(
-                turn_context.as_ref(),
-                model_info,
-                content.as_slice(),
-                client_id,
-                metadata,
-                persist_context,
-            )
-            .await?;
+            return sess
+                .record_prompt_and_emit_turn_item(
+                    turn_context.as_ref(),
+                    model_info,
+                    content.as_slice(),
+                    persist_context,
+                    PromptInputKind::User {
+                        client_id,
+                        metadata,
+                    },
+                    additional_context_messages(additional_contexts)
+                        .into_iter()
+                        .map(codex_history::ResponseItemEnvelope::new)
+                        .collect(),
+                )
+                .await;
+        }
+        TurnInput::AgentInput {
+            content,
+            presentation,
+            metadata,
+        } => {
+            return sess
+                .record_prompt_and_emit_turn_item(
+                    turn_context.as_ref(),
+                    model_info,
+                    &content,
+                    persist_context,
+                    PromptInputKind::Agent {
+                        presentation,
+                        metadata,
+                    },
+                    additional_context_messages(additional_contexts)
+                        .into_iter()
+                        .map(codex_history::ResponseItemEnvelope::new)
+                        .collect(),
+                )
+                .await;
         }
         // Raw steers can imitate any context wrapper and have no verified source.
         TurnInput::ResponseItem(item) => {
@@ -881,7 +913,7 @@ pub(crate) async fn record_pending_input(
         }
     }
     record_additional_contexts(sess, turn_context, additional_contexts).await;
-    Ok(())
+    sess.check_history_publication()
 }
 
 /// Processes finished async hook results at a safe turn boundary.

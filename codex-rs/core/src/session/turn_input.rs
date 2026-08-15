@@ -360,10 +360,14 @@ pub(super) async fn admit(
         }
         TurnInputMode::StartIfIdle => {
             let kind = match &request.request.input {
-                SubmittedTurnInput::UserInput { content, .. } if !content.is_empty() => {
+                SubmittedTurnInput::UserInput { content, .. }
+                | SubmittedTurnInput::AgentInput { content, .. }
+                    if !content.is_empty() =>
+                {
                     TurnStartKind::User
                 }
                 SubmittedTurnInput::UserInput { .. }
+                | SubmittedTurnInput::AgentInput { .. }
                 | SubmittedTurnInput::ResponseItem(_)
                 | SubmittedTurnInput::AnnotatedResponseItem(_)
                 | SubmittedTurnInput::InterAgentCommunication(_) => TurnStartKind::Automatic,
@@ -392,6 +396,7 @@ pub(super) async fn admit(
                     request.request.start = session.agent_message_wake_options().await;
                 }
                 SubmittedTurnInput::UserInput { .. }
+                | SubmittedTurnInput::AgentInput { .. }
                 | SubmittedTurnInput::InterAgentCommunication(_) => {
                     let message = "continuation requires internal response input or an empty wake";
                     session.reject_input_turn_admission(
@@ -514,7 +519,9 @@ fn user_input_metadata(
         native_realtime_origin,
         used_dictation: patch.or(replacement).and_then(|value| value.parse().ok()),
         origin: UserInputOrigin::from_turn_trigger(request.start.turn_trigger.as_deref()),
-        response_item_uuid: request.user_item_uuid,
+        response_item_uuid: matches!(&request.input, SubmittedTurnInput::UserInput { .. })
+            .then_some(request.user_item_uuid)
+            .flatten(),
         realtime_handoff_id: realtime_admission.and_then(|admission| admission.handoff_id),
         extension_data: request.user_input_extension_data.clone(),
         ..Default::default()
@@ -548,7 +555,8 @@ async fn start_or_steer(
         ..
     } = request;
     let has_explicit_input = match &input {
-        SubmittedTurnInput::UserInput { content, .. } => !content.is_empty(),
+        SubmittedTurnInput::UserInput { content, .. }
+        | SubmittedTurnInput::AgentInput { content, .. } => !content.is_empty(),
         SubmittedTurnInput::ResponseItem(ResponseItem::FunctionCallOutput {
             call_id: None,
             ..
@@ -559,7 +567,8 @@ async fn start_or_steer(
         }) => true,
         _ => {
             return Err(CodexErr::InvalidRequest(
-                "only user input, agent messages, or standalone function-call outputs can start or steer a turn"
+                "only user or agent input, or standalone function-call outputs, can start or \
+                 steer a turn"
                     .to_string(),
             ));
         }
@@ -692,7 +701,8 @@ impl Session {
         on_admitted: impl FnOnce(&str) + Send,
     ) -> CodexResult<TurnInputSubmission> {
         let kind = match &request.input {
-            SubmittedTurnInput::UserInput { content, .. } => {
+            SubmittedTurnInput::UserInput { content, .. }
+            | SubmittedTurnInput::AgentInput { content, .. } => {
                 if content.is_empty() {
                     TurnStartKind::Automatic
                 } else {
@@ -958,9 +968,12 @@ async fn steer(
         responsesapi_client_metadata,
         ..
     } = request;
-    if !matches!(&input, SubmittedTurnInput::UserInput { .. }) {
+    if !matches!(
+        &input,
+        SubmittedTurnInput::UserInput { .. } | SubmittedTurnInput::AgentInput { .. }
+    ) {
         return Err(CodexErr::InvalidRequest(
-            "only user input can steer a turn".to_string(),
+            "only user or agent input can steer a turn".to_string(),
         ));
     }
     let settings = PreparedTurnInputSettings::prepare(
@@ -1270,7 +1283,12 @@ impl Session {
             }
         }
 
-        if matches!(input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty()) {
+        if matches!(
+            input,
+            SubmittedTurnInput::UserInput { content, .. }
+                | SubmittedTurnInput::AgentInput { content, .. }
+                if content.is_empty()
+        ) {
             return Err(NotSubmittedReason::EmptyInput);
         }
         // Compare JSON values directly instead of serialized schema text.
@@ -1364,6 +1382,17 @@ async fn pending_turn_input(
         SubmittedTurnInput::UserInput { content, client_id } => TurnInput::UserInput {
             content,
             client_id,
+            metadata: super::UserInputMetadata {
+                acceptance_order: Some(session.reserve_user_input_order().await),
+                ..input_metadata
+            },
+        },
+        SubmittedTurnInput::AgentInput {
+            content,
+            presentation,
+        } => TurnInput::AgentInput {
+            content,
+            presentation,
             metadata: super::UserInputMetadata {
                 acceptance_order: Some(session.reserve_user_input_order().await),
                 ..input_metadata

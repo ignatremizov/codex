@@ -448,7 +448,7 @@ async fn restore_thread_input_state_restores_pending_steers_without_downgrading_
             turn_started_at: None,
         }),
         ThreadInputStateRestoreMode {
-            preserve_in_flight_turn: true,
+            preserve_in_flight_turn: false,
         },
     );
 
@@ -832,10 +832,10 @@ async fn steer_enter_during_final_stream_preserves_follow_up_prompts_in_order() 
 }
 
 #[tokio::test]
-async fn manual_interrupt_restores_pending_steers_to_composer() {
+async fn manual_interrupt_preserves_pending_steers_for_reconciliation() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.on_task_started();
+    handle_turn_started(&mut chat, "turn-1");
     chat.on_agent_message_delta(
         "Final answer line
 "
@@ -862,10 +862,10 @@ async fn manual_interrupt_restores_pending_steers_to_composer() {
     }
     assert!(drain_insert_history(&mut rx).is_empty());
 
-    chat.on_interrupted_turn(TurnAbortReason::Interrupted);
+    handle_turn_interrupted(&mut chat, "turn-1");
 
-    assert!(chat.input_queue.pending_steers.is_empty());
-    assert_eq!(chat.bottom_pane.composer_text(), "queued while streaming");
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
+    assert_eq!(chat.bottom_pane.composer_text(), "");
     assert_no_submit_op(&mut op_rx);
 
     let inserted = drain_insert_history(&mut rx);
@@ -877,10 +877,10 @@ async fn manual_interrupt_restores_pending_steers_to_composer() {
 }
 
 #[tokio::test]
-async fn esc_interrupt_sends_all_pending_steers_immediately_and_keeps_existing_draft() {
+async fn esc_interrupt_keeps_pending_steers_for_core_continuation_and_existing_draft() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.on_task_started();
+    handle_turn_started(&mut chat, "turn-1");
     chat.on_agent_message_delta("Final answer line\n".to_string());
 
     chat.bottom_pane
@@ -922,20 +922,17 @@ async fn esc_interrupt_sends_all_pending_steers_immediately_and_keeps_existing_d
     chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     next_interrupt_op(&mut op_rx);
 
-    chat.on_interrupted_turn(TurnAbortReason::Interrupted);
+    handle_turn_interrupted(&mut chat, "turn-1");
 
-    match next_submit_op(&mut op_rx) {
-        Op::UserTurn { items, .. } => assert_eq!(
-            items,
-            vec![UserInput::Text {
-                text: "first pending steer\nsecond pending steer".to_string(),
-                text_elements: Vec::new(),
-            }]
-        ),
-        other => panic!("expected merged pending steers to submit, got {other:?}"),
-    }
-
-    assert!(chat.input_queue.pending_steers.is_empty());
+    assert_no_submit_op(&mut op_rx);
+    assert_eq!(
+        chat.input_queue
+            .pending_steers
+            .iter()
+            .map(|pending| pending.user_message.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["first pending steer", "second pending steer"]
+    );
     assert_eq!(chat.bottom_pane.composer_text(), "still editing");
     assert_eq!(chat.input_queue.queued_user_messages.len(), 1);
     assert_eq!(
@@ -945,27 +942,25 @@ async fn esc_interrupt_sends_all_pending_steers_immediately_and_keeps_existing_d
 
     let inserted = drain_insert_history(&mut rx);
     assert!(
-        inserted
-            .iter()
-            .any(|cell| lines_to_single_string(cell).contains("first pending steer"))
-    );
-    assert!(
-        inserted
-            .iter()
-            .any(|cell| lines_to_single_string(cell).contains("second pending steer"))
+        inserted.iter().all(|cell| {
+            let text = lines_to_single_string(cell);
+            !text.contains("first pending steer") && !text.contains("second pending steer")
+        }),
+        "pending steers should remain in the preview until Core emits canonical user messages"
     );
 }
 
 #[tokio::test]
-async fn interrupted_steer_precedes_queued_follow_ups_after_parking() {
+async fn parked_interrupted_steer_blocks_queued_follow_up_until_exact_receipt() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
     handle_turn_started(&mut chat, "turn-1");
-    chat.input_queue.pending_steers.push_back(PendingSteer {
+    let steer = PendingSteer {
         admitted_turn_id: Some("turn-1".into()),
-        ..pending_steer("retry the steer")
-    });
+        ..pending_steer("already submitted")
+    };
+    chat.input_queue.pending_steers.push_back(steer.clone());
     assert!(chat.queue_user_message("queued follow-up".into()));
     chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     next_interrupt_op(&mut op_rx);
@@ -973,24 +968,43 @@ async fn interrupted_steer_precedes_queued_follow_ups_after_parking() {
     chat.park_view(crate::backend_id::BackendId::new().thread(thread_id));
     handle_turn_interrupted(&mut chat, "turn-1");
     assert_no_submit_op(&mut op_rx);
+    assert_eq!(chat.queued_user_message_texts(), ["queued follow-up"]);
     assert_eq!(
-        chat.queued_user_message_texts(),
-        ["retry the steer", "queued follow-up"]
+        chat.input_queue.pending_steers,
+        VecDeque::from([steer.clone()])
     );
 
     chat.view_id().set_parked_key(/*key*/ None);
-    assert!(chat.maybe_send_next_queued_input());
+    assert!(!chat.maybe_send_next_queued_input());
+    for (client_id, id) in [
+        (None, "legacy"),
+        (Some("another-submission"), "other"),
+        (Some(steer.client_id.as_str()), "exact"),
+    ] {
+        assert_no_submit_op(&mut op_rx);
+        chat.on_committed_user_message(
+            &[UserInput::Text {
+                text: steer.user_message.text.clone(),
+                text_elements: Vec::new(),
+            }],
+            client_id,
+            /*from_replay*/ false,
+            "continuation",
+            id,
+        );
+    }
     let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
-        unreachable!("expected the resumed editor to submit the steer");
+        unreachable!("expected the next follow-up after the steer committed");
     };
     assert_eq!(
         items,
         [UserInput::Text {
-            text: "retry the steer".into(),
+            text: "queued follow-up".into(),
             text_elements: Vec::new(),
         }]
     );
-    assert_eq!(chat.queued_user_message_texts(), ["queued follow-up"]);
+    assert!(chat.queued_user_message_texts().is_empty());
+    assert!(chat.input_queue.pending_steers.is_empty());
 }
 
 #[tokio::test]
@@ -1016,10 +1030,10 @@ async fn esc_with_pending_steers_overrides_agent_command_interrupt_behavior() {
 }
 
 #[tokio::test]
-async fn manual_interrupt_restores_pending_steer_mention_bindings_to_composer() {
+async fn manual_interrupt_preserves_pending_steer_mention_bindings() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.on_task_started();
+    handle_turn_started(&mut chat, "turn-1");
     chat.on_agent_message_delta("Final answer line\n".to_string());
 
     let mention_bindings = vec![MentionBinding {
@@ -1052,18 +1066,23 @@ async fn manual_interrupt_restores_pending_steer_mention_bindings_to_composer() 
         other => panic!("expected Op::UserTurn, got {other:?}"),
     }
 
-    chat.on_interrupted_turn(TurnAbortReason::Interrupted);
+    handle_turn_interrupted(&mut chat, "turn-1");
 
-    assert_eq!(chat.bottom_pane.composer_text(), "please use $figma");
-    assert_eq!(chat.bottom_pane.take_mention_bindings(), mention_bindings);
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+    assert_eq!(
+        chat.input_queue.pending_steers[0]
+            .user_message
+            .mention_bindings,
+        mention_bindings
+    );
     assert_no_submit_op(&mut op_rx);
 }
 
 #[tokio::test]
-async fn manual_interrupt_restores_pending_steers_before_queued_messages() {
+async fn manual_interrupt_restores_only_unsubmitted_queued_messages() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.on_task_started();
+    handle_turn_started(&mut chat, "turn-1");
     chat.on_agent_message_delta(
         "Final answer line
 "
@@ -1090,15 +1109,11 @@ async fn manual_interrupt_restores_pending_steers_before_queued_messages() {
     }
     assert!(drain_insert_history(&mut rx).is_empty());
 
-    chat.on_interrupted_turn(TurnAbortReason::Interrupted);
+    handle_turn_interrupted(&mut chat, "turn-1");
 
-    assert!(chat.input_queue.pending_steers.is_empty());
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
     assert!(chat.input_queue.queued_user_messages.is_empty());
-    assert_eq!(
-        chat.bottom_pane.composer_text(),
-        "pending steer
-queued draft"
-    );
+    assert_eq!(chat.bottom_pane.composer_text(), "queued draft");
     assert_no_submit_op(&mut op_rx);
 }
 
@@ -1398,6 +1413,7 @@ async fn interrupted_turn_after_goal_budget_limited_uses_budget_message_snapshot
                     completed_at: None,
                     duration_ms: None,
                 },
+                agent_queue: None,
             },
         ),
         /*replay_kind*/ None,
@@ -1481,7 +1497,7 @@ async fn budget_limited_turn_restores_queued_input_without_submitting() {
 // Interrupting to submit pending steers shows the steer-specific notice.
 #[tokio::test]
 async fn interrupted_turn_pending_steers_message_snapshot() {
-    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.input_queue
         .pending_steers
@@ -1499,6 +1515,8 @@ async fn interrupted_turn_pending_steers_message_snapshot() {
         .find(|line| line.contains("Model interrupted to submit steer instructions."))
         .expect("expected steer interrupt info message to be inserted");
     assert_chatwidget_snapshot!("interrupted_turn_pending_steers_message", info);
+    assert_eq!(chat.input_queue.pending_steers.len(), 1);
+    assert_no_submit_op(&mut op_rx);
 }
 
 /// Opening custom prompt from the review popup, pressing Esc returns to the

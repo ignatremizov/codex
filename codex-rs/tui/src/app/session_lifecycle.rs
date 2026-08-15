@@ -413,23 +413,35 @@ impl App {
                     existing_entry.as_ref().map(|entry| entry.is_closed),
                 );
                 if let Some(entry) = existing_entry {
+                    if !has_replay_channel && is_closed {
+                        self.threads.agent_navigation.remove(thread_id);
+                        self.sync_agent_picker_thread(thread_id);
+                        return false;
+                    }
                     self.upsert_agent_picker_thread(
                         thread_id,
                         entry.agent_nickname,
                         entry.agent_role,
                         is_closed,
                     );
-                } else {
+                    self.threads
+                        .agent_navigation
+                        .set_running(thread_id, /*is_running*/ false);
+                    self.sync_agent_picker_thread(thread_id);
+                    !is_closed
+                } else if has_replay_channel {
                     self.upsert_agent_picker_thread(
                         thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
-                        is_closed,
+                        /*is_closed*/ true,
                     );
+                    self.threads
+                        .agent_navigation
+                        .set_running(thread_id, /*is_running*/ false);
+                    self.sync_agent_picker_thread(thread_id);
+                    false
+                } else {
+                    false
                 }
-                self.threads
-                    .agent_navigation
-                    .set_running(thread_id, /*is_running*/ false);
-                self.sync_agent_picker_thread(thread_id);
-                true
             }
         }
     }

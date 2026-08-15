@@ -4,6 +4,7 @@ use super::*;
 use codex_protocol::protocol::is_sub_agent_completion_context_response_item_id;
 use codex_thread_store::LoadSubAgentCompletionContextItemParams;
 use pretty_assertions::assert_eq;
+use std::sync::atomic::Ordering;
 use test_case::test_case;
 
 #[derive(Clone, Copy)]
@@ -95,13 +96,18 @@ impl CompletionFixture {
         route: CompletionRoute,
     ) {
         let turn = self.tester.session.new_default_turn().await;
-        self.tester.session.emit_turn_started(turn.as_ref()).await;
+        self.tester
+            .session
+            .emit_turn_started(turn.as_ref(), crate::state::TaskKind::Regular)
+            .await;
         let turn_id = turn.sub_id.clone();
         let guardian_interruption = matches!(&event, EventMsg::TurnAborted(event)
             if event.error.as_ref().is_some_and(|error|
                 error.codex_error_info == Some(CodexErrorInfo::TooManyDenials)));
-        if let EventMsg::TurnAborted(event) = &mut event {
-            event.turn_id = Some(turn_id.clone());
+        match &mut event {
+            EventMsg::TurnAborted(event) => event.turn_id = Some(turn_id.clone()),
+            EventMsg::TurnComplete(event) => event.turn_id.clone_from(&turn_id),
+            _ => {}
         }
         match route {
             CompletionRoute::Watcher => {
@@ -306,6 +312,29 @@ async fn guardian_stop_preserves_interrupted_status_and_parent_guidance(route: C
 }
 
 #[tokio::test]
+async fn multi_agent_v2_completion_queues_message_for_direct_parent() {
+    let message = "done".to_string();
+    CompletionFixture::new()
+        .await
+        .assert_delivery(
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: None,
+                turn_id: String::new(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some(message.clone()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+            AgentStatus::Completed(Some(message)),
+            CompletionRoute::Direct,
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
     let fixture = CompletionFixture::new().await;
     let parent_id = fixture.worker.session.thread_id();
@@ -327,7 +356,7 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
     fixture
         .tester
         .session
-        .emit_turn_started(turn.as_ref())
+        .emit_turn_started(turn.as_ref(), crate::state::TaskKind::Regular)
         .await;
     let message = "tester result after direct parent removal";
     fixture
@@ -369,4 +398,69 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
             message
         ));
     }
+}
+
+#[tokio::test]
+async fn multi_agent_v2_success_does_not_fall_back_after_direct_parent_shutdown() {
+    let fixture = CompletionFixture::new().await;
+    let control = &fixture._harness.control;
+    control
+        .shutdown_live_agent(fixture.worker.session.thread_id())
+        .await
+        .expect("shutdown the exact direct parent");
+    assert!(!fixture.worker.is_running());
+    assert!(fixture.root.is_running());
+    assert!(fixture.tester.is_running());
+
+    let turn = fixture.tester.session.new_default_turn().await;
+    fixture
+        .tester
+        .session
+        .emit_turn_started(turn.as_ref(), crate::state::TaskKind::Regular)
+        .await;
+    let writes = &control.runtime.unconfirmed_results;
+    let before = writes.load(Ordering::Acquire);
+    let message = "tester success after direct parent shutdown";
+    fixture
+        .tester
+        .session
+        .send_event(
+            turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: None,
+                turn_id: turn.sub_id.clone(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some(message.to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+
+    assert_eq!(
+        fixture.tester.agent_status().await,
+        AgentStatus::Completed(Some(message.to_string()))
+    );
+    assert!(
+        control
+            .take_watcher_terminal_presentation(fixture.tester.session.presentation_id())
+            .is_none()
+    );
+    for recipient in [&fixture.worker, &fixture.root] {
+        assert!(
+            !recipient
+                .session
+                .input_queue
+                .has_mailbox_items_matching(|mail| mail.author == fixture.tester_path)
+                .await
+        );
+        assert!(!history_contains_text(
+            recipient.session.clone_history().await.raw_items(),
+            message
+        ));
+    }
+    assert_eq!(writes.load(Ordering::Acquire), before);
 }

@@ -423,45 +423,7 @@ impl ChatWidget {
     /// When there are queued user messages, restore them into the composer
     /// separated by newlines rather than auto-submitting the next one.
     pub(super) fn on_interrupted_server_turn(&mut self, reason: TurnAbortReason, turn_id: &str) {
-        let queue = &mut self.input_queue;
-        // Recovery for the interrupted turn must leave other admitted steers and
-        // unresolved submissions alone until their own events arrive.
-        let (later, interrupted): (VecDeque<_>, _) = std::mem::take(&mut queue.pending_steers)
-            .into_iter()
-            .partition(|steer| {
-                steer
-                    .admitted_turn_id
-                    .as_deref()
-                    .is_some_and(|id| id != turn_id)
-            });
-        queue.pending_steers = interrupted;
-        let mut unconfirmed = Vec::new();
-        if queue.has_unconfirmed_messages() {
-            let history = std::mem::take(&mut queue.queued_user_message_history_records);
-            for (message, record) in std::mem::take(&mut queue.queued_user_messages)
-                .into_iter()
-                .zip(
-                    history
-                        .into_iter()
-                        .chain(std::iter::repeat(UserMessageHistoryRecord::UserMessageText)),
-                )
-            {
-                if message.is_unconfirmed() {
-                    unconfirmed.push((message, record));
-                } else {
-                    queue.queued_user_messages.push_back(message);
-                    queue.queued_user_message_history_records.push_back(record);
-                }
-            }
-        }
         self.on_interrupted_turn_with_id(reason, Some(turn_id));
-        self.input_queue.pending_steers.extend(later);
-        for (message, record) in unconfirmed {
-            self.input_queue.queued_user_messages.push_back(message);
-            self.input_queue
-                .queued_user_message_history_records
-                .push_back(record);
-        }
         self.input_queue.recovered_queue &= self.input_queue.has_queued_follow_up_messages()
             || !self.input_queue.pending_steers.is_empty();
         self.refresh_pending_input_preview();
@@ -509,13 +471,28 @@ impl ChatWidget {
             }
         }
 
-        // The server has already discarded pending input by the time the
-        // interrupted turn reaches the UI, so any unacknowledged steers still
-        // tracked here must be restored locally instead of waiting for a later commit.
         if self.thread_stream_disconnected && self.thread_usage.replaying_turn_completion {
             // Input queued during the outage belongs to the next turn.
             return;
         }
+        let carried_steers = if let Some(turn_id) = turn_id {
+            // Native turns carry admitted input into one continuation. Keep those, transport-
+            // ambiguous input and steers for other turns in their original submission order.
+            // Only a steer tied to this turn can be marked for a Cloud retry.
+            let (carried, retryable): (VecDeque<_>, _) =
+                std::mem::take(&mut self.input_queue.pending_steers)
+                    .into_iter()
+                    .partition(|steer| {
+                        let admitted = steer.admitted_turn_id.as_deref();
+                        admitted.is_some_and(|id| id != turn_id)
+                            || reason == TurnAbortReason::Interrupted
+                                && !(steer.retry_on_interrupt && admitted == Some(turn_id))
+                    });
+            self.input_queue.pending_steers = retryable;
+            carried
+        } else {
+            VecDeque::new()
+        };
         if self.thread_stream_disconnected {
             // A live interruption in the catch-up stream only settles steers for its
             // turn. Leave outage-queued follow-ups for the reconnect marker.
@@ -533,6 +510,11 @@ impl ChatWidget {
         } else if send_pending_steers_immediately {
             let defer_retry = self.input_queue.resume_handoff.strong_count() > 0
                 || !self.app_event_tx.view_focused()
+                || self
+                    .input_queue
+                    .queued_user_messages
+                    .iter()
+                    .any(QueuedUserMessage::is_unconfirmed)
                 || matches!(
                     self.pending_cloud_status,
                     Some(PendingCloudStatus::CheckingIdle(..))
@@ -592,12 +574,15 @@ impl ChatWidget {
                         UserMessageSource::Prompt,
                     );
                 }
-            } else if let Some(combined) = self.drain_pending_messages_for_restore() {
+            } else if carried_steers.is_empty()
+                && let Some(combined) = self.drain_pending_messages_for_restore()
+            {
                 self.restore_composer_state(combined);
             }
         } else if let Some(combined) = self.drain_pending_messages_for_restore() {
             self.restore_composer_state(combined);
         }
+        self.input_queue.pending_steers.extend(carried_steers);
         self.refresh_pending_input_preview();
         self.request_redraw();
     }
@@ -743,7 +728,8 @@ impl ChatWidget {
                 .drain(..)
                 .map(|steer| user_message_for_restore(steer.user_message, &steer.history_record)),
         );
-        self.drain_queued_messages_for_restore(to_merge, |_| true)
+        // Keep unresolved submissions in place, paired with their recall records.
+        self.drain_queued_messages_for_restore(to_merge, |message| !message.is_unconfirmed())
     }
 
     fn drain_queued_messages_for_restore(
@@ -1017,7 +1003,9 @@ impl ChatWidget {
             self.update_collaboration_mode_indicator();
             self.refresh_model_dependent_surfaces();
             self.restore_composer_state(input_state.composer.unwrap_or_default());
-            let pending_steers = input_state.pending_steers;
+            // Stopping the local clock does not settle a submission. Keep its exact ID,
+            // admission, and matching metadata until a receipt or a definitive rejection.
+            self.input_queue.pending_steers = input_state.pending_steers;
             let mut queued_user_messages = input_state.queued_user_messages;
             for message in &mut queued_user_messages {
                 if let MessageDelivery::AwaitingDispatch(receipt) = &message.delivery {
@@ -1028,43 +1016,6 @@ impl ChatWidget {
                             MessageDelivery::Unsent
                         }
                     };
-                }
-            }
-            let mut queued_user_message_history_records =
-                input_state.queued_user_message_history_records;
-            if preserve_in_flight_turn {
-                self.input_queue.pending_steers = pending_steers;
-            } else {
-                self.input_queue.pending_steers.clear();
-                for pending in pending_steers.into_iter().rev() {
-                    queued_user_messages.push_front(QueuedUserMessage {
-                        source: pending.source,
-                        delivery: if pending.retry_on_interrupt
-                            && let Some(turn_id) = pending.admitted_turn_id
-                        {
-                            MessageDelivery::RetrySteer {
-                                client_id: pending.client_id,
-                                turn_id,
-                                ready: false,
-                            }
-                        } else if input_state.reconnect_pending
-                            && pending.source != UserMessageSource::QuestionAnswer
-                            && let Some(turn_id) = pending.admitted_turn_id
-                        {
-                            MessageDelivery::HeldSteer {
-                                client_id: pending.client_id,
-                                turn_id,
-                            }
-                        } else if input_state.reconnect_pending
-                            || pending.admitted_turn_id.is_some()
-                        {
-                            MessageDelivery::Unconfirmed(Some(pending.client_id))
-                        } else {
-                            MessageDelivery::Unsent
-                        },
-                        ..QueuedUserMessage::from(pending.user_message)
-                    });
-                    queued_user_message_history_records.push_front(pending.history_record);
                 }
             }
             self.input_queue.rejected_steers_queue = input_state.rejected_steers_queue;
@@ -1081,7 +1032,7 @@ impl ChatWidget {
             );
             self.input_queue.queued_user_messages = queued_user_messages;
             self.input_queue.queued_user_message_history_records =
-                queued_user_message_history_records;
+                input_state.queued_user_message_history_records;
             self.input_queue.queued_user_message_history_records.resize(
                 self.input_queue.queued_user_messages.len(),
                 UserMessageHistoryRecord::UserMessageText,

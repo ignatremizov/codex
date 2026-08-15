@@ -4,9 +4,11 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 
 use super::AgentMessageBoardNotification;
+use super::AttributedAgentMessage;
 use super::ContextualUserFragment;
 use super::GuardianRetainedInstructions;
 use super::InternalModelContextFragment;
+use super::LegacyAgentReplyRoute;
 use super::LegacyApplyPatchExecCommandWarning;
 use super::LegacyModelMismatchWarning;
 use super::LegacyUnifiedExecProcessLimitWarning;
@@ -29,6 +31,8 @@ const CONTEXTUAL_USER_FRAGMENT_MATCHERS: &[fn(&str) -> bool] = &[
     EnvironmentsState::matches_text,
     AdditionalContextState::matches_user_text,
     AgentMessageBoardNotification::matches_text,
+    LegacyAgentReplyRoute::matches_text,
+    AttributedAgentMessage::matches_text,
     codex_skills_extension::is_skill_prompt_fragment,
     UserShellCommand::matches_text,
     TurnAborted::matches_text,

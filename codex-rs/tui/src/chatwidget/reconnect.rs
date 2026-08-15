@@ -135,19 +135,26 @@ impl ChatWidget {
         if reconnect_pending || self.input_queue.has_unconfirmed_messages() {
             self.reconcile_recovered_messages(confirmed_message_ids);
         }
-        if reconnect_pending
-            && let Some(message) = self
-                .input_queue
-                .queued_user_messages
-                .iter()
-                .find(|message| {
-                    matches!(
-                        message.delivery,
-                        MessageDelivery::Unconfirmed(_) | MessageDelivery::HeldSteer { .. }
-                    )
-                })
-        {
-            let preview = user_message_preview_text(message, /*history_record*/ None);
+        let uncertain_preview = self
+            .input_queue
+            .pending_steers
+            .front()
+            .map(|pending| {
+                user_message_preview_text(&pending.user_message, Some(&pending.history_record))
+            })
+            .or_else(|| {
+                self.input_queue
+                    .queued_user_messages
+                    .iter()
+                    .find(|message| {
+                        matches!(
+                            message.delivery,
+                            MessageDelivery::Unconfirmed(_) | MessageDelivery::HeldSteer { .. }
+                        )
+                    })
+                    .map(|message| user_message_preview_text(message, /*history_record*/ None))
+            });
+        if reconnect_pending && let Some(preview) = uncertain_preview {
             let preview = if preview.trim().is_empty() {
                 "message with attachments".into()
             } else {
@@ -172,6 +179,32 @@ impl ChatWidget {
         {
             input.reconcile_confirmed_messages(confirmed);
             input.reconnect_pending = true;
+            // Only Cloud recovery can check whether an interrupted turn dropped a steer.
+            // Keep each submission ID and its recall record until that check is complete.
+            for pending in std::mem::take(&mut input.pending_steers).into_iter().rev() {
+                let delivery = match pending.admitted_turn_id {
+                    Some(turn_id) if pending.retry_on_interrupt => MessageDelivery::RetrySteer {
+                        client_id: pending.client_id,
+                        turn_id,
+                        ready: false,
+                    },
+                    Some(turn_id) if pending.source != UserMessageSource::QuestionAnswer => {
+                        MessageDelivery::HeldSteer {
+                            client_id: pending.client_id,
+                            turn_id,
+                        }
+                    }
+                    _ => MessageDelivery::Unconfirmed(Some(pending.client_id)),
+                };
+                input.queued_user_messages.push_front(QueuedUserMessage {
+                    delivery,
+                    source: pending.source,
+                    ..QueuedUserMessage::from(pending.user_message)
+                });
+                input
+                    .queued_user_message_history_records
+                    .push_front(pending.history_record);
+            }
             self.restore_reconnected_input(Some(input), confirmed);
         } else {
             self.reconcile_recovered_messages(confirmed);
@@ -179,6 +212,11 @@ impl ChatWidget {
     }
 
     pub(crate) fn reconcile_recovered_messages(&mut self, confirmed_message_ids: &[String]) {
+        // A stopped projection does not turn an accepted steer into unsent work. Remove only
+        // positive matching receipts, retaining the complete pending input for manual recovery.
+        self.input_queue
+            .pending_steers
+            .retain(|pending| !confirmed_message_ids.contains(&pending.client_id));
         super::user_messages::remove_confirmed_queued_messages(
             &mut self.input_queue.queued_user_messages,
             &mut self.input_queue.queued_user_message_history_records,

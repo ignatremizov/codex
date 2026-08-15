@@ -91,6 +91,7 @@ async fn interrupted_new_turn_does_not_adopt_an_older_guardian_terminal() {
         .send_event_raw(Event {
             id: "newer".to_string(),
             msg: EventMsg::TurnAborted(TurnAbortedEvent {
+                client_turn_id: None,
                 root_turn_id: None,
                 turn_id: Some("newer".to_string()),
                 reason: TurnAbortReason::Interrupted,

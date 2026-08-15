@@ -165,6 +165,10 @@ pub(super) async fn read_thread(
                 rollout_thread.model = thread.model;
                 rollout_thread.reasoning_effort = thread.reasoning_effort;
                 rollout_thread.git_info = thread.git_info;
+                rollout_thread.agent_path = thread.agent_path.or(rollout_thread.agent_path);
+                rollout_thread.agent_role = thread.agent_role.or(rollout_thread.agent_role);
+                rollout_thread.agent_nickname =
+                    thread.agent_nickname.or(rollout_thread.agent_nickname);
                 rollout_thread.permission_profile = permission_profile_from_metadata_value(
                     &metadata_sandbox_policy,
                     rollout_thread.cwd.as_path(),
@@ -460,7 +464,10 @@ async fn stored_thread_from_metadata(
     metadata: ThreadMetadata,
     session_meta: Option<SessionMeta>,
 ) -> StoredThread {
-    let parent_thread_id = session_meta.as_ref().and_then(|meta| meta.parent_thread_id);
+    let parent_thread_id = session_meta
+        .as_ref()
+        .and_then(|meta| meta.parent_thread_id)
+        .or_else(|| parse_or_default(&metadata.source, SessionSource::Unknown).parent_thread_id());
     let history_mode = session_meta
         .as_ref()
         .map(|meta| meta.history_mode)

@@ -369,15 +369,6 @@ async fn mailbox_preemption_retains_final_without_reopening_for_queue_only_mail(
         final_answer,
         responses::ev_completed("first"),
     ]);
-    if !steer_during_drain {
-        // Mail carried into a new user turn is delivered at that turn's next
-        // sampling boundary, rather than ahead of the initial user input.
-        exchanges.push(vec![
-            responses::ev_response_created("next-boundary"),
-            responses::ev_reasoning_item("next-reasoning", &["Reading the new request"], &[]),
-            responses::ev_completed("next-boundary"),
-        ]);
-    }
     exchanges.push(vec![
         responses::ev_response_created("next"),
         responses::ev_assistant_message("next-final", "The new request is answered."),
@@ -428,7 +419,7 @@ async fn mailbox_preemption_retains_final_without_reopening_for_queue_only_mail(
         .await;
     }
     let requests = server.single_connection();
-    assert_eq!(requests.len(), if steer_during_drain { 4 } else { 5 });
+    assert_eq!(requests.len(), 4);
     assert_eq!(
         requests[2].body_json(),
         json!({
@@ -447,17 +438,22 @@ async fn mailbox_preemption_retains_final_without_reopening_for_queue_only_mail(
             .collect::<Vec<_>>(),
         expected_mailbox_input(),
     );
-    let first_next_input = requests[3].body_json()["input"].clone();
-    assert!(
-        first_next_input
-            .as_array()
-            .expect("next user input")
-            .iter()
-            .any(|item| {
-                item["role"] == "user"
-                    && item["content"] == json!([{"type": "input_text", "text": next_prompt}])
-            })
-    );
+    let prompt_index = input
+        .iter()
+        .position(|item| {
+            item["role"] == "user"
+                && item["content"] == json!([{"type": "input_text", "text": next_prompt}])
+        })
+        .expect("next user input");
+    if !steer_during_drain {
+        assert!(
+            input
+                .iter()
+                .rposition(|item| item["type"] == "agent_message")
+                .is_some_and(|mail| mail < prompt_index),
+            "registered mail precedes the fresh prompt on the next turn"
+        );
+    }
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
