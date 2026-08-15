@@ -111,6 +111,7 @@ fn guardian_stdin_reviews_preserve_parent_command_history() {
     let start_turn = |turn_id: &str| {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
+            agent_queue: None,
             turn_id: turn_id.into(),
             client_turn_id: None,
             root_turn_id: None,

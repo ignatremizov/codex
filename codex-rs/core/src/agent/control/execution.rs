@@ -18,6 +18,7 @@ use std::sync::atomic::Ordering;
 pub(super) struct AgentExecutionLimiter {
     active: AtomicUsize,
     max_threads: OnceLock<usize>,
+    pub(super) changed: tokio::sync::Notify,
 }
 
 struct LocalExecutionPermit {
@@ -27,10 +28,29 @@ struct LocalExecutionPermit {
 impl Drop for LocalExecutionPermit {
     fn drop(&mut self) {
         self.limiter.active.fetch_sub(1, Ordering::AcqRel);
+        self.limiter.changed.notify_waiters();
     }
 }
 
 impl LocalAgentControl {
+    pub(super) async fn wait_for_execution_capacity(&self) {
+        loop {
+            let changed = self.runtime.agent_execution_limiter.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self
+                .runtime
+                .agent_execution_limiter
+                .active
+                .load(Ordering::Acquire)
+                < self.execution_limit()
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub(crate) fn ensure_execution_capacity(
         &self,
         multi_agent_version: MultiAgentVersion,
@@ -40,11 +60,7 @@ impl LocalAgentControl {
             return Ok(());
         }
         let limiter = &self.runtime.agent_execution_limiter;
-        let max_threads = self
-            .runtime
-            .subagent_limit_override()
-            .or_else(|| limiter.configured_limit())
-            .unwrap_or(usize::MAX);
+        let max_threads = self.execution_limit();
         if limiter.active.load(Ordering::Acquire) < max_threads {
             Ok(())
         } else {
@@ -53,6 +69,13 @@ impl LocalAgentControl {
                     .with_agent_context(AgentErrorContext::ExecutionCapacity),
             )
         }
+    }
+
+    fn execution_limit(&self) -> usize {
+        self.runtime
+            .subagent_limit_override()
+            .or_else(|| self.runtime.agent_execution_limiter.configured_limit())
+            .unwrap_or(usize::MAX)
     }
 
     pub(crate) fn execution_guard(

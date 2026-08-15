@@ -218,7 +218,7 @@ pub(crate) struct ThreadInputState {
     pub(crate) recovered_answers: bool,
     /// Reconcile delivery against resumed history after recovery or an idle thread switch.
     pub(crate) reconnect_pending: bool,
-    pub(super) user_turn_pending_start: bool,
+    pub(crate) user_turn_pending_start: bool,
     pub(super) pending_user_message_client_id: Option<String>,
     pub(super) submit_pending_steers_after_interrupt: bool,
     pub(super) current_collaboration_mode: CollaborationMode,
@@ -1011,8 +1011,10 @@ impl ThreadInputState {
     }
 
     pub(crate) fn has_unconfirmed_messages(&self) -> bool {
-        self.queued_user_messages
-            .iter()
-            .any(QueuedUserMessage::is_unconfirmed)
+        !self.pending_steers.is_empty()
+            || self
+                .queued_user_messages
+                .iter()
+                .any(QueuedUserMessage::is_unconfirmed)
     }
 }

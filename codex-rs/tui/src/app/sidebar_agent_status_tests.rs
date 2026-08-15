@@ -57,6 +57,8 @@ fn idle_preserves_explicit_outcome_until_new_work() {
     observe(&activity(SubAgentActivityKind::Started), &mut overview);
     let spawn = |status| {
         completed_item(ThreadItemPayload::CollabAgentToolCall {
+            target_messages: None,
+            queue_input: None,
             id: "spawn".into(),
             tool: CollabAgentTool::SpawnAgent,
             status: codex_app_server_protocol::CollabAgentToolCallStatus::Completed,

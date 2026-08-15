@@ -1,6 +1,7 @@
 use super::*;
 use crate::realtime_history::RealtimeHistoryState;
 use crate::session::InputOrigin;
+use crate::session::PromptInputKind;
 use crate::session::UserInputMetadata;
 use crate::session::tests::make_session_and_context;
 use codex_extension_api::ExtensionData;
@@ -183,16 +184,19 @@ async fn realtime_sampling_pairs_history_with_confirmed_input() {
         media_call_id: "rtc_a".to_owned(),
     };
     session
-        .record_user_prompt_and_emit_turn_item(
+        .record_prompt_and_emit_turn_item(
             &turn,
             turn.model_info(),
             &[ResolvedUserInput::text("request".to_owned())],
-            /*client_id*/ None,
-            UserInputMetadata {
-                native_realtime_origin: voice.clone(),
-                ..Default::default()
-            },
             PersistContext::Standard,
+            PromptInputKind::User {
+                client_id: None,
+                metadata: UserInputMetadata {
+                    native_realtime_origin: voice.clone(),
+                    ..Default::default()
+                },
+            },
+            Vec::new(),
         )
         .await
         .unwrap();

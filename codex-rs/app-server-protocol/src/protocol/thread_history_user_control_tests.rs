@@ -56,6 +56,7 @@ fn user_control_on_an_active_turn_does_not_finish_the_source_answer() {
     let mut builder = ThreadHistoryBuilder::new();
     builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
+        agent_queue: None,
         turn_id: "active-source".into(),
         client_turn_id: None,
         root_turn_id: None,

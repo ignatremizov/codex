@@ -67,7 +67,9 @@ impl Session {
                 cause
             }
         };
-        if self.input_queue.has_trigger_turn_mailbox_items().await {
+        if self.input_queue.has_trigger_turn_mailbox_items().await
+            || self.input_queue.has_queued_turn_trigger().await
+        {
             return;
         }
 

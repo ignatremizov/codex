@@ -374,6 +374,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
         .await?;
     app.chat_widget.handle_server_notification(
         ServerNotification::TurnStarted(codex_app_server_protocol::TurnStartedNotification {
+            agent_queue: None,
             thread_id: current_thread.to_string(),
             turn: test_turn("current", TurnStatus::InProgress, Vec::new()),
         }),
@@ -415,7 +416,16 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
         }],
     };
     let accepted_steer = receipt("accepted-steer", accepted_client_id, "accepted steer");
-    let delayed_steer = receipt("delayed-steer", delayed_client_id, "delayed steer");
+    let delayed_steer = receipt("delayed-steer", delayed_client_id.clone(), "delayed steer");
+    let pending_steer_ids = |app: &mut App| {
+        app.chat_widget
+            .capture_thread_input_state()
+            .expect("retained draft")
+            .pending_steers
+            .into_iter()
+            .map(|steer| steer.client_id)
+            .collect::<Vec<_>>()
+    };
     let backend_id = server.backend_id();
     let resumed_mode = CollaborationMode {
         mode: ModeKind::Plan,
@@ -469,10 +479,9 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
         app.chat_widget.composer_text_with_pending(),
         "retained draft"
     );
-    assert_eq!(
-        app.chat_widget.queued_user_message_texts(),
-        ["delayed steer"]
-    );
+    let expected_pending = std::slice::from_ref(&delayed_client_id);
+    assert_eq!(pending_steer_ids(&mut app), expected_pending);
+    assert!(app.chat_widget.queued_user_message_texts().is_empty());
     assert!(
         app.chat_widget
             .capture_thread_input_state()
@@ -483,10 +492,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
         receipt("wrong-id", "unrelated-client-id".into(), "delayed steer"),
         delayed_steer.clone(),
     ] {
-        assert_eq!(
-            app.chat_widget.queued_user_message_texts(),
-            ["delayed steer"]
-        );
+        assert_eq!(pending_steer_ids(&mut app), expected_pending);
         app.chat_widget.handle_server_notification(
             ServerNotification::ItemCompleted(
                 codex_app_server_protocol::ItemCompletedNotification::new(
@@ -500,7 +506,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
             /*replay_kind*/ None,
         );
     }
-    assert!(app.chat_widget.queued_user_message_texts().is_empty());
+    assert!(pending_steer_ids(&mut app).is_empty());
     app.agents_overview
         .input_states
         .insert(resumed_thread, command_center_input);
@@ -519,10 +525,8 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
         app.chat_widget.composer_text_with_pending(),
         "retained draft"
     );
-    assert_eq!(
-        app.chat_widget.queued_user_message_texts(),
-        vec!["delayed steer"]
-    );
+    assert_eq!(pending_steer_ids(&mut app), expected_pending);
+    assert!(app.chat_widget.queued_user_message_texts().is_empty());
     let input = app
         .chat_widget
         .capture_thread_input_state()

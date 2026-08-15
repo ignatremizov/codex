@@ -4573,6 +4573,7 @@ async fn explicit_recovery_dispatches_the_committed_handoff_on_its_receiving_tur
             items: vec![
                 RolloutItem::EventMsg(EventMsg::TurnStarted(
                     codex_protocol::protocol::TurnStartedEvent {
+                        agent_queue: None,
                         turn_attribution: None,
                         turn_id: turn_id.to_string(),
                         client_turn_id: None,

@@ -16,6 +16,7 @@ use serde_json::json;
 use super::*;
 use crate::context::AudioTranscriptProvider;
 use crate::session::InputQueueEntry;
+use crate::session::PromptInputKind;
 use crate::session::TurnInput;
 use crate::session::UserInputMetadata;
 use crate::session::step_context::StepContext;
@@ -405,13 +406,16 @@ async fn a_file_cache_preserves_mixed_user_audio_and_marks_the_evidence_gap() {
             audio: Arc::new(audio.clone()),
         });
         session
-            .record_user_prompt_and_emit_turn_item(
+            .record_prompt_and_emit_turn_item(
                 &turn,
                 turn.model_info(),
                 &input,
-                /*client_id*/ None,
-                UserInputMetadata::default(),
                 PersistContext::TurnStart,
+                PromptInputKind::User {
+                    client_id: None,
+                    metadata: UserInputMetadata::default(),
+                },
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -447,15 +451,18 @@ async fn a_file_cache_leaves_inline_only_user_prompts_alone() {
         audio_url: WAV.into(),
     });
     session
-        .record_user_prompt_and_emit_turn_item(
+        .record_prompt_and_emit_turn_item(
             &turn,
             turn.model_info(),
             &[ResolvedUserInput::Audio {
                 audio: Arc::clone(&recording),
             }],
-            /*client_id*/ None,
-            UserInputMetadata::default(),
             PersistContext::TurnStart,
+            PromptInputKind::User {
+                client_id: None,
+                metadata: UserInputMetadata::default(),
+            },
+            Vec::new(),
         )
         .await
         .unwrap();

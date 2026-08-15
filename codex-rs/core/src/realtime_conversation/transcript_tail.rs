@@ -42,6 +42,7 @@ pub(super) async fn record(
     let now = chrono::Utc::now();
     if recording_turn {
         let started = EventMsg::TurnStarted(TurnStartedEvent {
+            agent_queue: None,
             turn_attribution: None,
             turn_id: turn.sub_id.clone(),
             client_turn_id: None,

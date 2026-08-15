@@ -1,13 +1,14 @@
 use super::*;
 use crate::agent::agent_resolver::resolve_controlled_v1_agent_target;
 use crate::agent::child_config::build_agent_resume_config;
-use crate::agent::control::render_input_preview;
+use crate::agent::control::AgentInputTarget;
+use crate::agent::control::QueuedInputObservationParams;
+use crate::agent::control::render_client_input_preview;
 use crate::agent::response_observation::ResponseObservationPolicy;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::Op;
 use codex_tools::ToolSpec;
-use codex_user_input::ResolvedUserInput;
 
 pub(crate) struct Handler;
 
@@ -46,13 +47,15 @@ impl Handler {
         } = invocation;
         let arguments = function_arguments(payload)?;
         let args: SendInputArgs = parse_arguments(&arguments)?;
-        let receiver_thread_id = resolve_controlled_v1_agent_target(&session, &args.target).await?;
         let input_items = parse_collab_input(args.message, args.items)?;
-        let input_items: Vec<_> = input_items
-            .into_iter()
-            .map(ResolvedUserInput::from_client)
-            .collect();
-        let prompt = render_input_preview(&input_items);
+        let receiver_thread_id = resolve_controlled_v1_agent_target(&session, &args.target).await?;
+        if receiver_thread_id == session.thread_id {
+            return Err(FunctionCallError::RespondToModel(
+                "an agent cannot send input to itself; continue the current turn directly"
+                    .to_string(),
+            ));
+        }
+        let prompt = render_client_input_preview(&input_items);
         let local_agent_control = session
             .services
             .local_agent_runtime
@@ -81,6 +84,22 @@ impl Handler {
         let receiver_agent = local_agent_control
             .get_agent_metadata(receiver_thread_id)
             .unwrap_or_default();
+        let sends_to_descendant = session
+            .services
+            .local_agent_runtime
+            .list_live_agent_subtree_thread_ids(session.thread_id)
+            .await
+            .map_err(|err| collab_agent_error(receiver_thread_id, err))?
+            .contains(&receiver_thread_id);
+        if args.interrupt && !sends_to_descendant {
+            return Err(FunctionCallError::RespondToModel(
+                "an agent reply route authorizes input, not interruption of its parent or peer"
+                    .to_string(),
+            ));
+        }
+        local_agent_control
+            .ensure_scoped_reply_route_supported(&thread, args.w)
+            .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
         if args.interrupt {
             local_agent_control
                 .interrupt_thread(&thread, Op::Interrupt)
@@ -96,6 +115,8 @@ impl Handler {
                     status: CollabAgentToolCallStatus::InProgress,
                     observe_commentary: Some(args.w.commentary()),
                     wake_on_completion: args.w.wake_on_completion_item_value(),
+                    target_messages: Some(args.w.target_messages()),
+                    queue_input: Some(args.w.queue_input()),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
@@ -108,37 +129,80 @@ impl Handler {
                 }),
             )
             .await;
-        let start = crate::TurnStartOptions {
+        let start_options = crate::TurnStartOptions {
             parent_turn_id: Some(turn.sub_id.clone()),
             root_turn_id: turn.turn_metadata_state.root_turn_id(),
             turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
             cyber_access_program: turn.cyber_access_program,
             ..Default::default()
         };
-        let result = if receiver_thread_id == session.thread_id() {
+        let target = AgentInputTarget::Exact(thread.session.presentation_id());
+        let result = if args.w.queue_input() && sends_to_descendant {
             local_agent_control
-                .send_input_to_thread(&thread, input_items, start)
+                .queue_input_observing_response(QueuedInputObservationParams {
+                    target,
+                    input: input_items,
+                    start_options,
+                    observer: session.presentation_id(),
+                    response_observation: args.w,
+                    task_preview: None,
+                    authored_selector: None,
+                })
                 .await
-        } else {
+                .map(|submission| SendInputResult {
+                    submission_id: submission.queue_id.to_string(),
+                })
+        } else if args.w.queue_input() {
             local_agent_control
-                .send_input_observing_response(
-                    Arc::clone(&thread),
-                    input_items,
-                    start,
+                .queue_scoped_agent_input_observing_response(
                     session.presentation_id(),
+                    &turn.sub_id,
+                    target,
+                    input_items,
+                    start_options,
                     args.w,
                 )
                 .await
+                .map(|submission| SendInputResult {
+                    submission_id: submission.queue_id.to_string(),
+                })
+        } else if sends_to_descendant {
+            local_agent_control
+                .send_user_input_observing_response(
+                    target,
+                    input_items,
+                    start_options,
+                    session.presentation_id(),
+                    args.w,
+                    /*task_preview*/ None,
+                )
+                .await
+                .and_then(|submission| submission.into_strict_result())
+                .map(|submission_id| SendInputResult { submission_id })
+        } else {
+            local_agent_control
+                .send_scoped_agent_input_observing_response(
+                    session.presentation_id(),
+                    &turn.sub_id,
+                    target,
+                    input_items,
+                    start_options,
+                    args.w,
+                )
+                .await
+                .map(|submission_id| SendInputResult { submission_id })
         };
-        drop(residency_pin);
-        let status = if result
-            .as_ref()
-            .is_err_and(|err| matches!(err.details(), CodexErrorDetails::InternalAgentDied))
-        {
+        let status = if result.as_ref().is_err_and(|err| {
+            matches!(
+                err.details(),
+                CodexErrorDetails::ThreadNotFound(_) | CodexErrorDetails::InternalAgentDied
+            )
+        }) {
             AgentStatus::NotFound
         } else {
             thread.agent_status().await
         };
+        drop(residency_pin);
         session
             .emit_turn_item_completed(
                 &turn,
@@ -148,6 +212,8 @@ impl Handler {
                     status: collab_tool_call_status(&status, Some(receiver_thread_id)),
                     observe_commentary: Some(args.w.commentary()),
                     wake_on_completion: args.w.wake_on_completion_item_value(),
+                    target_messages: Some(args.w.target_messages()),
+                    queue_input: Some(args.w.queue_input()),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
@@ -164,9 +230,9 @@ impl Handler {
                 }),
             )
             .await;
-        let submission_id = result.map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-
-        Ok(boxed_tool_output(SendInputResult { submission_id }))
+        Ok(boxed_tool_output(result.map_err(|err| {
+            collab_agent_error(receiver_thread_id, err)
+        })?))
     }
 }
 
