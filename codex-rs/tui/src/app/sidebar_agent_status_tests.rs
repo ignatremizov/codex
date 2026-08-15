@@ -375,7 +375,8 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
             &server,
             root,
             request,
-            Ok(crate::app_event::AgentPickerThreadRefresh {
+            Ok(crate::app_event::AgentPickerRefresh {
+                aliases: None,
                 threads: vec![
                     thread,
                     completed_thread,

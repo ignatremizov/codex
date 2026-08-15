@@ -556,7 +556,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             agent_path: "/root/worker".into(),
             model: None,
             reasoning_effort: None,
-                prompt: None,
+            prompt: None,
         };
         let source = backends.session_at_mut(source_slot);
         let child_request = if matches!(timing, Timing::AfterCompletion) {
@@ -1167,7 +1167,7 @@ stream_max_retries = 0
             .store
             .lock()
             .await;
-        assert_eq!(store.active_turn_id.as_deref(), Some(turn_id.as_str()));
+        assert_eq!(store.active_turn_id(), Some(turn_id.as_str()));
         assert_eq!(
             store.pending_interrupt_turn_id.as_deref(),
             Some(turn_id.as_str())

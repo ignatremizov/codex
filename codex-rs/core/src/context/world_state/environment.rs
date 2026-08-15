@@ -289,15 +289,18 @@ impl WorldStateSection for EnvironmentsState {
             content: WorldStateUpdateContent::Environment(Box::new(RenderedEnvironments {
                 body,
                 subagents: self.subagents.clone(),
+                clear_subagents: self.subagents.is_none() && previous.subagents.is_some(),
             })),
         };
         if self.mode == EnvironmentContextMode::Roster {
             let roster = self.rendered_roster();
-            let changed = previous.roster.as_ref() != Some(&roster.ids);
+            let changed = previous.roster.as_ref() != Some(&roster.ids)
+                || self.subagents != previous.subagents;
             // Older readers ignore the roster and see an empty inline baseline. They
             // will publish the environment facts on their first turn after a downgrade.
             let snapshot = EnvironmentsSnapshot {
                 roster: Some(roster.ids.clone()),
+                subagents: self.subagents.clone(),
                 ..Default::default()
             };
             let fragment = changed.then(|| update(EnvironmentBody::Roster(roster)));
@@ -361,28 +364,32 @@ impl WorldStateSection for EnvironmentsState {
             && updates
                 .values()
                 .all(|update| matches!(update, EnvironmentUpdate::Current(_)));
-        let fragment = (initial || !updates.is_empty() || turn_context_values_changed).then(|| {
-            update(EnvironmentBody::Inline(InlineEnvironments {
-                updates,
-                legacy_single,
-                legacy_labels: !self.per_environment
-                    && (multiple_environments || previous_multiple_environments),
-                shell_version: self.shell_version.clone(),
-                shell_version_removed: self.shell_version.is_none()
-                    && previous.shell_version.is_some(),
-                current_date: self.current_date.clone(),
-                current_date_removed: self.current_date.is_none()
-                    && previous.current_date.is_some(),
-                current_date_is_utc: if self.current_date.is_some() {
-                    self.current_date_is_utc
-                } else {
-                    previous.current_date_is_utc
-                },
-                timezone: self.timezone.clone(),
-                network: current.network.clone(),
-                filesystem: self.filesystem.clone(),
-            }))
-        });
+        let fragment = (initial
+            || !updates.is_empty()
+            || turn_context_values_changed
+            || current.subagents != previous.subagents)
+            .then(|| {
+                update(EnvironmentBody::Inline(InlineEnvironments {
+                    updates,
+                    legacy_single,
+                    legacy_labels: !self.per_environment
+                        && (multiple_environments || previous_multiple_environments),
+                    shell_version: self.shell_version.clone(),
+                    shell_version_removed: self.shell_version.is_none()
+                        && previous.shell_version.is_some(),
+                    current_date: self.current_date.clone(),
+                    current_date_removed: self.current_date.is_none()
+                        && previous.current_date.is_some(),
+                    current_date_is_utc: if self.current_date.is_some() {
+                        self.current_date_is_utc
+                    } else {
+                        previous.current_date_is_utc
+                    },
+                    timezone: self.timezone.clone(),
+                    network: current.network.clone(),
+                    filesystem: self.filesystem.clone(),
+                }))
+            });
         (Some(current), fragment.into_iter().collect())
     }
 }
@@ -412,6 +419,7 @@ impl ContextualUserFragment for EnvironmentsState {
         RenderedEnvironments {
             body,
             subagents: self.subagents.clone(),
+            clear_subagents: false,
         }
         .body()
     }
@@ -420,6 +428,7 @@ impl ContextualUserFragment for EnvironmentsState {
 pub(crate) struct RenderedEnvironments {
     body: EnvironmentBody,
     pub(super) subagents: Option<String>,
+    clear_subagents: bool,
 }
 
 enum EnvironmentBody {
@@ -449,7 +458,9 @@ impl RenderedEnvironments {
     pub(super) fn is_empty(&self) -> bool {
         match &self.body {
             EnvironmentBody::Roster(_) => false,
-            EnvironmentBody::Inline(inline) => inline.is_empty() && self.subagents.is_none(),
+            EnvironmentBody::Inline(inline) => {
+                inline.is_empty() && self.subagents.is_none() && !self.clear_subagents
+            }
         }
     }
 }
@@ -505,6 +516,8 @@ impl ContextualUserFragment for RenderedEnvironments {
                 rendered.push('\n');
             }
             rendered.push_str("  </subagents>\n");
+        } else if self.clear_subagents {
+            rendered.push_str("  <subagents />\n");
         }
         input_text(rendered)
     }

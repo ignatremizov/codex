@@ -1217,6 +1217,8 @@ See the Codex keymap documentation for supported actions and examples."
                     .collect(),
             ),
             agents_overview,
+            queued_agent_prompts: HashMap::new(),
+            agent_command_recovery: HashMap::new(),
             saved_openings,
             model_preview_load: None,
             zoomed_thread: None,

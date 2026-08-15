@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::agent_resolver::resolve_controlled_v1_agent_target;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::render_input_preview;
 use crate::agent::response_observation::ResponseObservationPolicy;
@@ -45,7 +46,7 @@ impl Handler {
         } = invocation;
         let arguments = function_arguments(payload)?;
         let args: SendInputArgs = parse_arguments(&arguments)?;
-        let receiver_thread_id = parse_agent_id_target(&args.target)?;
+        let receiver_thread_id = resolve_controlled_v1_agent_target(&session, &args.target).await?;
         let input_items = parse_collab_input(args.message, args.items)?;
         let input_items: Vec<_> = input_items
             .into_iter()

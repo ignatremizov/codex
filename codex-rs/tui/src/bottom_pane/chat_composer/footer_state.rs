@@ -240,7 +240,8 @@ impl super::ChatComposer {
         };
         match &self.popups.active {
             ActivePopup::None => composer,
-            ActivePopup::Command(_)
+            ActivePopup::AgentTarget(_)
+            | ActivePopup::Command(_)
             | ActivePopup::Argument(_)
             | ActivePopup::File(_)
             | ActivePopup::Skill(_)

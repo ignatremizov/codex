@@ -5,10 +5,11 @@ use crate::codex_thread::CodexThread;
 use codex_agent_graph_store::ThreadSpawnEdgeStatus;
 
 impl LocalAgentControl {
-    pub(super) async fn publish_restored_agent(
+    pub(crate) async fn publish_restored_agent(
         &self,
         thread: &Arc<CodexThread>,
         parent: Option<&Arc<CodexThread>>,
+        is_resumed_thread: bool,
         resumed_created_at: Option<chrono::DateTime<chrono::Utc>>,
         commit_metadata: impl FnOnce() -> CodexResult<()> + Send,
     ) -> CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
@@ -40,12 +41,15 @@ impl LocalAgentControl {
         }
         let graph = state.agent_graph_store();
         let parent_id = thread.session_source.parent_thread_id();
-        let checked_graph = if thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+        let checked_graph = if (thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+            || graph
+                .as_ref()
+                .is_some_and(|graph| graph.supports_agent_aliases()))
             && let Some(parent_id) = parent_id
         {
             let graph = graph.ok_or_else(|| {
                 CodexErr::InvalidRequest(
-                    "cannot restore a V2 child without its persisted agent graph".to_string(),
+                    "cannot restore a child without its persisted agent graph".to_string(),
                 )
             })?;
             let open = graph
@@ -61,21 +65,44 @@ impl LocalAgentControl {
                     .map_err(|error| CodexErr::Fatal(error.to_string()))?;
                 if !closed.contains(&thread_id) {
                     return Err(CodexErr::InvalidRequest(
-                        "cannot restore a V2 child without its persisted spawn edge".to_string(),
+                        "cannot restore a child without its persisted spawn edge".to_string(),
                     ));
                 }
                 ThreadSpawnEdgeStatus::Closed
             };
-            Some((graph, previous))
+            let alias = self.current_agent_alias(thread_id).await?;
+            if alias
+                .as_ref()
+                .is_some_and(|alias| alias.session_id != self.session_id())
+            {
+                return Err(CodexErr::ThreadNotFound(thread_id));
+            }
+            Some((graph, previous, alias.is_some()))
         } else {
             None
         };
-        let publication = async {
-            if let Some((graph, _)) = &checked_graph {
+        let update_edge = async |status| {
+            let Some((graph, _, has_alias)) = &checked_graph else {
+                return Ok(());
+            };
+            if *has_alias {
+                if !self
+                    .set_persisted_agent_lifecycle_state(thread_id, status)
+                    .await?
+                {
+                    return Err(CodexErr::ThreadNotFound(thread_id));
+                }
+            } else {
                 graph
-                    .set_thread_spawn_edge_status(thread_id, ThreadSpawnEdgeStatus::Open)
+                    .set_thread_spawn_edge_status(thread_id, status)
                     .await
                     .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+            }
+            Ok(())
+        };
+        let publication = async {
+            if let Some((graph, _, _)) = &checked_graph {
+                update_edge(ThreadSpawnEdgeStatus::Open).await?;
                 let children = graph
                     .list_thread_spawn_children(
                         parent_id.ok_or_else(|| {
@@ -101,16 +128,14 @@ impl LocalAgentControl {
         }
         .await;
         if let Err(error) = publication {
-            if let Some((graph, previous)) = checked_graph
-                && let Err(rollback) = graph
-                    .set_thread_spawn_edge_status(thread_id, previous)
-                    .await
+            if let Some((_, previous, _)) = &checked_graph
+                && let Err(rollback) = update_edge(*previous).await
             {
                 if let Some(parent_thread_id) = parent_id {
                     state.fence_restoration(crate::thread_manager::RestorationFence {
                         runtime: thread.session.presentation_id(),
                         parent_thread_id,
-                        previous_edge: previous,
+                        previous_edge: *previous,
                         reason: rollback.to_string(),
                     });
                 }
@@ -124,9 +149,9 @@ impl LocalAgentControl {
         // delivery pin before listeners can observe the resumed runtime.
         let residency_pin = self.runtime.pin_v2_residency(thread).await?;
         thread.emit_thread_ready_lifecycle().await;
-        // Production restoration supplies the persisted creation time; a prepared new
-        // runtime has no persisted-history resume callback to replay.
-        if resumed_created_at.is_some() {
+        // Resume intent is independent of the optional analytics creation timestamp.
+        // A prepared new runtime has no persisted-history resume callback to replay.
+        if is_resumed_thread {
             thread.emit_thread_resume_lifecycle().await;
         }
         if let Some(parent) = parent
@@ -146,7 +171,7 @@ impl LocalAgentControl {
         Ok(residency_pin)
     }
 
-    pub(super) async fn cleanup_unpublished_restoration(
+    pub(crate) async fn cleanup_unpublished_restoration(
         &self,
         thread: &Arc<CodexThread>,
         error: CodexErr,
@@ -156,7 +181,15 @@ impl LocalAgentControl {
             .session
             .retire_agent_status_observers(crate::session::AgentStatusRetirement::RestoreRollback);
         let shutdown = thread.shutdown_and_wait().await;
-        if shutdown.is_err() {
+        if let Err(error) = &shutdown {
+            self.runtime.record_shutdown_failure(
+                crate::thread_manager::AgentTreeShutdownFailure::operation_failed(
+                    "unpublished_runtime_cleanup",
+                    "stop_child",
+                    Some(thread.session.thread_id()),
+                    codex_protocol::error::CodexErrKind::from(error).into(),
+                ),
+            );
             // Retain the runtime and the caller's restoration gate until the session-loop
             // barrier completes. A failed shutdown request is not proof of writer release.
             thread.wait_until_terminated().await;

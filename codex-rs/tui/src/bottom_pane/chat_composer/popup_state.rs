@@ -2,6 +2,8 @@
 //! Tracks the single active popup plus dismissal/query state used to synchronize it.
 
 use super::slash_argument::ArgumentPopup;
+use crate::bottom_pane::agent_target_popup::AgentTargetCompletionScope;
+use crate::bottom_pane::agent_target_popup::AgentTargetPopup;
 use crate::bottom_pane::command_popup::CommandPopup;
 use crate::bottom_pane::file_search_popup::FileSearchPopup;
 use crate::bottom_pane::mentions_v2::MentionV2Popup;
@@ -93,6 +95,7 @@ pub(super) struct PopupState {
     pub(super) active_plugin_query: Option<char>,
     pub(super) active: ActivePopup,
     pub(super) daybreak_command_description: Option<&'static str>,
+    pub(super) dismissed_agent_target: Option<(AgentTargetCompletionScope, String)>,
     pub(super) dismissed_command_token: Option<String>,
     pub(super) dismissed_argument_token: Option<String>,
     pub(super) restricted_input_mode: Option<super::RestrictedInputMode>,
@@ -112,6 +115,7 @@ impl PopupState {
 pub(super) enum ActivePopup {
     #[default]
     None,
+    AgentTarget(AgentTargetPopup),
     Command(CommandPopup),
     Argument(ArgumentPopup),
     File(FileSearchPopup),
@@ -128,6 +132,9 @@ impl ActivePopup {
     pub(super) fn required_height(&self, width: u16, footer_total_height: u16) -> u16 {
         match self {
             Self::None => footer_total_height,
+            Self::AgentTarget(popup) => {
+                popup.calculate_required_height(width) + footer_total_height
+            }
             Self::Command(popup) => popup.calculate_required_height(width) + footer_total_height,
             Self::Argument(popup) => popup.calculate_required_height(width) + footer_total_height,
             Self::File(popup) => popup.calculate_required_height() + footer_total_height,

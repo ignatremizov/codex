@@ -150,7 +150,10 @@ impl LocalAgentControl {
                 CodexErr::Fatal(format!("mailbox submission semaphore closed: {err}"))
             })?;
         let observers = state.extensions.message_lifecycle_contributors();
+        #[cfg(test)]
         let terminal_result = context.kind == AgentCommunicationKind::Result;
+        #[cfg(not(test))]
+        let terminal_result = false;
         let publish = || {
             MessageDelivery::publish(
                 &context,
