@@ -1235,8 +1235,21 @@ impl Session {
             !session_configuration.session_source.is_non_root_agent()
                 || *session_id != SessionId::from(thread_id)
         });
+        let controlling_session_id = agent_control.bound_session_id();
+        let owner_override = thread_extension_init
+            .get::<super::AgentSessionOwnershipOverride>()
+            .map(|ownership| ownership.session_id);
+        if owner_override.is_some()
+            && (owner_override != controlling_session_id
+                || !session_configuration.session_source.is_non_root_agent())
+        {
+            return Err(anyhow::anyhow!(
+                "agent ownership override does not match its validated controller"
+            ));
+        }
         // session_id is equal to the root thread's ID.
-        let session_id = required_resume_session_id
+        let session_id = owner_override
+            .or(required_resume_session_id)
             .or(resumed_session_id)
             .or(inherited_session_id)
             .unwrap_or_else(|| {

@@ -16,6 +16,11 @@ impl ChatWidget {
                 .take_if(|(id, _)| *id == turn.id)
                 .map(|(_, elapsed)| elapsed)
                 .or_else(|| self.bottom_pane.status_elapsed())
+                .or_else(|| {
+                    self.turn_lifecycle
+                        .elapsed_seconds(Instant::now())
+                        .map(std::time::Duration::from_secs)
+                })
         } else {
             None
         };

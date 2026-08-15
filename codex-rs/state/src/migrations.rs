@@ -82,20 +82,29 @@ pub(crate) async fn run_migrations(
         .map(|row| (row.version, row.checksum))
         .collect();
 
-    // Some state databases recorded the recency migration as 38 before it
-    // moved to 39. Keep its original checksum and let SQLx apply the real 38.
-    if matches!(kind, DbKind::State)
-        && !applied.contains_key(&39)
-        && let Some(recency) = migrator.iter().find(|m| m.version == 39)
-        && let Some(checksum) = applied.get(&38)
-        && matches_checksum(recency, checksum)
-    {
-        sqlx::query("UPDATE _sqlx_migrations SET version = 39, description = ? WHERE version = 38")
-            .bind(recency.description.as_ref())
-            .execute(&mut *conn)
-            .await?;
-        applied.insert(39, checksum.clone());
-        applied.remove(&38);
+    if matches!(kind, DbKind::State) {
+        for (legacy, current) in [(38, 39), (49, 10_049)] {
+            if applied.contains_key(&current) {
+                continue;
+            }
+            if let Some(migration) = migrator
+                .iter()
+                .find(|migration| migration.version == current)
+                && let Some(checksum) = applied.get(&legacy)
+                && matches_checksum(migration, checksum)
+            {
+                sqlx::query(
+                    "UPDATE _sqlx_migrations SET version = ?, description = ? WHERE version = ?",
+                )
+                .bind(current)
+                .bind(migration.description.as_ref())
+                .bind(legacy)
+                .execute(&mut *conn)
+                .await?;
+                applied.insert(current, checksum.clone());
+                applied.remove(&legacy);
+            }
+        }
     }
 
     let mut compatible = Migrator {

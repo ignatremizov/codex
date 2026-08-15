@@ -352,10 +352,8 @@ async fn replay_only_thread_resume_failure_is_shown_without_exiting() -> Result<
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let thread_id = ThreadId::from_string("123e4567-e89b-12d3-a456-426614174001")?;
-    app.bind_thread_view(Some(thread_id));
     app.ensure_thread_channel(thread_id).mark_replay_only();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    super::session_lifecycle_requests::display_test_thread(&mut app, thread_id);
     while app_event_rx.try_recv().is_ok() {}
 
     app.chat_widget
@@ -415,10 +413,8 @@ async fn replay_only_compact_resume_failure_is_shown_without_exiting() -> Result
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let thread_id = ThreadId::from_string("123e4567-e89b-12d3-a456-426614174002")?;
-    app.bind_thread_view(Some(thread_id));
     app.ensure_thread_channel(thread_id).mark_replay_only();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    super::session_lifecycle_requests::display_test_thread(&mut app, thread_id);
     while app_event_rx.try_recv().is_ok() {}
 
     let control = app
@@ -446,7 +442,7 @@ async fn replay_only_compact_resume_failure_is_shown_without_exiting() -> Result
         .get(&thread_id)
         .expect("channel retained");
     assert_eq!(channel.attachment(), ThreadEventAttachment::ReplayOnly);
-    assert!(!channel.receiver.is_closed());
+    assert!(app.thread_views.current().receives_from(&channel.store));
 
     app_server.shutdown().await?;
     Ok(())

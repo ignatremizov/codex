@@ -1047,6 +1047,35 @@ async fn opposite_line_endings_do_not_hide_other_migration_errors() -> anyhow::R
 }
 
 #[tokio::test]
+async fn repairs_legacy_agent_alias_number_before_projects() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let sqlite = crate::SqliteConfig::new_for_testing(home.path().abs());
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    let mut legacy = migrator_through(48);
+    let aliases = STATE_MIGRATOR
+        .iter()
+        .find(|migration| migration.version == 10_049)
+        .expect("alias migration");
+    let mut legacy_aliases = with_opposite_line_endings(aliases);
+    legacy_aliases.version = 49;
+    legacy.migrations.to_mut().push(legacy_aliases);
+    legacy.run(&pool).await?;
+
+    let current = super::runtime_state_migrator();
+    sqlite
+        .open_state_db(&current, /*telemetry_override*/ None)
+        .await?;
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE version IN (49, 10049, 10054) ORDER BY version",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(versions, vec![49, 10_049, 10_054]);
+    pool.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn writable_pool_reads_do_not_wait_for_an_existing_writer() {
     let sqlite_home = crate::runtime::test_support::unique_temp_dir();
     tokio::fs::create_dir_all(&sqlite_home).await.unwrap();

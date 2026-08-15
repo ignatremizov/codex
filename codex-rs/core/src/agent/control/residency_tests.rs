@@ -298,6 +298,7 @@ async fn interrupted_v2_residency_eviction_does_not_notify_parent() {
         .expect("first resident slot");
     let first = state
         .spawn_child_thread(
+            crate::thread_manager::ThreadRegistrationMode::Immediate,
             StartThreadOptions {
                 reserved_thread_id: Some(first_id),
                 session_source: Some(child_source.clone()),
@@ -362,6 +363,7 @@ async fn spawn_v2_subagent(
 ) -> crate::thread_manager::NewThread {
     let worker = state
         .spawn_child_thread(
+            crate::thread_manager::ThreadRegistrationMode::Immediate,
             crate::thread_manager::StartThreadOptions {
                 session_source: Some(SessionSource::SubAgent(SubAgentSource::Other(
                     "worker".to_string(),

@@ -197,6 +197,8 @@ pub(crate) async fn make_test_app() -> Box<App> {
         background_voice: None,
         cloud_title_shutdown: Default::default(),
         agents_overview: Default::default(),
+        queued_agent_prompts: HashMap::new(),
+        agent_command_recovery: HashMap::new(),
         saved_openings: Default::default(),
         model_preview_load: None,
         zoomed_thread: None,

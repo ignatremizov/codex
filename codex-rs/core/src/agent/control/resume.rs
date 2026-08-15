@@ -7,6 +7,8 @@ use super::restore_environments::explicit_workspace_environments;
 use super::restore_metadata::apply_restored_agent_model;
 use super::restore_metadata::apply_restored_v2_agent_role;
 use super::resume_role::apply_resumed_agent_role;
+use super::user_resume::RestoredAgent;
+use super::user_resume::ResumeAuthority;
 use super::*;
 use crate::CodexThread;
 use crate::agent::history::load_agent_model_context;
@@ -16,7 +18,6 @@ use crate::thread_manager::LoadedSuspendedAgent;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
-use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -154,6 +155,17 @@ impl LocalAgentControl {
         history: &[RolloutItem],
         session_id: SessionId,
     ) -> CodexResult<()> {
+        if self.resume_history_session_id(thread_id, history).await? != session_id {
+            return Err(CodexErr::ThreadNotFound(thread_id));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn resume_history_session_id(
+        &self,
+        thread_id: ThreadId,
+        history: &[RolloutItem],
+    ) -> CodexResult<SessionId> {
         let meta = history
             .iter()
             .rev()
@@ -162,10 +174,12 @@ impl LocalAgentControl {
                 _ => None,
             })
             .ok_or(CodexErr::ThreadNotFound(thread_id))?;
-        if self.resolve_agent_session_id(thread_id, Some(meta)).await? != Some(session_id) {
+        if meta.source.is_internal() {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
-        Ok(())
+        self.resolve_agent_session_id(thread_id, Some(meta))
+            .await?
+            .ok_or(CodexErr::ThreadNotFound(thread_id))
     }
 
     /// Resume a saved agent and its open V1 descendants.
@@ -177,28 +191,55 @@ impl LocalAgentControl {
         required_session_id: SessionId,
     ) -> CodexResult<Arc<CodexThread>> {
         let _membership = self.runtime.admit_start()?;
+        let session_source = if self
+            .current_agent_alias(thread_id)
+            .await?
+            .is_some_and(|alias| alias.session_id == required_session_id)
+        {
+            self.canonical_controlled_resume_source(thread_id, session_source)
+                .await?
+        } else {
+            session_source
+        };
         let root_depth = thread_spawn_depth(&session_source).unwrap_or(0);
-        let (resumed_thread, resumed_multi_agent_version) =
-            Box::pin(self.resume_single_agent_from_rollout(
-                config.clone(),
-                thread_id,
-                session_source,
-                required_session_id,
-            ))
-            .await?;
+        let restored = Box::pin(self.resume_single_agent_from_rollout(
+            config.clone(),
+            thread_id,
+            session_source,
+            required_session_id,
+        ))
+        .await?;
+        self.restore_open_agent_descendants(
+            &config,
+            &restored.thread,
+            root_depth,
+            restored.version,
+        )
+        .await?;
+        Ok(restored.thread)
+    }
+
+    pub(super) async fn restore_open_agent_descendants(
+        &self,
+        config: &Config,
+        resumed_thread: &Arc<CodexThread>,
+        root_depth: i32,
+        resumed_multi_agent_version: MultiAgentVersion,
+    ) -> CodexResult<()> {
+        let thread_id = resumed_thread.session.thread_id();
         let state = self.runtime.upgrade()?;
         if config.multi_agent_version_from_features().uses_v2_runtime()
             || resumed_multi_agent_version.uses_v2_runtime()
         {
-            return Ok(resumed_thread);
+            return Ok(());
         }
         let Some(agent_graph_store) = state.agent_graph_store() else {
-            return Ok(resumed_thread);
+            return Ok(());
         };
         let owner = self.runtime.control(resumed_thread.session.session_id());
 
-        let mut visited = HashSet::from([thread_id]);
         let mut resume_queue = VecDeque::from([(thread_id, root_depth)]);
+        let mut visited = HashSet::from([thread_id]);
         while let Some((parent_thread_id, parent_depth)) = resume_queue.pop_front() {
             let child_ids = match agent_graph_store
                 .list_thread_spawn_children(
@@ -218,9 +259,13 @@ impl LocalAgentControl {
 
             for child_thread_id in child_ids {
                 if !visited.insert(child_thread_id) {
-                    continue;
+                    return Err(CodexErr::InvalidRequest(
+                        "cyclic persisted agent subtree".into(),
+                    ));
                 }
-                let child_depth = parent_depth + 1;
+                let child_depth = parent_depth
+                    .checked_add(1)
+                    .ok_or_else(|| CodexErr::InvalidRequest("agent depth overflow".into()))?;
                 let child_resumed = if let Ok(thread) = state.get_thread(child_thread_id).await {
                     !thread.session_source().is_internal()
                         && thread.session.session_id() == owner.session_id()
@@ -241,7 +286,7 @@ impl LocalAgentControl {
                     ))
                     .await
                     {
-                        Ok((_, _)) => true,
+                        Ok(_) => true,
                         Err(err) => {
                             warn!("failed to resume descendant thread {child_thread_id}: {err}");
                             false
@@ -254,7 +299,7 @@ impl LocalAgentControl {
             }
         }
 
-        Ok(resumed_thread)
+        Ok(())
     }
 
     pub(crate) async fn resume_v2_agent_from_history(
@@ -266,23 +311,33 @@ impl LocalAgentControl {
         client_mcp_extensions: ClientMcpExtensions,
         parent: Arc<CodexThread>,
     ) -> CodexResult<Arc<CodexThread>> {
-        let (resumed_thread, multi_agent_version) =
-            Box::pin(self.resume_single_agent_from_rollout_unlocked(
-                config,
-                thread_id,
-                session_source,
-                self.session_id(),
-                Some(initial_history),
-                Some(client_mcp_extensions),
-                Some(parent),
-            ))
-            .await?;
-        if multi_agent_version != MultiAgentVersion::V2 {
+        let session_id = parent.session.session_id();
+        let authority = if self
+            .current_agent_alias(thread_id)
+            .await?
+            .is_some_and(|alias| alias.session_id == session_id)
+        {
+            ResumeAuthority::Controlled
+        } else {
+            ResumeAuthority::Recorded
+        };
+        let restored = Box::pin(self.resume_single_agent_from_rollout_unlocked(
+            config,
+            thread_id,
+            session_source,
+            session_id,
+            Some(initial_history),
+            Some(client_mcp_extensions),
+            Some(parent),
+            authority,
+        ))
+        .await?;
+        if restored.version != MultiAgentVersion::V2 {
             return Err(CodexErr::InvalidRequest(format!(
                 "persisted spawned child {thread_id} is not running Multi-Agent V2"
             )));
         }
-        Ok(resumed_thread)
+        Ok(restored.thread)
     }
 
     async fn resume_single_agent_from_rollout(
@@ -291,7 +346,7 @@ impl LocalAgentControl {
         thread_id: ThreadId,
         session_source: SessionSource,
         required_session_id: SessionId,
-    ) -> CodexResult<(Arc<CodexThread>, MultiAgentVersion)> {
+    ) -> CodexResult<RestoredAgent> {
         let control = self.clone();
         let membership = self.runtime.admit_start()?;
         tokio::spawn(async move {
@@ -299,6 +354,13 @@ impl LocalAgentControl {
             let state = control.runtime.upgrade()?;
             let lock = state.v2_spawn_resume_lock(thread_id);
             let _guard = lock.lock_owned().await;
+            let authority = match control.current_agent_alias(thread_id).await? {
+                Some(alias) if alias.session_id == required_session_id => {
+                    ResumeAuthority::ModelControlled
+                }
+                Some(_) => return Err(CodexErr::ThreadNotFound(thread_id)),
+                None => ResumeAuthority::Recorded,
+            };
             control
                 .resume_single_agent_from_rollout_unlocked(
                     config,
@@ -308,6 +370,7 @@ impl LocalAgentControl {
                     /*initial_history_override*/ None,
                     /*client_mcp_extensions_override*/ None,
                     /*expected_parent*/ None,
+                    authority,
                 )
                 .await
         })
@@ -315,7 +378,11 @@ impl LocalAgentControl {
         .map_err(|error| CodexErr::Fatal(format!("agent restoration worker failed: {error}")))?
     }
 
-    async fn resume_single_agent_from_rollout_unlocked(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the locked restoration boundary keeps history, MCP overrides, the exact parent, and lifecycle authority explicit"
+    )]
+    pub(super) async fn resume_single_agent_from_rollout_unlocked(
         &self,
         mut config: Config,
         thread_id: ThreadId,
@@ -324,7 +391,8 @@ impl LocalAgentControl {
         initial_history_override: Option<InitialHistory>,
         client_mcp_extensions_override: Option<ClientMcpExtensions>,
         expected_parent: Option<Arc<CodexThread>>,
-    ) -> CodexResult<(Arc<CodexThread>, MultiAgentVersion)> {
+        authority: ResumeAuthority,
+    ) -> CodexResult<RestoredAgent> {
         let state = self.runtime.upgrade()?;
         state.check_restoration_fence(thread_id)?;
         if state.get_thread(thread_id).await.is_ok() {
@@ -332,6 +400,13 @@ impl LocalAgentControl {
                 "thread {thread_id} is already loaded; use its current runtime"
             )));
         }
+        if matches!(
+            authority,
+            ResumeAuthority::Controlled | ResumeAuthority::ModelControlled
+        ) {
+            self.require_current_agent_ownership(thread_id).await?;
+        }
+        self.sync_durable_agent_nickname_reservations().await?;
         let stored_thread = state
             .read_stored_thread(ReadThreadParams {
                 thread_id,
@@ -339,6 +414,9 @@ impl LocalAgentControl {
                 include_history: false,
             })
             .await?;
+        if stored_thread.source.is_internal() {
+            return Err(CodexErr::ThreadNotFound(thread_id));
+        }
         let stored_model = stored_thread.model.clone();
         let created_at = stored_thread.created_at;
         let stored_model_provider = stored_thread.model_provider.clone();
@@ -400,14 +478,29 @@ impl LocalAgentControl {
         if resumed.conversation_id != thread_id {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
-        self.ensure_resume_history_in_session(thread_id, &resumed.history, required_session_id)
+        let history_session_id = self
+            .resume_history_session_id(thread_id, &resumed.history)
             .await?;
+        // A controlled resume validated the current alias above. An explicit transfer must
+        // compare and publish its graph owner before the deferred runtime becomes visible.
+        if matches!(authority, ResumeAuthority::Recorded)
+            && history_session_id != required_session_id
+        {
+            return Err(CodexErr::ThreadNotFound(thread_id));
+        }
         let canonical_session_source = initial_history
             .get_resumed_session_sources()
             .map(|(session_source, _)| session_source);
         let persisted_session_source = canonical_session_source
             .clone()
             .unwrap_or_else(|| stored_source.clone());
+        if initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V3)
+            && persisted_session_source.is_non_root_agent()
+        {
+            return Err(CodexErr::InvalidRequest(
+                "V3 worker restoration requires its native parent route".into(),
+            ));
+        }
         let expected_rollout_path = resumed.rollout_path.clone();
         let multi_agent_version = state
             .effective_multi_agent_version_for_spawn(
@@ -462,7 +555,26 @@ impl LocalAgentControl {
                 agent_role,
                 agent_nickname,
             }) => {
-                if let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                if !matches!(authority, ResumeAuthority::Recorded) {
+                    let agent_nickname = if matches!(authority, ResumeAuthority::Transfer { .. }) {
+                        self.find_session_agent_alias(thread_id)
+                            .await?
+                            .and_then(|alias| alias.nickname)
+                            .or(agent_nickname)
+                    } else {
+                        agent_nickname
+                    };
+                    let (source, metadata) = self.prepare_thread_spawn(
+                        &mut reservation,
+                        &config,
+                        parent_thread_id,
+                        depth,
+                        agent_path,
+                        agent_role.or(resumed_agent_role),
+                        agent_nickname,
+                    )?;
+                    (source, metadata, true)
+                } else if let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                     agent_path,
                     agent_role,
                     agent_nickname,
@@ -529,7 +641,16 @@ impl LocalAgentControl {
                 )));
             }
         }
-        if multi_agent_version == MultiAgentVersion::V2 {
+        if multi_agent_version == MultiAgentVersion::V2
+            || matches!(
+                authority,
+                ResumeAuthority::Controlled
+                    | ResumeAuthority::Transfer {
+                        model_authored: false,
+                        ..
+                    }
+            )
+        {
             apply_restored_agent_model(&mut config, stored_model, stored_model_provider)?;
             config.model_reasoning_effort = stored_reasoning_effort;
         }
@@ -537,7 +658,11 @@ impl LocalAgentControl {
             .parent_thread_id()
             .or_else(|| initial_history.get_resumed_parent_thread_id())
             .or(stored_parent_thread_id);
-        if multi_agent_version == MultiAgentVersion::V2
+        // Recorded restoration must agree with its original lineage. Controlled resume
+        // already resolved the current graph owner, while Transfer will commit its exact
+        // previous-owner CAS before publication. Neither operation rewrites audit ancestry.
+        if matches!(authority, ResumeAuthority::Recorded)
+            && multi_agent_version == MultiAgentVersion::V2
             && (initial_history
                 .get_resumed_parent_thread_id()
                 .is_some_and(|id| Some(id) != parent_thread_id)
@@ -604,6 +729,11 @@ impl LocalAgentControl {
                 },
                 prompt_cache_key: None,
                 registration: crate::thread_manager::ThreadRegistrationMode::Deferred,
+                ownership_override: (!matches!(authority, ResumeAuthority::Recorded)
+                    && session_source.is_non_root_agent())
+                .then_some(crate::session::AgentSessionOwnershipOverride {
+                    session_id: self.session_id(),
+                }),
                 config: config.clone(),
                 initial_history,
                 agent_control: self.clone(),
@@ -614,7 +744,7 @@ impl LocalAgentControl {
                 inherited_instructions,
                 inherited_exec_policy,
                 client_mcp_extensions_override,
-                required_session_id: Some(required_session_id),
+                required_session_id: Some(history_session_id),
             })
             .await?;
         if resumed_thread.runtime_origin == crate::thread_manager::ThreadRuntimeOrigin::Existing {
@@ -643,10 +773,57 @@ impl LocalAgentControl {
         let mut agent_metadata = agent_metadata;
         agent_metadata.agent_id = Some(resumed_thread.thread_id);
         let registration_metadata = agent_metadata.clone();
+        let transferred_descendants = match &authority {
+            ResumeAuthority::Transfer { descendants, .. } => descendants.clone(),
+            ResumeAuthority::Recorded
+            | ResumeAuthority::ModelControlled
+            | ResumeAuthority::Controlled => Vec::new(),
+        };
+        let persistence = match authority {
+            ResumeAuthority::Recorded
+            | ResumeAuthority::ModelControlled
+            | ResumeAuthority::Controlled => {
+                self.current_agent_alias(thread_id).await.map(|alias| {
+                    super::aliases::PersistedAgentSpawn {
+                        graph_published: alias.is_some(),
+                        alias,
+                        transfer: None,
+                    }
+                })
+            }
+            transfer @ ResumeAuthority::Transfer { .. } => {
+                self.persist_thread_spawn_for_source(
+                    resumed_thread.thread.config_snapshot().await.ephemeral,
+                    thread_id,
+                    Some(&notification_source),
+                    transfer.persistence(),
+                )
+                .await
+            }
+        };
+        let persisted = match persistence {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                return Err(self
+                    .cleanup_unpublished_restoration(&resumed_thread.thread, error)
+                    .await);
+            }
+        };
+        if matches!(
+            persisted.transfer,
+            Some(codex_agent_graph_store::AgentAliasTransfer::Transferred { .. })
+        ) {
+            // Revoke future old-owner observations before publishing the new runtime.
+            // Accepted exact-instance receipts retain their independent capability.
+            for id in std::iter::once(thread_id).chain(transferred_descendants) {
+                state.advance_agent_lifecycle_generation(id);
+            }
+        }
         if let Err(error) = self
             .publish_restored_agent(
                 &resumed_thread.thread,
                 parent.as_ref(),
+                /*is_resumed_thread*/ true,
                 Some(created_at),
                 || {
                     if register_resumed_agent
@@ -661,22 +838,45 @@ impl LocalAgentControl {
             )
             .await
         {
-            return Err(self
+            let error = self
                 .cleanup_unpublished_restoration(&resumed_thread.thread, error)
-                .await);
+                .await;
+            if matches!(
+                persisted.transfer,
+                Some(codex_agent_graph_store::AgentAliasTransfer::Transferred { .. })
+            ) {
+                return Ok(RestoredAgent {
+                    thread: resumed_thread.thread,
+                    version: multi_agent_version,
+                    persisted,
+                    post_commit_warning: Some(format!(
+                        "ownership transferred, but runtime publication failed: {error}"
+                    )),
+                });
+            }
+            return Err(error);
         }
         if let Some(residency_slot) = residency_slot {
             residency_slot.commit();
         }
-        if multi_agent_version != MultiAgentVersion::V2 {
-            self.persist_thread_spawn_edge_for_source(
+        if multi_agent_version != MultiAgentVersion::V2
+            && state
+                .agent_graph_store()
+                .is_some_and(|graph| !graph.supports_agent_aliases())
+        {
+            self.persist_thread_spawn_for_source(
                 resumed_thread.thread.config_snapshot().await.ephemeral,
-                resumed_thread.thread_id,
+                thread_id,
                 Some(&notification_source),
+                super::aliases::ThreadSpawnPersistence::Resume,
             )
-            .await;
+            .await?;
         }
-
-        Ok((resumed_thread.thread, multi_agent_version))
+        Ok(RestoredAgent {
+            thread: resumed_thread.thread,
+            version: multi_agent_version,
+            persisted,
+            post_commit_warning: None,
+        })
     }
 }

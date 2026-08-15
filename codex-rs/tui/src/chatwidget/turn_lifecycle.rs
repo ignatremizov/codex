@@ -21,6 +21,7 @@ pub(super) struct TurnLifecycleState {
     pub(super) agent_turn_running: bool,
     pub(super) running_from_history: bool,
     pub(super) elapsed_at_idle: Option<(String, std::time::Duration)>,
+    turn_started_at: Option<Instant>,
     pub(super) last_turn_id: Option<String>,
     pub(super) steer_hint: SteerHint,
     /// A live or restored turn makes the parent available for side-chat creation.
@@ -41,6 +42,7 @@ impl TurnLifecycleState {
             agent_turn_running: false,
             running_from_history: false,
             elapsed_at_idle: None,
+            turn_started_at: None,
             last_turn_id: None,
             steer_hint: SteerHint::Hidden,
             has_turn_history: false,
@@ -56,6 +58,7 @@ impl TurnLifecycleState {
         self.steer_hint = SteerHint::Hidden;
         self.agent_turn_running = true;
         self.running_from_history = false;
+        self.turn_started_at = Some(now);
         self.goal_status_active_turn_started_at = Some(now);
         self.sleep_inhibitor.set_turn_running(/*turn_running*/ true);
     }
@@ -64,6 +67,7 @@ impl TurnLifecycleState {
         self.steer_hint = SteerHint::Hidden;
         self.agent_turn_running = false;
         self.running_from_history = false;
+        self.turn_started_at = None;
         self.goal_status_active_turn_started_at = None;
         self.sleep_inhibitor
             .set_turn_running(/*turn_running*/ false);
@@ -76,8 +80,25 @@ impl TurnLifecycleState {
     pub(super) fn restore_running(&mut self, running: bool, now: Instant) {
         self.steer_hint = SteerHint::Hidden;
         self.agent_turn_running = running;
+        self.turn_started_at = running.then_some(now);
         self.goal_status_active_turn_started_at = running.then_some(now);
         self.sleep_inhibitor.set_turn_running(running);
+    }
+
+    pub(super) fn restore_running_since(&mut self, started_at: Instant) {
+        self.agent_turn_running = true;
+        self.turn_started_at = Some(started_at);
+        self.goal_status_active_turn_started_at = Some(started_at);
+        self.sleep_inhibitor.set_turn_running(/*turn_running*/ true);
+    }
+
+    pub(super) fn started_at(&self) -> Option<Instant> {
+        self.turn_started_at
+    }
+
+    pub(super) fn elapsed_seconds(&self, now: Instant) -> Option<u64> {
+        self.turn_started_at
+            .map(|started_at| now.saturating_duration_since(started_at).as_secs())
     }
 
     pub(super) fn reset_thread(&mut self) {
@@ -113,16 +134,35 @@ mod tests {
     #[test]
     fn start_and_finish_update_running_state() {
         let mut state = TurnLifecycleState::new(/*prevent_idle_sleep*/ false);
+        let started_at = Instant::now();
 
-        state.start(Instant::now());
+        state.start(started_at);
         assert!(state.agent_turn_running);
         assert!(state.goal_status_active_turn_started_at.is_some());
         assert!(state.sleep_inhibitor.is_turn_running());
+        assert_eq!(
+            state.elapsed_seconds(started_at + std::time::Duration::from_secs(65)),
+            Some(65)
+        );
 
         state.finish();
         assert!(!state.agent_turn_running);
         assert!(state.goal_status_active_turn_started_at.is_none());
         assert!(!state.sleep_inhibitor.is_turn_running());
+        assert_eq!(state.elapsed_seconds(Instant::now()), None);
+    }
+
+    #[test]
+    fn restore_running_since_preserves_turn_origin() {
+        let mut state = TurnLifecycleState::new(/*prevent_idle_sleep*/ false);
+        let started_at = Instant::now();
+
+        state.restore_running_since(started_at);
+
+        assert_eq!(
+            state.elapsed_seconds(started_at + std::time::Duration::from_secs(65)),
+            Some(65)
+        );
     }
 
     #[test]
