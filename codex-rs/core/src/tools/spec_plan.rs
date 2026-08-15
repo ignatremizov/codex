@@ -803,10 +803,7 @@ fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
 fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled => false,
-        MultiAgentVersion::V1 => !exceeds_thread_spawn_depth_limit(
-            next_thread_spawn_depth(&turn_context.session_source),
-            turn_context.config.agent_max_depth,
-        ),
+        MultiAgentVersion::V1 => true,
         MultiAgentVersion::V2 => !turn_context.config.multi_agent_v2.disable_native_tools,
         MultiAgentVersion::V3 => {
             !turn_context.config.multi_agent_v2.disable_native_tools
@@ -816,6 +813,13 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
                         .is_some_and(MultiAgentVersion::uses_v2_runtime))
         }
     }
+}
+
+fn v1_agent_lifecycle_tools_enabled(turn_context: &TurnContext) -> bool {
+    !exceeds_thread_spawn_depth_limit(
+        next_thread_spawn_depth(&turn_context.session_source),
+        turn_context.config.agent_max_depth,
+    )
 }
 
 fn required_child_management_tool_names(
@@ -830,7 +834,11 @@ fn required_child_management_tool_names(
         MultiAgentVersion::Disabled => return Vec::new(),
         MultiAgentVersion::V1 => (
             Some(MULTI_AGENT_V1_NAMESPACE),
-            &["send_input", "wait_agent", "resume_agent", "close_agent"],
+            if v1_agent_lifecycle_tools_enabled(turn_context) {
+                &["send_input", "wait_agent", "resume_agent", "close_agent"]
+            } else {
+                &["send_input"]
+            },
         ),
         MultiAgentVersion::V3 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
@@ -1664,37 +1672,44 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 exposure,
             );
         } else {
-            let agent_type_description =
-                agent_type_description(turn_context, context.default_agent_type_description);
             let exposure = if context.model_info.supports_search_tool {
                 ToolExposure::Deferred
             } else {
                 ToolExposure::Direct
             };
-            registry.add_with_exposure(
-                SpawnAgentHandler::new(SpawnAgentToolOptions {
-                    available_models: turn_context.available_models.clone(),
-                    model_catalog_in_context: turn_context
-                        .config
-                        .features
-                        .enabled(Feature::ModelCatalogInContext),
-                    agent_type_description,
-                    expose_agent_type: crate::agent::role::spawn_tool_spec::has_available_roles(
-                        &turn_context.config.agent_roles,
-                    ),
-                    hide_agent_type_model_reasoning: false,
-                    expose_spawn_agent_model_overrides: true,
-                    expose_service_tier,
-                    usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
-                    message_delivery: turn_context.config.multi_agent_v2.message_delivery,
-                }),
-                exposure,
-            );
+            let lifecycle_tools_enabled = v1_agent_lifecycle_tools_enabled(turn_context);
+            if lifecycle_tools_enabled {
+                let agent_type_description =
+                    agent_type_description(turn_context, context.default_agent_type_description);
+                registry.add_with_exposure(
+                    SpawnAgentHandler::new(SpawnAgentToolOptions {
+                        available_models: turn_context.available_models.clone(),
+                        model_catalog_in_context: turn_context
+                            .config
+                            .features
+                            .enabled(Feature::ModelCatalogInContext),
+                        agent_type_description,
+                        expose_agent_type: crate::agent::role::spawn_tool_spec::has_available_roles(
+                            &turn_context.config.agent_roles,
+                        ),
+                        hide_agent_type_model_reasoning: false,
+                        expose_spawn_agent_model_overrides: true,
+                        expose_service_tier,
+                        usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
+                        message_delivery: turn_context.config.multi_agent_v2.message_delivery,
+                    }),
+                    exposure,
+                );
+            }
             registry.add_with_exposure(SendInputHandler, exposure);
-            registry.add_with_exposure(ResumeAgentHandler, exposure);
-            registry
-                .add_with_exposure(WaitAgentHandler::new(context.wait_agent_timeouts), exposure);
-            registry.add_with_exposure(CloseAgentHandler, exposure);
+            if lifecycle_tools_enabled {
+                registry.add_with_exposure(ResumeAgentHandler, exposure);
+                registry.add_with_exposure(
+                    WaitAgentHandler::new(context.wait_agent_timeouts),
+                    exposure,
+                );
+                registry.add_with_exposure(CloseAgentHandler, exposure);
+            }
         }
     }
 }

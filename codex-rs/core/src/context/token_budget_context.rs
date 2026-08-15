@@ -1,4 +1,5 @@
 use super::ContextualUserFragment;
+use super::agent_context_identity::AgentContextIdentity;
 use super::world_state::PreviousSectionState;
 use super::world_state::WorldStateSection;
 use crate::config::TokenBudgetConfig;
@@ -9,7 +10,6 @@ use crate::context::world_state::WorldStateUpdateContent;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
-use codex_protocol::AgentPath;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -22,19 +22,30 @@ use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TokenBudgetContext {
-    agent_path: AgentPath,
+    agent_name: String,
     ids: AutoCompactWindowIds,
     as_tool_output: bool,
 }
 
 impl TokenBudgetContext {
     pub(crate) fn new(
-        agent_path: AgentPath,
+        agent: AgentContextIdentity,
         ids: AutoCompactWindowIds,
         token_budget: Option<&TokenBudgetConfig>,
     ) -> Self {
+        let agent_name = match agent {
+            AgentContextIdentity::V1 {
+                agent_id,
+                agent_ref,
+                nickname,
+            } => nickname
+                .or_else(|| agent_ref.map(|agent_ref| agent_ref.to_string()))
+                .unwrap_or_else(|| agent_id.to_string()),
+            AgentContextIdentity::V2 { agent_path, .. } => agent_path.to_string(),
+            AgentContextIdentity::Canonical { agent_id } => agent_id.to_string(),
+        };
         Self {
-            agent_path,
+            agent_name,
             ids,
             as_tool_output: token_budget.is_some_and(|budget| budget.context_window_as_tool_output),
         }
@@ -44,7 +55,7 @@ impl TokenBudgetContext {
         let first_window_id = &self.ids.first_window_id;
         let window_id = &self.ids.window_id;
         let mut lines = vec![
-            format!("Agent name: {}", self.agent_path),
+            format!("Agent name: {}", self.agent_name),
             format!("First context window id: {first_window_id}"),
             format!("Current context window id: {window_id}"),
         ];
@@ -111,14 +122,14 @@ impl ContextualUserFragment for TokenBudgetContext {
 
 impl WorldStateSection for TokenBudgetContext {
     const ID: &'static str = "context_window";
-    type Snapshot = AgentPath;
+    type Snapshot = String;
 
     fn render_diff(
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
         let mut updates = Vec::new();
-        if matches!(previous, PreviousSectionState::Known(path) if path != &self.agent_path) {
+        if matches!(previous, PreviousSectionState::Known(path) if path != &self.agent_name) {
             updates.push(if self.as_tool_output {
                 WorldStateUpdate {
                     placement: Placement::Standalone,
@@ -130,7 +141,7 @@ impl WorldStateSection for TokenBudgetContext {
                 WorldStateUpdate::fragment(self.clone()).standalone()
             });
         }
-        (Some(self.agent_path.clone()), updates)
+        (Some(self.agent_name.clone()), updates)
     }
 }
 

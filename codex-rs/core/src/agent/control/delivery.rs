@@ -8,6 +8,7 @@ use crate::TurnStartOptions;
 use crate::agent::types::AgentMessage;
 use crate::agent::types::MessageDeliveryMode;
 use crate::agent_communication::AgentCommunicationContext;
+#[cfg(test)]
 use crate::agent_communication::AgentCommunicationKind;
 use crate::agent_communication::MessageDelivery;
 use crate::codex_thread::CodexThread;
@@ -150,7 +151,10 @@ impl LocalAgentControl {
                 CodexErr::Fatal(format!("mailbox submission semaphore closed: {err}"))
             })?;
         let observers = state.extensions.message_lifecycle_contributors();
+        #[cfg(test)]
         let terminal_result = context.kind == AgentCommunicationKind::Result;
+        #[cfg(not(test))]
+        let terminal_result = false;
         let publish = || {
             MessageDelivery::publish(
                 &context,

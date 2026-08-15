@@ -56,8 +56,10 @@ async fn unbound_native_child_rejects_replacement_parent_control() {
     let replacement = timeout(
         Duration::from_secs(/*secs*/ 5),
         manager.resume_thread_with_history_with_source(ResumeThreadWithHistoryOptions {
+            request_country: Default::default(),
             prompt_cache_key: None,
             registration: ThreadRegistrationMode::Immediate,
+            ownership_override: None,
             config: harness.config.clone(),
             initial_history: history,
             agent_control: harness.manager.agent_control(),

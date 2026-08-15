@@ -28,8 +28,8 @@ pub(crate) enum AgentCommunicationKind {
     Spawn,
     Message,
     Followup,
+    #[cfg(test)]
     Result,
-    CompletionWatcher,
 }
 
 impl AgentCommunicationKind {
@@ -38,7 +38,8 @@ impl AgentCommunicationKind {
             Self::Spawn => "spawn",
             Self::Message => "message",
             Self::Followup => "followup",
-            Self::Result | Self::CompletionWatcher => "result",
+            #[cfg(test)]
+            Self::Result => "result",
         }
     }
 }

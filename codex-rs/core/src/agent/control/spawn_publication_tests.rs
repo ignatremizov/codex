@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 //! Exercises spawn cleanup against real SQLite graph writes with controlled acknowledgements.
-//! Publication must survive caller cancellation and finish before cleanup closes the edge.
+//! Publication must survive caller cancellation and finish before cleanup closes an acknowledged edge.
+//! A lost publication acknowledgement retains uncertain graph state.
 
 use super::*;
 use codex_agent_graph_store::AgentGraphStore;
@@ -208,7 +209,7 @@ async fn assert_publication_closed(
             .await
             .expect("open graph"),
         Vec::<ThreadId>::new(),
-        "rejected or cancelled spawn must close its committed edge",
+        "cancelled spawn must close its acknowledged edge",
     );
     assert_eq!(
         graph
@@ -321,7 +322,36 @@ async fn failed_spawn_edge_publication_cleanup(history: PublicationHistory) {
     .expect_err("lost commit acknowledgement rejects spawn");
     assert_eq!(
         error.to_string(),
-        "Fatal error: failed to persist spawned agent relationship"
+        format!(
+            "Fatal error: failed to persist thread-spawn edge for {child_id}: agent graph store internal error: injected response loss after successful commit"
+        )
+    );
+    harness
+        .control
+        .runtime
+        .request_shutdown()
+        .wait()
+        .await
+        .expect("cleanup completes without discarding uncertain publication");
+    assert_thread_not_loaded(&harness.manager, child_id).await;
+    assert!(
+        !graph.close_attempted.is_cancelled(),
+        "a lost publication acknowledgement cannot authorize Closed",
+    );
+    assert_eq!(
+        graph
+            .list_thread_spawn_children(parent, Some(ThreadSpawnEdgeStatus::Open))
+            .await
+            .expect("open graph"),
+        children,
+        "preserve the uncertain durable publication",
+    );
+    assert_eq!(
+        graph
+            .list_thread_spawn_children(parent, Some(ThreadSpawnEdgeStatus::Closed))
+            .await
+            .expect("closed graph"),
+        Vec::<ThreadId>::new(),
     );
     assert_publication_closed(&harness, &graph, parent).await;
 
@@ -429,6 +459,11 @@ async fn repeated_child_id_preserves_existing_thread_and_graph() {
     )
     .await;
     let (parent, existing_thread) = harness.start_thread().await;
+    harness.control = existing_thread
+        .session
+        .services
+        .local_agent_runtime
+        .control(existing_thread.session.session_id());
     assert_eq!(parent, repeated_id);
     let children_before = graph
         .list_thread_spawn_children(parent, /*status_filter*/ None)
