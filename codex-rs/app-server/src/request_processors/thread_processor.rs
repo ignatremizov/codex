@@ -68,6 +68,7 @@ use tokio::sync::mpsc;
 
 mod agent_alias;
 mod agent_control;
+mod agent_queue;
 
 pub(super) const THREAD_LIST_DEFAULT_LIMIT: usize = 25;
 pub(super) const THREAD_LIST_MAX_LIMIT: usize = 100;
@@ -992,6 +993,24 @@ impl ThreadRequestProcessor {
         params: AgentAliasListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         self.agent_alias_list_response_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn agent_queue_list(
+        &self,
+        params: AgentQueueListParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.agent_queue_list_response_inner(params)
+            .await
+            .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn agent_queue_delete(
+        &self,
+        params: AgentQueueDeleteParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.agent_queue_delete_response_inner(params)
             .await
             .map(|response| Some(response.into()))
     }
@@ -3442,10 +3461,15 @@ impl ThreadRequestProcessor {
             }
             thread.session_id = loaded_thread.startup_metadata().session_id.to_string();
             thread.ephemeral = config_snapshot.ephemeral;
+            thread.parent_thread_id = config_snapshot.parent_thread_id.map(|id| id.to_string());
+            thread.agent_nickname = config_snapshot.session_source.get_nickname();
+            thread.agent_role = config_snapshot.session_source.get_agent_role();
+            thread.source = config_snapshot.session_source.clone().into();
             thread.can_accept_direct_input = Some(can_accept_direct_input(
                 loaded_thread.multi_agent_version(),
                 &config_snapshot.session_source,
             ));
+            thread.thread_source = config_snapshot.thread_source.clone().map(Into::into);
             apply_live_thread_settings(&mut thread, loaded_thread, &config_snapshot);
             if !include_turns {
                 if let Some(title) = display_thread_title(
@@ -4666,6 +4690,7 @@ impl ThreadRequestProcessor {
                         return Ok(ControlFlow::Break(()));
                     }
                 };
+                thread.session_id = session_configured.session_id.to_string();
                 thread.thread_source = codex_thread
                     .config_snapshot()
                     .await

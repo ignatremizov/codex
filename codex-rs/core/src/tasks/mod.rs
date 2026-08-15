@@ -3,6 +3,7 @@ mod compact;
 mod lifecycle;
 mod regular;
 mod review;
+mod startup;
 mod user_shell;
 
 use std::future::Future;
@@ -81,6 +82,9 @@ pub(crate) use compact::CompactTask;
 pub(crate) use regular::RegularTask;
 pub(crate) use regular::RegularTaskOutput;
 pub(crate) use review::ReviewTask;
+use startup::TaskInputReceiptGuard;
+use startup::TaskStartupCompletionGuard;
+pub(crate) use startup::TaskStartupState;
 pub(crate) use user_shell::UserShellCommandMode;
 pub(crate) use user_shell::UserShellCommandTask;
 pub(crate) use user_shell::execute_user_shell_command;
@@ -199,6 +203,11 @@ fn bool_tag(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
+pub(crate) enum TaskStartupOutcome {
+    Run,
+    Finish,
+}
+
 /// Async task that drives a [`Session`] turn.
 ///
 /// Implementations encapsulate a specific Codex workflow (regular chat,
@@ -214,6 +223,24 @@ pub(crate) trait SessionTask: Send + Sync + 'static {
 
     /// Returns the tracing name for a spawned task span.
     fn span_name(&self) -> &'static str;
+
+    /// Completes lifecycle work that a forced abort must not discard.
+    ///
+    /// Core tracks this phase separately from ordinary task work. Once cancellation starts, Core
+    /// still allows startup to finish before applying the normal forced-abort timeout again.
+    /// Return [`TaskStartupOutcome::Finish`] after startup has handled the cancelled task's input.
+    fn run_startup<'a>(
+        &'a self,
+        session: Arc<Session>,
+        ctx: Arc<TurnContext>,
+        input: &'a [TurnInput],
+        cancellation_token: &'a CancellationToken,
+    ) -> impl std::future::Future<Output = TaskStartupOutcome> + Send + 'a {
+        async move {
+            let _ = (self, session, ctx, input, cancellation_token);
+            TaskStartupOutcome::Run
+        }
+    }
 
     /// Executes the task until completion or cancellation.
     ///
@@ -280,6 +307,14 @@ pub(crate) trait AnySessionTask: Send + Sync + 'static {
 
     fn span_name(&self) -> &'static str;
 
+    fn run_startup<'a>(
+        &'a self,
+        session: Arc<Session>,
+        ctx: Arc<TurnContext>,
+        input: &'a [TurnInput],
+        cancellation_token: &'a CancellationToken,
+    ) -> BoxFuture<'a, TaskStartupOutcome>;
+
     fn run(
         self: Arc<Self>,
         session: Arc<Session>,
@@ -311,6 +346,22 @@ where
 
     fn span_name(&self) -> &'static str {
         SessionTask::span_name(self)
+    }
+
+    fn run_startup<'a>(
+        &'a self,
+        session: Arc<Session>,
+        ctx: Arc<TurnContext>,
+        input: &'a [TurnInput],
+        cancellation_token: &'a CancellationToken,
+    ) -> BoxFuture<'a, TaskStartupOutcome> {
+        Box::pin(SessionTask::run_startup(
+            self,
+            session,
+            ctx,
+            input,
+            cancellation_token,
+        ))
     }
 
     fn run(
@@ -463,7 +514,12 @@ impl Session {
         // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
         let mut pending_items = self.input_queue.take_queued_turn_inputs().await;
         let (mailbox_items, _) = self.input_queue.drain_mailbox_input_items().await;
-        pending_items.extend(mailbox_items.into_iter().map(InputQueueEntry::from));
+        let mut input = input;
+        if let Some(prompt_index) = input.iter().position(TurnInput::is_prompt) {
+            input.splice(prompt_index..prompt_index, mailbox_items);
+        } else {
+            pending_items.extend(mailbox_items.into_iter().map(InputQueueEntry::from));
+        }
         self.input_queue
             .extend_pending_input_for_turn_state(&turn_state, pending_items)
             .await;
@@ -504,6 +560,8 @@ impl Session {
         );
         self.resolve_input_turn_admission(&turn_context.sub_id, resolution);
         let done_clone = Arc::clone(&done);
+        let startup = Arc::new(TaskStartupState::default());
+        let startup_for_run = Arc::clone(&startup);
         let session = Arc::clone(self);
         let ctx = Arc::clone(&turn_context);
         let task_for_run = Arc::clone(&task);
@@ -526,11 +584,17 @@ impl Session {
             codex.turn.token_usage.reasoning_output_tokens = field::Empty,
             codex.turn.token_usage.total_tokens = field::Empty,
         );
+        let input_receipt_guard = TaskInputReceiptGuard {
+            session: Arc::clone(self),
+            turn_id: turn_context.sub_id.clone(),
+        };
+        let startup_guard = TaskStartupCompletionGuard::new(Arc::clone(&startup_for_run));
         let storage_originator = AuthStorageOriginator::from_client_name(&turn_context.originator);
         let task_future = async move {
+            let _input_receipt_guard = input_receipt_guard;
             let ctx_for_finish = Arc::clone(&ctx);
             let mut _tool_result_capture = None;
-            let mut task_result = async {
+            let startup_result: CodexResult<_> = async {
                 let input = match host_admission {
                     Some(provider) => admission::admit(
                         &session,
@@ -548,16 +612,21 @@ impl Session {
                     _tool_result_capture = session.services.executed_tool_calls.begin_turn(&ctx);
                 }
                 ctx.turn_metadata_state.admit_git_enrichment();
-                task_for_run
-                    .run(
-                        Arc::clone(&session),
-                        ctx,
-                        input,
-                        task_cancellation_token.child_token(),
-                    )
-                    .instrument(trace_span!("session_task.run"))
-                    .await
+                let outcome = task_for_run.run_startup(
+                    Arc::clone(&session), Arc::clone(&ctx), &input, &task_cancellation_token,
+                ).await;
+                Ok((input, outcome))
             }.await;
+            // Host admission is cancellable, and the tracked phase owns prompt publication.
+            // Release its guard even if admission failed, before normal terminal handling.
+            drop(startup_guard);
+            let mut task_result = match startup_result {
+                Ok((input, TaskStartupOutcome::Run)) => Arc::clone(&task_for_run).run(
+                    Arc::clone(&session), ctx, input, task_cancellation_token.child_token(),
+                ).instrument(trace_span!("session_task.run")).await,
+                Ok((_, TaskStartupOutcome::Finish)) => Ok(None),
+                Err(error) => Err(error),
+            };
             let mut last_agent_message = None;
             loop {
                 if let Ok(Some(output)) = &mut task_result {
@@ -618,6 +687,7 @@ impl Session {
             .ok();
         let running_task = RunningTask {
             done,
+            startup,
             handle: AbortOnDropHandle::new(handle),
             kind: task_kind,
             task,
@@ -702,7 +772,12 @@ impl Session {
         // Read the routing options now and leave the mail queued until task registration.
         let wake_options = self.input_queue.pending_wake_options().await;
         let triggered = wake_options.is_some();
-        let start_options = wake_options.unwrap_or(previous_options);
+        let start_options = self
+            .input_queue
+            .deferred_wake_options()
+            .await
+            .or(wake_options)
+            .unwrap_or(previous_options);
         let options = NewTurnContextOptions {
             direct_only_tool_namespaces: start_options.direct_only_tool_namespaces,
             final_output_json_schema: start_options.final_output_json_schema,
@@ -871,16 +946,25 @@ impl Session {
         publication: impl Future<Output = ()>,
     ) {
         let task = active_turn.task.take();
-        if let Some(task) = task {
-            self.handle_task_abort(task, reason.clone(), &active_turn, error, publication)
-                .await;
+        let turn_context = task.as_ref().map(|task| Arc::clone(&task.turn_context));
+        let aborted_event = if let Some(task) = task {
+            self.handle_task_abort(&active_turn, task, reason.clone(), error, publication)
+                .await
         } else {
             publication.await;
+            None
+        };
+        if let Some(turn_context) = turn_context.as_deref() {
+            self.emit_turn_abort_lifecycle(reason.clone(), turn_context.extension_data.as_ref())
+                .await;
         }
         // Let interrupted tasks observe cancellation before dropping pending approvals, or an
         // in-flight approval wait can surface as a model-visible rejection before TurnAborted.
         self.record_active_mcp_use_before_abort(&active_turn).await;
         self.input_queue.clear_pending(&active_turn).await;
+        // Keep rollback, new input, and background publication behind the terminal flush,
+        // even though active state is released before the terminal notification is delivered.
+        let terminal_permit = self.reserve_history_publication().await;
         let cleared = {
             let mut active = self.active_turn.lock().await;
             if active.as_ref().is_some_and(|current| {
@@ -892,6 +976,16 @@ impl Session {
                 false
             }
         };
+        if let (Some(turn_context), Some(aborted_event)) = (turn_context.as_ref(), aborted_event) {
+            let event = EventMsg::TurnAborted(aborted_event);
+            self.finish_turn_diff(turn_context, &event).await;
+            self.send_event(turn_context, event).await;
+            if let Err(err) = self.flush_rollout().await {
+                self.quarantine_history(format!("aborted turn history barrier failed: {err}"));
+                warn!("failed to flush rollout after emitting terminal turn event: {err}");
+            }
+        }
+        drop(terminal_permit);
         if cleared {
             self.active_turn_transition.notify_waiters();
         }
@@ -1380,12 +1474,12 @@ impl Session {
 
     async fn handle_task_abort(
         self: &Arc<Self>,
+        active_turn: &ActiveTurn,
         task: RunningTask,
         reason: TurnAbortReason,
-        active_turn: &ActiveTurn,
         error: Option<ErrorEvent>,
         publication: impl Future<Output = ()>,
-    ) {
+    ) -> Option<TurnAbortedEvent> {
         let turn_state = active_turn.turn_state.as_ref();
         let finish_recording = active_turn
             .finishing
@@ -1397,9 +1491,7 @@ impl Session {
             publication.await;
             self.record_mcp_use_items(task.turn_context.model_info(), Vec::new())
                 .await;
-            self.emit_turn_abort_lifecycle(reason, task.turn_context.extension_data.as_ref())
-                .await;
-            return;
+            return None;
         }
 
         trace!(task_kind = ?task.kind, sub_id, "aborting running task");
@@ -1424,9 +1516,16 @@ impl Session {
         // Publication can hold the writer the task needs to drain completed tool results.
         // Give the task its full grace period once that writer is available.
         tokio::join!(interrupt, publication);
+        let startup = Arc::clone(&task.startup);
         let mut handle = task.handle;
         let grace = Duration::from_millis(GRACEFULL_INTERRUPTION_TIMEOUT_MS);
-        let joined = match tokio::time::timeout(grace, &mut handle).await {
+        let mut joined = tokio::time::timeout(grace, &mut handle).await;
+        if joined.is_err() && !startup.is_complete() {
+            // The target may be waiting on the source to commit exact response handling.
+            startup.wait().await;
+            joined = tokio::time::timeout(grace, &mut handle).await;
+        }
+        let joined = match joined {
             Ok(joined) => joined,
             Err(_) => {
                 handle.abort();
@@ -1472,7 +1571,22 @@ impl Session {
             .abort(Arc::clone(self), Arc::clone(&task.turn_context))
             .await;
 
+        let pending_prompt_input = {
+            let mut turn_state = turn_state.lock().await;
+            let (prompts, retained): (Vec<_>, Vec<_>) = turn_state
+                .pending_input
+                .take()
+                .into_iter()
+                .partition(|entry| entry.input.is_prompt());
+            turn_state.pending_input.append_to_front(retained);
+            prompts
+        };
         if reason == TurnAbortReason::Interrupted {
+            // Accepted steers get one continuation. Rejected realtime handoffs remain settled in their original turn.
+            let continuation = pending_prompt_input.into_iter().filter(|entry| {
+                !matches!(&entry.input, TurnInput::UserInput { metadata, .. } if metadata.realtime_handoff_id.is_some())
+            }).collect::<Vec<_>>();
+            self.input_queue.queue_turn_inputs(continuation).await;
             // Injection acknowledges queueing. Preserve accepted agent mail before
             // teardown discards pending input and the host observes TurnAborted.
             let model_info = task.turn_context.capture_current_model_info();
@@ -1519,6 +1633,16 @@ impl Session {
             .await;
             drop(finish_recording);
             run_turn_interrupt_hooks(self, &task.turn_context, turn_state).await;
+        } else {
+            let _ = run_hooks_and_record_input_entries(
+                self,
+                &task.turn_context,
+                &task.turn_context.capture_current_model_info(),
+                None,
+                &pending_prompt_input,
+                PersistContext::Standard,
+            )
+            .await;
         }
 
         let started_at = task
@@ -1542,9 +1666,13 @@ impl Session {
                 turn_id: task.turn_context.sub_id.clone(),
                 profile,
             });
-        self.emit_turn_abort_lifecycle(reason.clone(), task.turn_context.extension_data.as_ref())
-            .await;
-        let event = EventMsg::TurnAborted(TurnAbortedEvent {
+        self.settle_queued_input_persistence(
+            &sub_id,
+            Err(codex_protocol::error::CodexErr::InvalidRequest(
+                "admitted task ended before prompt persistence; do not resubmit".to_string(),
+            )),
+        );
+        Some(TurnAbortedEvent {
             root_turn_id: Some(task.turn_context.root_turn_id()),
             turn_id: Some(task.turn_context.sub_id.clone()),
             reason,
@@ -1552,14 +1680,7 @@ impl Session {
             started_at,
             completed_at,
             duration_ms,
-        });
-        self.finish_turn_diff(&task.turn_context, &event).await;
-        self.send_event(task.turn_context.as_ref(), event).await;
-        // Regular items were flushed before this terminal event was appended; buffering
-        // thread writers may not flush it without another explicit barrier.
-        if let Err(err) = self.flush_rollout().await {
-            warn!("failed to flush rollout after emitting terminal turn event: {err}");
-        }
+        })
     }
 }
 
@@ -1570,3 +1691,7 @@ mod tests;
 #[cfg(test)]
 #[path = "mcp_boundary_tests.rs"]
 mod mcp_boundary_tests;
+
+#[cfg(test)]
+#[path = "startup_input_tests.rs"]
+mod startup_input_tests;

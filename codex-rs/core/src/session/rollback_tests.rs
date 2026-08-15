@@ -212,6 +212,7 @@ async fn thread_rollback_restores_cleared_reference_context_item_after_compactio
                 started_at: None,
                 model_context_window: Some(128_000),
                 collaboration_mode_kind: ModeKind::Default,
+                agent_queue: None,
                 root_turn_id: None,
             },
         )),
@@ -244,6 +245,7 @@ async fn thread_rollback_restores_cleared_reference_context_item_after_compactio
                 started_at: None,
                 model_context_window: Some(128_000),
                 collaboration_mode_kind: ModeKind::Default,
+                agent_queue: None,
                 root_turn_id: None,
             },
         )),
@@ -283,6 +285,7 @@ async fn thread_rollback_restores_cleared_reference_context_item_after_compactio
                 started_at: None,
                 model_context_window: Some(128_000),
                 collaboration_mode_kind: ModeKind::Default,
+                agent_queue: None,
                 root_turn_id: None,
             },
         )),
@@ -377,7 +380,7 @@ async fn thread_rollback_persists_marker_and_replays_cumulatively() {
         resumed
             .history
             .iter()
-            .filter(|item| matches!(item, RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_))))
+            .filter(|item| matches!(item.event_msg(), Some(EventMsg::ThreadRolledBack(_))))
             .count(),
         2
     );
@@ -425,7 +428,7 @@ async fn thread_rollback_persists_required_repairs_around_the_rollback_marker() 
     let marker_index = resumed
         .history
         .iter()
-        .position(|item| matches!(item, RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_))))
+        .position(|item| matches!(item.event_msg(), Some(EventMsg::ThreadRolledBack(_))))
         .expect("rollback marker");
     let repair = resumed.history[marker_index + 1..]
         .iter()
@@ -576,6 +579,6 @@ async fn rollback_queued_behind_failed_terminal_publication_requires_reload_with
         !history
             .get_rollout_items()
             .iter()
-            .any(|item| { matches!(item, RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_))) })
+            .any(|item| matches!(item.event_msg(), Some(EventMsg::ThreadRolledBack(_))))
     );
 }

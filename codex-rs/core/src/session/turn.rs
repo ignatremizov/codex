@@ -1358,7 +1358,7 @@ async fn run_hooks_and_record_accepted_inputs(
             } else {
                 persist_context
             };
-            let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } if !content.is_empty());
+            let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. } if !content.is_empty());
             let accepted_input = input_for_extensions(std::iter::once(input_item.as_ref()));
             if let Err(error) = record_pending_input(
                 sess,
@@ -1387,8 +1387,22 @@ async fn run_hooks_and_record_accepted_inputs(
         super::file_audio::resolve_pending(sess).await;
     }
     if let Some(error) = input_error {
+        sess.settle_queued_input_persistence(
+            &turn_context.sub_id,
+            Err(CodexErr::Fatal(format!(
+                "admitted input persistence failed: {error}; do not resubmit"
+            ))),
+        );
         sess.conversation.stop_for_history_recovery().await;
-        return Err(CodexErr::Io(error));
+        return Err(error);
+    }
+    if blocked_input && !accepted_user_input {
+        sess.settle_queued_input_persistence(
+            &turn_context.sub_id,
+            Err(CodexErr::InvalidRequest(
+                "admitted input was blocked by a hook; do not resubmit".to_string(),
+            )),
+        );
     }
     Ok((blocked_input && !accepted_user_input, accepted))
 }
@@ -1420,10 +1434,14 @@ pub(crate) fn recordable_inputs<'a>(
     initial_context: Option<&'a SubmittedAdditionalContext>,
 ) -> impl Iterator<Item = CodexResult<(Cow<'a, TurnInput>, Option<&'a SubmittedAdditionalContext>)>>
 {
+    let context_index = initial_input
+        .iter()
+        .position(TurnInput::is_prompt)
+        .unwrap_or(0);
     let input = initial_input
         .iter()
         .enumerate()
-        .map(move |(index, item)| (item, initial_context.filter(|_| index == 0)))
+        .map(move |(index, item)| (item, initial_context.filter(|_| index == context_index)))
         .chain(pending_input.iter().map(InputQueueEntry::input_and_context));
     let rejected_audio = !model_info.input_modalities.contains(&InputModality::Audio)
         && input
@@ -1438,7 +1456,8 @@ pub(crate) fn recordable_inputs<'a>(
             let mut item = Cow::Borrowed(item);
             if rejected_audio
                 && turn_input_has_uploaded_audio_file(&item)
-                && let TurnInput::UserInput { content, .. } = item.to_mut()
+                && let TurnInput::UserInput { content, .. }
+                | TurnInput::AgentInput { content, .. } = item.to_mut()
             {
                 content.retain(|part| !part.is_uploaded_audio_file());
                 if content.is_empty() {
@@ -1459,7 +1478,11 @@ fn can_record_input(sess: &Session) -> bool {
 }
 
 fn turn_input_has_uploaded_audio_file(input: &TurnInput) -> bool {
-    matches!(input, TurnInput::UserInput { content, .. } if content.iter().any(ResolvedUserInput::is_uploaded_audio_file))
+    matches!(
+        input,
+        TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. }
+            if content.iter().any(ResolvedUserInput::is_uploaded_audio_file)
+    )
 }
 
 fn unsupported_uploaded_audio_error() -> CodexErr {
@@ -1473,7 +1496,9 @@ fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> V
     input
         .into_iter()
         .filter_map(|item| match item {
-            TurnInput::UserInput { content, .. } => Some(content.as_slice()),
+            TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. } => {
+                Some(content.as_slice())
+            }
             TurnInput::ResponseItem(_)
             | TurnInput::FunctionCallOutput(_)
             | TurnInput::InterAgentCommunication(_) => None,
@@ -1854,7 +1879,8 @@ async fn track_turn_resolved_config_analytics(
             num_input_images: input
                 .iter()
                 .filter_map(|item| match item {
-                    TurnInput::UserInput { content, .. } => Some(content.as_slice()),
+                    TurnInput::UserInput { content, .. }
+                    | TurnInput::AgentInput { content, .. } => Some(content.as_slice()),
                     TurnInput::ResponseItem(_)
                     | TurnInput::FunctionCallOutput(_)
                     | TurnInput::InterAgentCommunication(_) => None,

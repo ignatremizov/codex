@@ -256,7 +256,9 @@ pub(crate) use file_audio::FileAudioDurations;
 
 mod approved_plan;
 mod checkpoint_publication;
+mod close_response;
 mod code_mode_warning;
+pub(crate) use close_response::CompletionContextState;
 pub(crate) mod command_approval;
 mod command_approval_proposal;
 mod compacted_media_repair;
@@ -276,6 +278,7 @@ mod extension_interruption;
 pub(crate) mod extension_metrics;
 mod guardian_checkpoint;
 mod handlers;
+pub(crate) use handlers::inter_agent_communication;
 pub(crate) mod inject;
 mod prepared_history_items;
 mod reasoning_effort;
@@ -317,6 +320,7 @@ mod mcp_runtime;
 mod model_catalog_settings;
 pub(crate) mod multi_agents;
 mod plugin_selection;
+mod prompt_input;
 mod realtime_handoff;
 mod realtime_history;
 mod reconstruction_publication;
@@ -355,6 +359,7 @@ use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
 pub(crate) use self::input_queue::InputQueueActivity;
 pub(crate) use self::input_queue::InputQueueEntry;
+pub(crate) use self::input_queue::PromptInputKind;
 pub(crate) use self::input_queue::SubmittedAdditionalContext;
 pub(crate) use self::input_queue::TurnInput;
 pub(crate) use self::input_queue::TurnInputQueue;
@@ -417,7 +422,6 @@ use crate::windows_sandbox::WindowsSandboxLevelExt;
 use crate::windows_sandbox::local_binding_policy_for_sandbox;
 use codex_core_plugins::PluginsManager;
 use codex_git_utils::get_git_repo_root;
-use codex_history::CodexHarnessMetadata;
 use codex_history::CompactedItem;
 use codex_history::CompactionResumeMetadata;
 use codex_history::DynamicToolsSnapshot;
@@ -1395,6 +1399,7 @@ impl SessionIo {
             ObservedTurnInputSubmission::Admitted {
                 submission_id,
                 resolution,
+                ..
             } => Ok((submission_id, resolution)),
             ObservedTurnInputSubmission::NotSubmitted { reason } => Err(CodexErr::InvalidRequest(
                 format!("turn input was not submitted: {reason:?}"),
@@ -2823,6 +2828,9 @@ impl Session {
         {
             return;
         }
+        let agent_queue = self
+            .await_agent_queue_turn_metadata(&turn_context.sub_id)
+            .await;
         let event = TurnStartedEvent {
             turn_attribution: (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
             turn_id: turn_context.sub_id.clone(),
@@ -2831,6 +2839,7 @@ impl Session {
             started_at: turn_context.turn_timing_state.started_at_unix_secs().await,
             model_context_window: turn_context.model_context_window(),
             collaboration_mode_kind: turn_context.mode(),
+            agent_queue,
         };
         self.send_event(turn_context, EventMsg::TurnStarted(event))
             .await;
@@ -3048,7 +3057,9 @@ impl Session {
         }
         match msg {
             EventMsg::ItemStarted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item {
+                if let TurnItem::AgentMessage(item) = &event.item
+                    && !item.is_attributed_agent_input_presentation()
+                {
                     self.conversation
                         .register_handoff_stream_item(
                             item.id.clone(),
@@ -3071,7 +3082,8 @@ impl Session {
             }
             EventMsg::ItemCompleted(event) => {
                 if let TurnItem::AgentMessage(item) = &event.item
-                    && self.conversation.finish_handoff_stream_item(&item.id).await
+                    && (item.is_attributed_agent_input_presentation()
+                        || self.conversation.finish_handoff_stream_item(&item.id).await)
                 {
                     return;
                 }
@@ -4281,6 +4293,14 @@ impl Session {
             mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
         }
         if let Some(prepared) = prepared {
+            let prompt_receipt = if matches!(
+                boundary,
+                transcript_publication::ConversationBoundary::Prompt
+            ) {
+                self.take_queued_input_persistence(&turn_context.sub_id)
+            } else {
+                None
+            };
             let mut rollout = early_settings
                 .into_iter()
                 .map(RolloutItem::EventMsg)
@@ -4313,6 +4333,10 @@ impl Session {
                             metadata,
                         });
                     }
+                    // Settle only after the history writer installs the canonical prompt.
+                    if let Some(receipt) = prompt_receipt {
+                        let _ = receipt.send(Ok(()));
+                    }
                     through
                 },
             )?;
@@ -4336,6 +4360,12 @@ impl Session {
         }
         self.send_raw_response_items(&turn_context.sub_id, &response_items)
             .await;
+        if matches!(
+            boundary,
+            transcript_publication::ConversationBoundary::Prompt
+        ) {
+            self.settle_queued_input_persistence(&turn_context.sub_id, Ok(()));
+        }
         Ok(recorded_through)
     }
 
@@ -6041,99 +6071,6 @@ impl Session {
             self.emit_turn_item_started(turn_context, &item).await;
             self.emit_turn_item_completed(turn_context, item).await;
         }
-    }
-
-    pub(crate) async fn record_user_prompt_and_emit_turn_item(
-        &self,
-        turn_context: &TurnContext,
-        model_info: &ModelInfo,
-        input: &[ResolvedUserInput],
-        client_id: Option<String>,
-        metadata: UserInputMetadata,
-        persist_context: PersistContext,
-    ) -> std::io::Result<()> {
-        let realtime = match metadata.realtime_handoff_id {
-            Some(id) => self.pending_realtime_handoff(id, input).await,
-            None => None,
-        };
-        let display_input = input
-            .iter()
-            .map(ResolvedUserInput::to_user_input)
-            .collect::<Vec<_>>();
-        let mut user_message_item = UserMessageItem::new(&display_input);
-        // Emit full prompt telemetry only for inputs selected for recording.
-        turn_context.session_telemetry.user_prompt(&display_input);
-        let (mut response_item, user_image_content_indices) =
-            Self::response_item_from_user_input_with_image_positions(input);
-        if let Some(uuid) = metadata.response_item_uuid {
-            response_item.set_id(Some(ResponseItemId::for_admitted_user_input(uuid)));
-        }
-        if metadata.origin == codex_history::UserInputOrigin::Heartbeat
-            && let ResponseItem::Message {
-                content,
-                internal_chat_message_metadata_passthrough: Some(metadata),
-                ..
-            } = &mut response_item
-            && matches!(content.as_slice(), [ContentItem::InputText { .. }])
-        {
-            metadata.content_item_kinds = Some(vec![ContentItemKind(
-                codex_history::HEARTBEAT_CONTENT_KIND.to_owned(),
-            )]);
-        }
-        let (prepared_items, image_preparations) = self
-            .prepare_conversation_items_for_history(
-                turn_context,
-                model_info,
-                vec![ResponseItemEnvelope {
-                    item: response_item,
-                    metadata: metadata.acceptance_order.map(|order| CodexHarnessMetadata {
-                        user_input_order: Some(order),
-                        ..Default::default()
-                    }),
-                }],
-            )
-            .await;
-        apply_prepared_image_file_ids(
-            &mut user_message_item,
-            &prepared_items,
-            &user_image_content_indices,
-        );
-        if let Err(error) = self
-            .record_prepared_items(
-                turn_context,
-                model_info,
-                prepared_items,
-                image_preparations,
-                realtime.as_ref().map(RealtimeRecord::Handoff),
-                /*acknowledgement*/ None,
-                transcript_publication::ConversationBoundary::Existing,
-            )
-            .await
-        {
-            if let Some(prepared) = realtime {
-                self.reject_realtime_handoff(prepared.id).await;
-            }
-            return Err(std::io::Error::other(error));
-        }
-        if metadata.origin.is_user() {
-            self.services
-                .analytics_events_client
-                .track_accepted_user_input(&turn_context.sub_id, metadata.used_dictation);
-        }
-        // Existing clients use this accepted input item to identify delegated turns.
-        // The realtime receipt adds provenance without changing that live contract.
-        user_message_item.client_id = client_id;
-        let turn_item = TurnItem::UserMessage(user_message_item);
-        self.emit_turn_item_started(turn_context, &turn_item).await;
-        self.emit_turn_item_completed_with_metadata(
-            turn_context,
-            turn_item,
-            /*content_token_count*/ None,
-            Some(&metadata.extension_data),
-        )
-        .await;
-        self.ensure_rollout_materialized(persist_context).await;
-        Ok(())
     }
 
     pub(crate) async fn notify_stream_error(

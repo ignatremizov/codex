@@ -32,6 +32,12 @@ pub enum TurnInput<I = UserInput> {
         content: Vec<I>,
         client_id: Option<String>,
     },
+    /// Core-authored agent input whose transcript presentation is trusted
+    /// independently from its model-visible content.
+    AgentInput {
+        content: Vec<I>,
+        presentation: crate::protocol::AgentInputPresentation,
+    },
     ResponseItem(ResponseItem),
     AnnotatedResponseItem(AnnotatedResponseItem),
     InterAgentCommunication(InterAgentCommunication),
@@ -289,7 +295,7 @@ pub enum PromptCacheTtl {
 /// `final_output_json_schema` is a compatibility requirement: Core only
 /// accepts the steer if the active turn already uses the same schema. For
 /// child input, Core also compares root lineage to detect ambiguity.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TurnStartOptions {
     /// Fallback workspace kind for the new turn's model requests and analytics.
     pub inferred_workspace_kind: Option<String>,

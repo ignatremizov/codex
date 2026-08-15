@@ -557,10 +557,8 @@ pub(crate) enum AppEvent {
         prompt_id: Uuid,
     },
 
-    /// Admit the next queued user prompt after the target's active turn stops.
-    DrainAgentPromptQueue {
-        target_thread_id: ThreadId,
-    },
+    /// Refresh queued agent turns after a target turn stops.
+    RefreshAgentPromptQueue,
 
     /// Spawn a default or configured-role agent from the displayed source thread.
     SpawnAgent {
@@ -592,6 +590,7 @@ pub(crate) enum AppEvent {
     CloseAgent {
         source_thread_id: ThreadId,
         selector: AgentSelector,
+        response_handling: Option<codex_app_server_protocol::AgentResponseHandling>,
     },
 
     /// Replace response handling for one target turn.
@@ -2226,6 +2225,7 @@ pub(crate) struct AgentPickerRefresh {
     pub(crate) aliases: Option<Vec<AgentAlias>>,
     pub(crate) archived_threads:
         std::collections::HashMap<ThreadId, crate::multi_agents::AgentMetadata>,
+    pub(crate) queued: Option<Vec<codex_app_server_protocol::AgentQueueEntry>>,
 }
 
 /// Named profile selection to apply after any required UI guardrails complete.

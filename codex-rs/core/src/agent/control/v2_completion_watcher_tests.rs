@@ -95,7 +95,10 @@ impl CompletionFixture {
         route: CompletionRoute,
     ) {
         let turn = self.tester.session.new_default_turn().await;
-        self.tester.session.emit_turn_started(turn.as_ref()).await;
+        self.tester
+            .session
+            .emit_turn_started(turn.as_ref(), crate::state::TaskKind::Regular)
+            .await;
         let turn_id = turn.sub_id.clone();
         let guardian_interruption = matches!(&event, EventMsg::TurnAborted(event)
             if event.error.as_ref().is_some_and(|error|
@@ -267,7 +270,6 @@ async fn multi_agent_v2_raw_error_watcher_queues_message_for_direct_parent() {
         .await
         .assert_delivery(
             EventMsg::Error(ErrorEvent {
-                rejected_audio_file_ids: Vec::new(),
                 misalignment: None,
                 message: message.to_string(),
                 codex_error_info: Some(CodexErrorInfo::BadRequest),
@@ -291,7 +293,6 @@ async fn guardian_stop_preserves_interrupted_status_and_parent_guidance(route: C
                 turn_id: None,
                 reason: codex_protocol::protocol::TurnAbortReason::Interrupted,
                 error: Some(ErrorEvent {
-                    rejected_audio_file_ids: Vec::new(),
                     misalignment: None,
                     message: message.to_string(),
                     codex_error_info: Some(CodexErrorInfo::TooManyDenials),
@@ -328,7 +329,7 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
     fixture
         .tester
         .session
-        .emit_turn_started(turn.as_ref())
+        .emit_turn_started(turn.as_ref(), crate::state::TaskKind::Regular)
         .await;
     let message = "tester result after direct parent removal";
     fixture
@@ -337,7 +338,6 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
         .send_event_raw(Event {
             id: turn.sub_id.clone(),
             msg: EventMsg::Error(ErrorEvent {
-                rejected_audio_file_ids: Vec::new(),
                 misalignment: None,
                 message: message.to_string(),
                 codex_error_info: Some(CodexErrorInfo::BadRequest),

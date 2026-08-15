@@ -7,6 +7,7 @@ use super::sidebar_subagents::PendingLink;
 use super::*;
 use crate::app_event::AgentPickerRefresh;
 use crate::app_server_session::load_agent_aliases;
+use crate::app_server_session::load_agent_queued_turns;
 use crate::multi_agents::CollabHistoryCell;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SortDirection;
@@ -124,6 +125,7 @@ impl App {
                 tracing::warn!(%err, "failed to refresh durable agent aliases");
             }
         }
+        self.refresh_primary_agent_queue(app_server).await;
     }
 
     pub(super) fn refresh_agent_picker_threads(
@@ -145,6 +147,13 @@ impl App {
                         None
                     }
                 };
+                let queued = match load_agent_queued_turns(&request_handle, root).await {
+                    Ok(queued) => Some(queued),
+                    Err(error) => {
+                        tracing::debug!(%error, "agent queue unavailable");
+                        None
+                    }
+                };
                 let agent_root_thread_id = aliases
                     .as_deref()
                     .unwrap_or_default()
@@ -158,6 +167,7 @@ impl App {
                     .unwrap_or(root);
                 let mut refresh = AgentPickerRefresh {
                     aliases,
+                    queued,
                     ..Default::default()
                 };
                 for archived in [false, true] {
@@ -293,6 +303,9 @@ impl App {
         };
         if let Some(aliases) = refresh.aliases {
             self.apply_primary_agent_aliases(aliases);
+        }
+        if let Some(queued) = refresh.queued {
+            self.apply_primary_agent_queue(queued);
         }
         for thread in refresh.threads {
             let Ok(thread_id) = ThreadId::from_string(&thread.id) else {
