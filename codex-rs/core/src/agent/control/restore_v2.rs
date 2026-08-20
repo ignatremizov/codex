@@ -1,5 +1,6 @@
 //! Reload a V2 runtime using its canonical identity and the current owner's authority.
 
+use super::restore_environments::bound_cached_environment_selections;
 use super::restore_environments::explicit_workspace_environments;
 use super::restore_metadata::apply_restored_agent_model;
 use super::restore_metadata::apply_restored_v2_agent_role;
@@ -9,11 +10,9 @@ use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::history::load_agent_model_context;
 use crate::agents_md_manager::SessionInstructions;
 use crate::codex_thread::CodexThread;
-use crate::config::PermissionProfileSnapshot;
-use codex_protocol::intersect_effective_permission_profiles;
+use codex_features::Feature;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::EnvironmentConfigState;
-use codex_utils_path_uri::PathUri;
 
 impl LocalAgentControl {
     /// Retain the returned residency pin until input has reached the restored runtime.
@@ -477,95 +476,52 @@ impl LocalAgentControl {
                         .unwrap_or(parent_environments)
                         .clone()
                 };
-                if let Some(selections) = environment_selections.as_mut() {
+                if let (Some(selections), Some(cached_child)) = (
+                    environment_selections.as_mut(),
+                    evicted_environments.as_ref(),
+                ) {
                     let parent_selections = parent_environments.all_selections();
                     let ready_parent = parent_environments.refresh_readiness();
-                    let ready_evicted = evicted_environments
-                        .as_ref()
-                        .map(TurnEnvironmentSnapshot::refresh_readiness);
+                    let ready_evicted = cached_child.refresh_readiness();
+                    let configured_parent = parent
+                        .session
+                        .features()
+                        .enabled(Feature::SubagentThreadEnvironments)
+                        .then(|| {
+                            parent
+                                .session
+                                .services
+                                .turn_environments
+                                .configured_snapshot_now()
+                                .refresh_readiness()
+                        });
+                    let requested_thread_profile = explicit_resume
+                        .then(|| config.permissions.permission_profile_state().snapshot());
                     for selection in selections {
-                        let environment_id = &selection.environment_id;
-                        let invalid_environment = |reason: &str| {
-                            CodexErr::InvalidRequest(format!(
-                                "cannot resume multi-agent v2 child {thread_id}: cached environment {environment_id} {reason}"
-                            ))
-                        };
-                        // A changed parent selection does not revoke the child's retained binding.
-                        // If the parent still configures this workspace, keep enforcing its current
-                        // roots and permissions rather than restoring superseded authority.
-                        let owner_environments =
-                            if parent_selections.iter().any(|parent_selection| {
+                        let (cached, owner_environments, configured_owner) =
+                            if matches!(selection.config, EnvironmentConfigState::Pending) {
+                                // Eviction cancels the child's own startup wait, not the
+                                // original owner's configuration. Validate that receiver
+                                // on the raw attachment and require a live parent binding.
+                                (cached_child, &ready_parent, configured_parent.as_ref())
+                            } else if parent_selections.iter().any(|parent_selection| {
                                 parent_selection.environment_id == selection.environment_id
                                     && parent_selection.cwd == selection.cwd
                             }) {
-                                &ready_parent
+                                (&ready_evicted, &ready_parent, None)
                             } else {
-                                ready_evicted.as_ref().unwrap_or(&ready_parent)
+                                // Moving the parent does not revoke a ready, separately
+                                // retained attachment. A matching workspace still bounds it.
+                                (&ready_evicted, &ready_evicted, None)
                             };
-                        let owner_environment = owner_environments
-                            .turn_environments()
-                            .find(|environment| environment.selection.has_same_workspace(selection))
-                            .ok_or_else(|| {
-                                invalid_environment("has no matching ready environment binding")
-                            })?;
-                        let owner_config = owner_environment.config();
-                        let child_config = match &selection.config {
-                            EnvironmentConfigState::FromThread => {
-                                // Pin current owner authority instead of re-inferring child settings.
-                                selection.config =
-                                    EnvironmentConfigState::Ready(owner_config.clone());
-                                continue;
-                            }
-                            EnvironmentConfigState::Ready(config) => config,
-                            EnvironmentConfigState::Pending | EnvironmentConfigState::Failed(_) => {
-                                return Err(invalid_environment("configuration is not ready"));
-                            }
-                        };
-                        let mut bounded_config = child_config.clone();
-                        bounded_config.permission_profile = owner_config.permission_profile.clone();
-                        if bounded_config != *owner_config {
-                            return Err(invalid_environment(
-                                "configuration differs from the current parent",
-                            ));
-                        }
-                        if child_config.permission_profile == owner_config.permission_profile {
-                            continue;
-                        }
-                        if owner_environment.environment.is_remote() {
-                            return Err(invalid_environment(
-                                "permissions changed on a remote executor",
-                            ));
-                        }
-                        let cwd = selection.cwd.to_abs_path().map_err(|_| {
-                            invalid_environment("working directory is not a local absolute path")
-                        })?;
-                        let roots = owner_environment
-                            .workspace_roots()
-                            .iter()
-                            .map(PathUri::to_abs_path)
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(|_| {
-                                invalid_environment("workspace roots are not local absolute paths")
-                            })?;
-                        let authority = owner_environment
-                            .permission_profile()
-                            .clone()
-                            .materialize_project_roots_with_workspace_roots(&roots);
-                        let requested = child_config
-                            .permission_profile
-                            .permission_profile()
-                            .clone()
-                            .materialize_project_roots_with_workspace_roots(&roots);
-                        let permissions =
-                            intersect_effective_permission_profiles(&authority, &requested, &cwd)
-                                .map_err(|err| {
-                                invalid_environment(&format!(
-                                    "permissions cannot be intersected safely: {err}"
-                                ))
-                            })?;
-                        bounded_config.permission_profile =
-                            PermissionProfileSnapshot::legacy(permissions);
-                        selection.config = EnvironmentConfigState::Ready(bounded_config);
+                        bound_cached_environment_selections(
+                            std::slice::from_mut(selection),
+                            cached,
+                            owner_environments,
+                            configured_owner,
+                            requested_thread_profile.as_ref(),
+                            thread_id,
+                        )?;
                     }
                 }
                 (

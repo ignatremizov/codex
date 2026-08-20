@@ -265,7 +265,7 @@ async fn updating_another_environment_retries_the_executor_without_canceling_pen
     .unwrap()
     .clone();
     assert_eq!(received, Some(Ok(config.clone())));
-    assert_eq!(original_owner.await, Ok(config));
+    assert_eq!(original_owner.resolve().await, Ok(config));
 }
 
 #[tokio::test]

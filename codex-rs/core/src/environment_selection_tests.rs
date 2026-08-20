@@ -1236,3 +1236,49 @@ async fn local_environment_cwd_uses_starting_local_selection() {
 
     assert_eq!(snapshot.local_environment_cwd(), Some(cwd));
 }
+
+#[tokio::test]
+async fn identical_pending_selections_must_share_the_executor_and_configuration_source() {
+    let cwd = AbsolutePathBuf::current_dir().expect("cwd");
+    let selection = TurnEnvironmentSelection {
+        environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
+        selected_capability_roots: Default::default(),
+        cwd: PathUri::from_abs_path(&cwd),
+        workspace_roots: vec![PathUri::from_abs_path(&cwd)],
+        config: EnvironmentConfigState::Pending,
+    };
+    let attachment = || {
+        EnvironmentAttachment::new(
+            LOCAL_ENVIRONMENT_ID,
+            Arc::new(Environment::create_for_tests(/*exec_server_url*/ None).expect("executor")),
+        )
+    };
+    let (owner_executor, _owner_guard, _) = attachment();
+    let (replacement_executor, _replacement_guard, _) = attachment();
+    let (owner_config, _) = watch::channel(/*init*/ None);
+    let (replacement_config, _) = watch::channel(/*init*/ None);
+    let pending = |attachment, source| StartingTurnEnvironment {
+        selection: selection.clone(),
+        config_origin: EnvironmentConfigOrigin::Owner,
+        resolution: futures::future::pending().boxed().shared(),
+        attachment,
+        owner_config_result: Some(pending_configuration(source)),
+    };
+    let cached = pending(Arc::clone(&owner_executor), &owner_config);
+    let active = pending(Arc::clone(&owner_executor), &replacement_config);
+    let replaced = pending(replacement_executor, &owner_config);
+    assert_eq!(
+        (
+            cached.shares_pending_authority_with(&pending(owner_executor, &owner_config,)),
+            (
+                cached.shares_pending_binding_with(&active),
+                cached.shares_pending_authority_with(&active),
+            ),
+            (
+                cached.shares_pending_binding_with(&replaced),
+                cached.shares_pending_authority_with(&replaced),
+            ),
+        ),
+        (true, (true, false), (false, false)),
+    );
+}

@@ -176,22 +176,26 @@ pub fn validate_environment_ids_and_cwds<'a>(
 type TurnEnvironmentResult = Result<ResolvedEnvironment, Arc<ExecServerError>>;
 type TurnEnvironmentResolution = Shared<BoxFuture<'static, TurnEnvironmentResult>>;
 type PendingConfigurationResult = Result<EnvironmentConfig, String>;
-pub(crate) type PendingConfiguration = Shared<BoxFuture<'static, PendingConfigurationResult>>;
 
-fn pending_configuration(
-    completion: &watch::Sender<Option<PendingConfigurationResult>>,
-) -> PendingConfiguration {
-    let mut receiver = completion.subscribe();
-    async move {
-        receiver
+/// A pending owner response and the channel that identifies its authority.
+#[derive(Clone)]
+pub(crate) struct PendingConfiguration(watch::Receiver<Option<PendingConfigurationResult>>);
+
+impl PendingConfiguration {
+    pub(crate) async fn resolve(mut self) -> PendingConfigurationResult {
+        self.0
             .wait_for(Option::is_some)
             .await
             .ok()
             .and_then(|result| result.clone())
             .unwrap_or_else(|| Err("environment configuration was canceled".to_string()))
     }
-    .boxed()
-    .shared()
+}
+
+fn pending_configuration(
+    completion: &watch::Sender<Option<PendingConfigurationResult>>,
+) -> PendingConfiguration {
+    PendingConfiguration(completion.subscribe())
 }
 
 // Shared startup result used to build each turn's environment with its own config
@@ -325,6 +329,20 @@ impl fmt::Debug for StartingTurnEnvironment {
 }
 
 impl StartingTurnEnvironment {
+    pub(crate) fn shares_pending_binding_with(&self, other: &Self) -> bool {
+        matches!(self.selection.config, EnvironmentConfigState::Pending)
+            && self.selection == other.selection
+            && Arc::ptr_eq(&self.attachment.environment, &other.attachment.environment)
+    }
+
+    pub(crate) fn shares_pending_authority_with(&self, other: &Self) -> bool {
+        self.shares_pending_binding_with(other)
+            && self
+                .owner_configuration()
+                .zip(other.owner_configuration())
+                .is_some_and(|(left, right)| left.0.same_channel(&right.0))
+    }
+
     pub(crate) fn owner_configuration(&self) -> Option<PendingConfiguration> {
         if matches!(self.selection.config, EnvironmentConfigState::Pending) {
             self.owner_config_result.clone()
@@ -1119,6 +1137,7 @@ impl ThreadEnvironments {
                 return Ok(None);
             };
             configuration_ready
+                .resolve()
                 .await
                 .map(Some)
                 .map_err(|error| Arc::new(ExecServerError::Protocol(error)))
