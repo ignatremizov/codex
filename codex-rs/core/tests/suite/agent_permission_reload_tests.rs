@@ -7,6 +7,7 @@ use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_protocol::intersect_effective_permission_profiles;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
@@ -240,9 +241,19 @@ extends = "startup"
     )
     .await?;
 
-    let parent_permissions = initial.codex.config_snapshot().await.permission_profile;
+    let parent_snapshot = initial.codex.config_snapshot().await;
+    let parent_permissions = parent_snapshot.permission_profile;
     let writable_permissions = sender.config_snapshot().await.permission_profile;
     assert_ne!(writable_permissions, PermissionProfile::read_only());
+    let remote = initial.executor_environment().environment().is_remote();
+    let remote_rejects_reloaded_policy = remote
+        && match selection {
+            WorkerPermissions::ReadOnly => supports_read_restrictions,
+            WorkerPermissions::Named => false,
+            WorkerPermissions::Legacy => true,
+        };
+    let permission_profiles_differ = worker_permissions != parent_permissions
+        || worker_snapshot.active_permission_profile != parent_snapshot.active_permission_profile;
 
     // Compare the same status-only delivery while loaded and after eviction.
     for (prompt, call_id, message) in [
@@ -318,6 +329,18 @@ extends = "startup"
                     .count();
                 format!("missing {call_id} delivery reply after {sender_requests} sender requests; terminal event: {completed:?}")
             })?;
+        if call_id == "unloaded-status" && remote_rejects_reloaded_policy {
+            let output = response
+                .function_call_output_content_and_success(call_id)
+                .and_then(|(output, _)| output)
+                .context("missing remote authority rejection")?;
+            assert!(
+                output.contains("permissions changed on a remote executor"),
+                "unexpected remote authority rejection: {output}",
+            );
+            assert!(initial.thread_manager.get_thread(*worker_id).await.is_err());
+            continue;
+        }
         assert_eq!(
             response.function_call_output_content_and_success(call_id),
             Some((Some(String::new()), None)),
@@ -328,6 +351,26 @@ extends = "startup"
         ThreadIdle::wait(sender).await;
         ThreadIdle::wait(&worker).await;
         let current = worker.config_snapshot().await;
+        let (expected_profile, expected_active) =
+            if call_id == "unloaded-status" && !remote && permission_profiles_differ {
+                let [environment] = worker_snapshot.environments.environments.as_slice() else {
+                    anyhow::bail!("the worker should restore exactly one environment");
+                };
+                let cwd = environment.cwd.to_abs_path()?;
+                (
+                    intersect_effective_permission_profiles(
+                        &parent_permissions,
+                        &worker_permissions,
+                        cwd.as_path(),
+                    )?,
+                    None,
+                )
+            } else {
+                (
+                    worker_permissions.clone(),
+                    worker_snapshot.active_permission_profile.clone(),
+                )
+            };
         assert_eq!(
             (
                 initial.codex.config_snapshot().await.permission_profile,
@@ -339,11 +382,11 @@ extends = "startup"
             (
                 parent_permissions.clone(),
                 writable_permissions.clone(),
-                worker_permissions.clone(),
-                worker_snapshot.active_permission_profile.clone(),
+                expected_profile,
+                expected_active,
                 worker_network.clone(),
             ),
-            "{call_id} must preserve the worker's effective permissions and network policy",
+            "{call_id} must preserve the worker's authority within the live owner's limits",
         );
     }
     initial

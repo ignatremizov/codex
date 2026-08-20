@@ -10,6 +10,7 @@ use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
+use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
@@ -437,7 +438,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;
 
-    mount_root_collaboration_call(
+    let followup_admission = mount_root_collaboration_call(
         &server,
         FOLLOWUP_PROMPT,
         "followup-call",
@@ -818,6 +819,11 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     }
 
     test.submit_text_turn(FOLLOWUP_PROMPT).await?;
+    assert_eq!(
+        followup_admission.function_call_output_text("followup-call"),
+        Some(String::new()),
+        "the sender must be able to wake the evicted worker",
+    );
     let reloaded_worker = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(thread) = test.thread_manager.get_thread(first_thread_id).await {
@@ -826,7 +832,8 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await
+    .context("the worker should be loaded after successful followup admission")?;
     if pending_owner {
         assert_eq!(
             reloaded_worker.environment_selections().await,
@@ -856,18 +863,47 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         return Ok(());
     }
     wait_for_agent_completion(reloaded_worker.as_ref()).await?;
-    assert_eq!(
-        reloaded_worker
-            .config_snapshot()
-            .await
-            .environments
-            .environments,
-        vec![child_environment]
-    );
-    assert_eq!(
-        reloaded_worker.config_snapshot().await.permission_profile,
-        PermissionProfile::read_only()
-    );
+    let snapshot = reloaded_worker.config_snapshot().await;
+    let mut environments = snapshot.environments.environments;
+    let read_only = PermissionProfile::read_only();
+    if reload == ResidencyReload::Sender && !test.executor_environment().environment().is_remote() {
+        let [actual] = environments.as_mut_slice() else {
+            anyhow::bail!("the worker should restore exactly one environment");
+        };
+        let (EnvironmentConfigState::Ready(actual_config), EnvironmentConfigState::Ready(expected)) =
+            (&mut actual.config, &child_environment.config)
+        else {
+            anyhow::bail!("the restored worker environment must be ready");
+        };
+        let cwd = child_environment.cwd.to_abs_path()?;
+        let enforce = |profile: &PermissionProfile| -> anyhow::Result<_> {
+            Ok((
+                profile
+                    .file_system_sandbox_policy()
+                    .resolve_for_enforcement(cwd.as_path(), FileSystemPolicyProjection::Native)?,
+                profile.network_sandbox_policy(),
+            ))
+        };
+        // Bounding local permissions can emit redundant metadata read boundaries.
+        // Compare the entire enforced filesystem policy, network mode, and profile provenance.
+        assert_eq!(
+            (
+                enforce(actual_config.permission_profile.permission_profile())?,
+                actual_config.permission_profile.active_permission_profile(),
+                actual_config.permission_profile.profile_workspace_roots(),
+            ),
+            (
+                enforce(expected.permission_profile.permission_profile())?,
+                expected.permission_profile.active_permission_profile(),
+                expected.permission_profile.profile_workspace_roots(),
+            ),
+        );
+        assert_eq!(enforce(&snapshot.permission_profile)?, enforce(&read_only)?);
+        actual_config.permission_profile = expected.permission_profile.clone();
+    } else {
+        assert_eq!(snapshot.permission_profile, read_only);
+    }
+    assert_eq!(environments, vec![child_environment]);
 
     let worker_tools = |response_mock: &ResponseMock| {
         response_mock

@@ -348,7 +348,7 @@ impl Session {
             let mut status = self.agent_status.subscribe();
             drop(tokio::spawn(async move {
                 let result = tokio::select! {
-                    result = configuration => result,
+                    result = configuration.resolve() => result,
                     _ = status.wait_for(|status| matches!(status, AgentStatus::Shutdown)) => return,
                 };
                 let Some(session) = session.upgrade() else {
