@@ -1,7 +1,6 @@
-//! Compact MCP and code-mode activity previews, independent of retained detail rendering.
+//! Compact MCP activity previews and tool labels.
 
 use super::McpToolCallCell;
-use super::NodeReplExecOutput;
 use super::result::McpResultKind;
 use crate::history_cell::activity_preview::DETAIL_PREVIEW_LINES;
 use crate::history_cell::activity_preview::clipped_line;
@@ -13,7 +12,6 @@ use crate::style::accent_color;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
-use std::borrow::Cow;
 use std::collections::VecDeque;
 
 impl McpToolCallCell {
@@ -80,26 +78,7 @@ impl McpToolCallCell {
             match result {
                 Ok(result) => {
                     for block in result.content.iter().rev() {
-                        let output = if self.result_kind() == McpResultKind::NodeRepl
-                            && status == Some(true)
-                            && let Some(text) = block.text()
-                        {
-                            if text.starts_with("Script completed\n")
-                                && let Some((_, output)) = text.split_once("\nOutput:\n")
-                            {
-                                Cow::Borrowed(output)
-                            } else if let Ok(output) =
-                                serde_json::from_str::<NodeReplExecOutput>(text)
-                                && output.exit_code == 0
-                            {
-                                Cow::Owned(output.output)
-                            } else {
-                                Cow::Borrowed(block.render_full())
-                            }
-                        } else {
-                            Cow::Borrowed(block.render_full())
-                        };
-                        push_tail(&mut details, &output);
+                        push_tail(&mut details, block.render_full());
                         // A code-mode image can also carry text; its marker precedes that output.
                         if block.is_image
                             && block.text().is_some()
