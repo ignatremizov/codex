@@ -85,8 +85,7 @@ pub(crate) use review::ReviewTask;
 use startup::TaskInputReceiptGuard;
 use startup::TaskStartupCompletionGuard;
 pub(crate) use startup::TaskStartupState;
-pub(crate) use user_shell::UserShellCommandMode;
-pub(crate) use user_shell::UserShellCommandTask;
+pub(crate) use user_shell::UserShellCommandPlacement;
 pub(crate) use user_shell::execute_user_shell_command;
 
 pub(crate) const GRACEFULL_INTERRUPTION_TIMEOUT_MS: u64 = 100;

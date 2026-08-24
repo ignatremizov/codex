@@ -4,6 +4,7 @@
 //! exec-cell grouping and unified exec wait state.
 
 use super::*;
+use crate::bottom_pane::BackgroundTerminalCompletion;
 use crate::exec_cell::CommandOutput;
 use crate::exec_cell::OutputPreviewLineLimits;
 
@@ -38,7 +39,23 @@ impl ChatWidget {
         else {
             return;
         };
+        if !render_source.is_replay()
+            && is_unified_exec_source(*source)
+            && self
+                .last_turn_id()
+                .is_some_and(|current| current != turn_id)
+        {
+            // A late start cannot take ownership of a newer turn's status or process map.
+            // Authoritative completed items remain available through the completion path.
+            return;
+        }
         self.flush_answer_stream_with_separator();
+        if *source == ExecCommandSource::UserShell
+            && process_id.is_some()
+            && !render_source.is_replay()
+        {
+            self.track_unified_exec_process_begin(id, process_id.as_deref(), command);
+        }
         if is_unified_exec_source(*source) {
             if *source == ExecCommandSource::UnifiedExecStartup && !render_source.is_replay() {
                 self.track_unified_exec_process_begin(id, process_id.as_deref(), command);
@@ -77,7 +94,11 @@ impl ChatWidget {
         replay_kind: Option<ReplayKind>,
     ) {
         self.track_unified_exec_output_chunk(call_id, delta);
-        if replay_kind.is_none() && !self.bottom_pane.is_task_running() {
+        let live_user_shell = self
+            .running_commands
+            .get(call_id)
+            .is_some_and(|command| command.source == ExecCommandSource::UserShell);
+        if replay_kind.is_none() && !self.bottom_pane.is_task_running() && !live_user_shell {
             return;
         }
 
@@ -246,6 +267,9 @@ impl ChatWidget {
         else {
             return;
         };
+        if *source == ExecCommandSource::UserShell && process_id.is_some() {
+            self.track_unified_exec_process_end(id, process_id.as_deref());
+        }
         if is_unified_exec_source(*source) {
             let owner = StatusCountdownOwner::UnifiedExec {
                 turn_id: turn_id.to_string(),
@@ -357,7 +381,10 @@ impl ChatWidget {
         let processes = self
             .unified_exec_processes
             .iter()
-            .map(|process| process.command_display.clone())
+            .map(|process| BackgroundTerminalCompletion {
+                process_id: process.key.clone(),
+                command_display: process.command_display.clone(),
+            })
             .collect();
         self.bottom_pane.set_unified_exec_processes(processes);
     }
@@ -395,8 +422,11 @@ impl ChatWidget {
         if is_wait_interaction && !is_standard_tool_call(&parsed_cmd) {
             return;
         }
-        // Ensure the status indicator is visible while the command runs.
-        self.bottom_pane.ensure_status_indicator();
+        // Detached user-shell commands use the background-terminal footer and
+        // must not make the composer look like a model turn is running.
+        if self.bottom_pane.is_task_running() {
+            self.bottom_pane.ensure_status_indicator();
+        }
         let parsed_cmd = self.annotate_skill_reads_in_parsed_cmd(parsed_cmd);
         self.running_commands.insert(
             id.clone(),
