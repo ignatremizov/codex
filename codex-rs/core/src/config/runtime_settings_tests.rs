@@ -78,6 +78,19 @@ async fn runtime_config_preserves_zero_user_shell_command_timeout_ms() -> anyhow
     Ok(())
 }
 
+#[tokio::test]
+async fn runtime_config_defaults_user_shell_command_timeout_to_unbounded() -> anyhow::Result<()> {
+    let codex_home = tempdir()?;
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .without_project_context()
+        .build()
+        .await?;
+    assert_eq!(config.user_shell_command_timeout_ms(), 0);
+    Ok(())
+}
+
 #[test]
 fn config_toml_deserializes_unified_exec_yield_times() -> anyhow::Result<()> {
     let config: ConfigToml = toml::from_str(

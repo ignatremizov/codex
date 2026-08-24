@@ -1014,6 +1014,19 @@ impl ThreadHistoryBuilder {
         item: &codex_protocol::items::TurnItem,
     ) {
         let is_completion_presentation = item.is_sub_agent_completion_presentation();
+        let is_attributed_agent_input_presentation = matches!(
+            item,
+            codex_protocol::items::TurnItem::AgentMessage(item)
+                if item.is_attributed_agent_input_presentation()
+        );
+        let is_durable_agent_presentation =
+            is_completion_presentation || is_attributed_agent_input_presentation;
+        let is_detached_user_shell = matches!(
+            item,
+            codex_protocol::items::TurnItem::CommandExecution(command)
+                if command.source == codex_protocol::protocol::ExecCommandSource::UserShell
+                    && command.id == turn_id
+        );
         let turn_exists = self
             .current_turn
             .as_ref()
@@ -1024,7 +1037,7 @@ impl ThreadHistoryBuilder {
             codex_protocol::items::TurnItem::UserAgentControl(control) if control.id == turn_id
         );
         let is_orphaned_standalone_item =
-            !turn_exists && (is_completion_presentation || is_standalone_user_control);
+            !turn_exists && (is_durable_agent_presentation || is_standalone_user_control);
         if is_orphaned_standalone_item {
             let item = if is_completion_presentation {
                 orphaned_sub_agent_completion_presentation(item)
@@ -1041,6 +1054,9 @@ impl ThreadHistoryBuilder {
             self.non_paginated_exec_history
                 .mark_authoritative(&command.id, turn_id);
         }
+        if is_detached_user_shell && !turn_exists {
+            self.insert_completed_standalone_turn(turn_id);
+        }
         let is_review_mode_item = matches!(
             item,
             codex_protocol::items::TurnItem::EnteredReviewMode(_)
@@ -1049,7 +1065,7 @@ impl ThreadHistoryBuilder {
         let should_upsert = match item {
             codex_protocol::items::TurnItem::Plan(plan) => !plan.text.is_empty(),
             codex_protocol::items::TurnItem::AgentMessage(_) => {
-                is_completion_presentation
+                is_durable_agent_presentation
                     && (self
                         .current_turn
                         .as_ref()
@@ -2000,6 +2016,17 @@ impl ThreadHistoryBuilder {
         }
     }
 
+    /// Inserts a completed activity turn without disturbing concurrently active model work.
+    ///
+    /// Detached user-shell commands have item lifecycle events but deliberately do not own the
+    /// session's turn lifecycle. Keeping their activity in a separate completed turn lets a later
+    /// completion update the same row while ordinary user input continues in `current_turn`.
+    fn insert_completed_standalone_turn(&mut self, turn_id: &str) {
+        let turn = self.new_turn(Some(turn_id.to_string()));
+        self.record_changed_pending_turn(&turn);
+        self.turns.push(turn);
+    }
+
     fn ensure_turn(&mut self) -> &mut PendingTurn {
         if self.current_turn.is_none() {
             let turn = self.new_turn(/*id*/ None);
@@ -2234,8 +2261,12 @@ impl ThreadHistoryBuilder {
 /// These items get synthetic IDs when reconstructed from compatibility events.
 fn has_idless_legacy_copy(item: &codex_protocol::items::TurnItem) -> bool {
     use codex_protocol::items::TurnItem;
-    // Owned completion messages keep their canonical IDs in both history modes.
+    // Durable agent presentations keep their canonical IDs in both history modes.
     !item.is_sub_agent_completion_presentation()
+        && !matches!(
+            item,
+            TurnItem::AgentMessage(message) if message.is_attributed_agent_input_presentation()
+        )
         && matches!(
             item,
             TurnItem::UserMessage(_)
@@ -2431,6 +2462,9 @@ impl From<&PendingTurn> for Turn {
 #[path = "thread_history_inter_agent_tests.rs"]
 mod inter_agent_tests;
 
+#[cfg(test)]
+#[path = "thread_history_detached_audit_tests.rs"]
+mod detached_audit_tests;
 #[cfg(test)]
 #[path = "thread_history_user_control_tests.rs"]
 mod user_control_tests;
