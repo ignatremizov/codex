@@ -1023,6 +1023,181 @@ fn ignores_user_message_item_lifecycle_events() {
 }
 
 #[test]
+fn detached_user_shell_activity_does_not_replace_the_active_turn() {
+    let thread_id = ThreadId::new();
+    let active_turn_id = "active-turn";
+    let shell_turn_id = "shell-turn";
+    let cwd = test_path_buf("/tmp").abs();
+    let started_item = CoreTurnItem::CommandExecution(CoreCommandExecutionItem {
+        model_context: None,
+        sandbox_type: None,
+        id: shell_turn_id.to_string(),
+        deadline_at_ms: None,
+        plugin_id: None,
+        script_path: None,
+        process_id: Some("12345".to_string()),
+        command: vec!["sleep".to_string(), "60".to_string()],
+        cwd: cwd.into(),
+        parsed_cmd: vec![ParsedCommand::Unknown {
+            cmd: "sleep 60".to_string(),
+        }],
+        source: ExecCommandSource::UserShell,
+        interaction_input: None,
+        status: CoreCommandExecutionStatus::InProgress,
+        aggregated_output: None,
+        exit_code: None,
+        duration: None,
+    });
+    let mut completed_item = started_item.clone();
+    let CoreTurnItem::CommandExecution(completed_command) = &mut completed_item else {
+        unreachable!();
+    };
+    completed_command.status = CoreCommandExecutionStatus::Completed;
+    completed_command.aggregated_output = Some("done\n".to_string());
+    completed_command.exit_code = Some(0);
+    completed_command.duration = Some(Duration::from_secs(1));
+
+    let mut builder = ThreadHistoryBuilder::new();
+    builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
+        client_turn_id: None,
+        turn_attribution: None,
+        turn_id: active_turn_id.to_string(),
+        root_turn_id: None,
+        trace_id: None,
+        started_at: Some(10),
+        model_context_window: None,
+        collaboration_mode_kind: Default::default(),
+        agent_queue: None,
+    }));
+    assert_eq!(
+        builder.handle_event_with_changes(&EventMsg::ItemStarted(ItemStartedEvent {
+            thread_id,
+            turn_id: shell_turn_id.to_string(),
+            item: started_item.clone(),
+            started_at_ms: 100,
+        })),
+        ThreadHistoryChangeSet {
+            changed_turns: vec![ThreadHistoryTurnMetadata {
+                turn_id: shell_turn_id.to_string(),
+                root_turn_id: None,
+                status: TurnStatus::Completed,
+                error: None,
+                started_at: None,
+                completed_at: None,
+                duration_ms: None,
+            }],
+            changed_items: vec![ThreadHistoryItemChange {
+                turn_id: shell_turn_id.to_string(),
+                item: ThreadItem {
+                    payload: ThreadItemPayload::from(started_item),
+                    started_at_ms: Some(100),
+                    completed_at_ms: None,
+                },
+            }],
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        builder.active_turn_snapshot(),
+        Some(Turn {
+            client_turn_id: None,
+            root_turn_id: None,
+            id: active_turn_id.to_string(),
+            items: Vec::new(),
+            items_view: TurnItemsView::Full,
+            status: TurnStatus::InProgress,
+            error: None,
+            started_at: Some(10),
+            completed_at: None,
+            duration_ms: None,
+        })
+    );
+
+    assert_eq!(
+        builder.handle_event_with_changes(&EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
+            thread_id,
+            turn_id: shell_turn_id.to_string(),
+            item: completed_item.clone(),
+            started_at_ms: Some(100),
+            completed_at_ms: 200,
+        })),
+        ThreadHistoryChangeSet {
+            changed_items: vec![ThreadHistoryItemChange {
+                turn_id: shell_turn_id.to_string(),
+                item: ThreadItem {
+                    payload: ThreadItemPayload::from(completed_item.clone()),
+                    started_at_ms: Some(100),
+                    completed_at_ms: Some(200),
+                },
+            }],
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        builder.finish(),
+        vec![
+            Turn {
+                client_turn_id: None,
+                root_turn_id: None,
+                id: shell_turn_id.to_string(),
+                items: vec![ThreadItem {
+                    payload: ThreadItemPayload::from(completed_item.clone()),
+                    started_at_ms: Some(100),
+                    completed_at_ms: Some(200),
+                }],
+                items_view: TurnItemsView::Full,
+                status: TurnStatus::Completed,
+                error: None,
+                started_at: None,
+                completed_at: None,
+                duration_ms: None,
+            },
+            Turn {
+                client_turn_id: None,
+                root_turn_id: None,
+                id: active_turn_id.to_string(),
+                items: Vec::new(),
+                items_view: TurnItemsView::Full,
+                status: TurnStatus::InProgress,
+                error: None,
+                started_at: Some(10),
+                completed_at: None,
+                duration_ms: None,
+            },
+        ]
+    );
+    assert_eq!(
+        build_turns_from_rollout_items(&[RolloutItem::EventMsg(EventMsg::ItemCompleted(
+            ItemCompletedEvent {
+                content_token_count: None,
+                thread_id,
+                turn_id: shell_turn_id.to_string(),
+                item: completed_item.clone(),
+                started_at_ms: Some(100),
+                completed_at_ms: 200,
+            }
+        ))]),
+        vec![Turn {
+            client_turn_id: None,
+            root_turn_id: None,
+            id: shell_turn_id.to_string(),
+            items: vec![ThreadItem {
+                payload: ThreadItemPayload::from(completed_item),
+                started_at_ms: Some(100),
+                completed_at_ms: Some(200),
+            }],
+            items_view: TurnItemsView::Full,
+            status: TurnStatus::Completed,
+            error: None,
+            started_at: None,
+            completed_at: None,
+            duration_ms: None,
+        }]
+    );
+}
+
+#[test]
 fn rebuilds_sleep_item_from_persisted_completion() {
     let turn_id = "turn-1";
     let thread_id = ThreadId::new();

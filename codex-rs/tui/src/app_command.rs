@@ -115,6 +115,9 @@ pub(crate) enum AppCommand {
     },
     Interrupt,
     CleanBackgroundTerminals,
+    TerminateBackgroundTerminal {
+        process_id: i32,
+    },
     RealtimeConversationStart {
         thread_id: ThreadId,
         attempt_id: u64,
@@ -244,6 +247,10 @@ impl AppCommand {
 
     pub(crate) fn clean_background_terminals() -> Self {
         Self::CleanBackgroundTerminals
+    }
+
+    pub(crate) fn terminate_background_terminal(process_id: i32) -> Self {
+        Self::TerminateBackgroundTerminal { process_id }
     }
 
     pub(crate) fn run_user_shell_command(command: String) -> Self {

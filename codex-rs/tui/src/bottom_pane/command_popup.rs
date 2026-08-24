@@ -39,6 +39,13 @@ pub(crate) enum CommandItem {
     Builtin(SlashCommand),
     ServiceTier(ServiceTierCommand),
     Mcp(super::mcp_completion::McpCompletion),
+    BackgroundTerminal(BackgroundTerminalCompletion),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackgroundTerminalCompletion {
+    pub(crate) process_id: String,
+    pub(crate) command_display: String,
 }
 
 pub(crate) struct CommandPopup {
@@ -46,6 +53,8 @@ pub(crate) struct CommandPopup {
     command_filter: Option<String>,
     commands: Vec<CommandItem>,
     side_conversation_active: bool,
+    composer_text: String,
+    background_terminals: Vec<BackgroundTerminalCompletion>,
     state: ScrollState,
     daybreak_command_description: Option<&'static str>,
     mcp_server_names: Vec<String>,
@@ -138,6 +147,8 @@ impl CommandPopup {
             command_filter: None,
             commands,
             side_conversation_active: flags.side_conversation_active,
+            composer_text: String::new(),
+            background_terminals: Vec::new(),
             state: ScrollState::new(),
             daybreak_command_description: flags.daybreak_command_description,
             mcp_server_names: Vec::new(),
@@ -145,6 +156,17 @@ impl CommandPopup {
         }
     }
 
+    pub(crate) fn set_background_terminals(
+        &mut self,
+        background_terminals: Vec<BackgroundTerminalCompletion>,
+    ) {
+        if self.background_terminals == background_terminals {
+            return;
+        }
+        let selected = self.current_item();
+        self.background_terminals = background_terminals;
+        self.restore_selection(selected);
+    }
     /// Changing availability can reorder or hide rows. Never retarget a pending Enter.
     pub(crate) fn set_disconnected(&mut self, disconnected: bool) {
         let selected = self.current_item();
@@ -174,7 +196,12 @@ impl CommandPopup {
             .lines()
             .next()
             .and_then(|line| super::mcp_completion::candidates(line, &self.mcp_server_names));
-        if self.command_filter.as_deref() == Some(filter) && self.mcp_candidates == candidates {
+        let stop_query_changed = filter == "stop" && self.composer_text != text;
+        self.composer_text.clone_from(&text);
+        if self.command_filter.as_deref() == Some(filter)
+            && self.mcp_candidates == candidates
+            && !stop_query_changed
+        {
             return;
         }
         self.command_filter = Some(filter.to_owned());
@@ -214,6 +241,9 @@ impl CommandPopup {
                 .map(|item| (CommandItem::Mcp(item), None))
                 .collect();
         }
+        if let Some(matches) = self.filtered_stop_args() {
+            return matches;
+        }
         let filter = self.command_filter.as_deref().unwrap_or_default();
         let mut out: Vec<(CommandItem, Option<Vec<usize>>)> = Vec::new();
         if filter.is_empty() {
@@ -249,6 +279,28 @@ impl CommandPopup {
         out
     }
 
+    fn filtered_stop_args(&self) -> Option<Vec<(CommandItem, Option<Vec<usize>>)>> {
+        let tail = self.composer_text.strip_prefix("/stop")?;
+        if !tail.starts_with(char::is_whitespace) {
+            return None;
+        }
+
+        let query = tail.trim_start();
+        if query.contains(char::is_whitespace) {
+            return Some(Vec::new());
+        }
+        let matches = self
+            .background_terminals
+            .iter()
+            .filter(|terminal| terminal.process_id.starts_with(query))
+            .map(|terminal| {
+                let indices = (!query.is_empty()).then(|| (0..query.chars().count()).collect());
+                (CommandItem::BackgroundTerminal(terminal.clone()), indices)
+            })
+            .collect();
+        Some(matches)
+    }
+
     pub(crate) fn filtered_items(&self) -> Vec<CommandItem> {
         self.filtered().into_iter().map(|(c, _)| c).collect()
     }
@@ -268,17 +320,26 @@ impl CommandPopup {
             .into_iter()
             .enumerate()
             .map(|(index, (item, indices))| {
-                let name = format!("/{}", item.command());
-                let description = match item {
-                    CommandItem::Builtin(SlashCommand::Feedback) if self.disconnected => {
-                        "show the current thread ID"
+                let (name, description) = match &item {
+                    CommandItem::BackgroundTerminal(terminal) => (
+                        terminal.process_id.clone(),
+                        terminal.command_display.clone(),
+                    ),
+                    CommandItem::Builtin(_) | CommandItem::ServiceTier(_) | CommandItem::Mcp(_) => {
+                        let description =
+                            if matches!(item, CommandItem::Builtin(SlashCommand::Feedback))
+                                && self.disconnected
+                            {
+                                "show the current thread ID"
+                            } else if matches!(item, CommandItem::Builtin(SlashCommand::Daybreak)) {
+                                self.daybreak_command_description
+                                    .unwrap_or(item.description())
+                            } else {
+                                item.description()
+                            };
+                        (format!("/{}", item.command()), description.to_string())
                     }
-                    CommandItem::Builtin(SlashCommand::Daybreak) => self
-                        .daybreak_command_description
-                        .unwrap_or(item.description()),
-                    _ => item.description(),
-                }
-                .to_string();
+                };
                 let disabled_reason = self.unavailable_reason(&item);
                 GenericDisplayRow {
                     name,
@@ -385,14 +446,16 @@ impl CommandItem {
                 .trim_end()
                 .to_string()
                 .into(),
+            Self::BackgroundTerminal(terminal) => terminal.process_id.as_str().into(),
         }
     }
 
     fn description(&self) -> &str {
         match self {
-            Self::Builtin(cmd) => cmd.description(),
+            Self::Builtin(command) => command.description(),
             Self::ServiceTier(command) => &command.description,
             Self::Mcp(completion) => completion.description(),
+            Self::BackgroundTerminal(terminal) => &terminal.command_display,
         }
     }
 }
@@ -488,6 +551,7 @@ mod tests {
         let has_init = matches.iter().any(|item| match item {
             CommandItem::Builtin(cmd) => cmd.command() == "init",
             CommandItem::ServiceTier(_) | CommandItem::Mcp(_) => false,
+            CommandItem::BackgroundTerminal(_) => false,
         });
         assert!(
             has_init,
@@ -510,6 +574,9 @@ mod tests {
             }
             None => panic!("expected a selected command for exact match"),
             Some(CommandItem::Mcp(command)) => panic!("unexpected MCP completion {command:?}"),
+            Some(CommandItem::BackgroundTerminal(terminal)) => {
+                panic!("unexpected background terminal {terminal:?}")
+            }
         }
     }
 
@@ -525,6 +592,9 @@ mod tests {
             }
             None => panic!("expected at least one match for '/mo'"),
             Some(CommandItem::Mcp(command)) => panic!("unexpected MCP completion {command:?}"),
+            Some(CommandItem::BackgroundTerminal(terminal)) => {
+                panic!("unexpected background terminal {terminal:?}")
+            }
         }
     }
 
@@ -618,6 +688,7 @@ mod tests {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Mcp(command) => command.text(),
+                CommandItem::BackgroundTerminal(terminal) => terminal.process_id,
             })
             .collect();
         assert_eq!(
@@ -687,6 +758,7 @@ mod tests {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Mcp(command) => command.text(),
+                CommandItem::BackgroundTerminal(terminal) => terminal.process_id,
             })
             .collect();
         assert!(
@@ -791,6 +863,7 @@ mod tests {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Mcp(command) => command.text(),
+                CommandItem::BackgroundTerminal(terminal) => terminal.process_id,
             })
             .collect();
         assert!(
@@ -841,6 +914,7 @@ mod tests {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Mcp(command) => command.text(),
+                CommandItem::BackgroundTerminal(terminal) => terminal.process_id,
             })
             .collect();
 
@@ -848,5 +922,42 @@ mod tests {
             !cmds.iter().any(|name| name.starts_with("debug")),
             "expected no /debug* command in popup menu, got {cmds:?}"
         );
+    }
+    #[test]
+    fn stop_args_suggest_live_background_terminal_ids() {
+        let terminals = vec![
+            BackgroundTerminalCompletion {
+                process_id: "95306".to_string(),
+                command_display: "sleep 600".to_string(),
+            },
+            BackgroundTerminalCompletion {
+                process_id: "87742".to_string(),
+                command_display: "date -Ins; sleep 3900; date -Ins".to_string(),
+            },
+        ];
+        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
+        popup.set_background_terminals(terminals.clone());
+        popup.on_composer_text_change("/stop".to_string());
+        assert_eq!(
+            popup.filtered_items(),
+            vec![CommandItem::Builtin(SlashCommand::Stop)]
+        );
+        popup.on_composer_text_change("/stop 9".to_string());
+        assert_eq!(
+            popup.filtered_items(),
+            vec![CommandItem::BackgroundTerminal(terminals[0].clone())]
+        );
+
+        popup.on_composer_text_change("/stop ".to_string());
+        let width = 72;
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            width,
+            popup.calculate_required_height(width),
+        );
+        let mut buf = Buffer::empty(area);
+        popup.render_ref(area, &mut buf);
+        insta::assert_snapshot!("command_popup_stop_processes", format!("{buf:?}"));
     }
 }
