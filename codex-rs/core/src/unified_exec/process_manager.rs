@@ -15,6 +15,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use super::UserShellSubmissionPhase;
 use super::oneshot::Completion;
 use super::process::OutputDrainPolicy;
 
@@ -2098,10 +2099,12 @@ impl UnifiedExecProcessManager {
                 .values()
                 .map(|entry| entry.cancellation_token.clone())
                 .collect();
+            processes.pending_user_shell_submissions.clear();
             processes.reserved_process_ids =
                 processes.user_shell_commands.keys().copied().collect();
             (entries, user_shell_cancellations)
         };
+        self.user_shell_submission_changed.notify_waiters();
 
         for cancellation_token in user_shell_cancellations {
             cancellation_token.cancel();
@@ -2148,6 +2151,7 @@ impl UnifiedExecProcessManager {
                         process_id: entry.process_id.to_string(),
                         command: entry.hook_command.clone(),
                         cwd: entry.cwd.clone(),
+                        user_shell_response_handling: None,
                     },
                 )
             })
@@ -2159,6 +2163,7 @@ impl UnifiedExecProcessManager {
                         process_id: entry.process_id.to_string(),
                         command: entry.command.clone(),
                         cwd: entry.cwd.clone(),
+                        user_shell_response_handling: Some(entry.response_handling),
                     },
                 )
             }))
@@ -2168,15 +2173,30 @@ impl UnifiedExecProcessManager {
     }
 
     pub(crate) async fn terminate_process(&self, process_id: i32) -> bool {
-        let user_shell_cancellation = {
-            let store = self.process_store.lock().await;
-            store
+        let stopped_pending_user_shell = {
+            let mut store = self.process_store.lock().await;
+            let user_shell = store
                 .user_shell_commands
                 .get(&process_id)
-                .map(|entry| entry.cancellation_token.clone())
+                .map(|entry| (entry.cancellation_token.clone(), entry.submission_id));
+            user_shell.map(|(cancellation_token, submission_id)| {
+                let stopped_pending = store
+                    .pending_user_shell_submissions
+                    .get(&submission_id)
+                    .is_some_and(|submission| {
+                        submission.phase == UserShellSubmissionPhase::Pending
+                    });
+                if stopped_pending {
+                    store.pending_user_shell_submissions.remove(&submission_id);
+                }
+                cancellation_token.cancel();
+                stopped_pending
+            })
         };
-        if let Some(cancellation_token) = user_shell_cancellation {
-            cancellation_token.cancel();
+        if let Some(stopped_pending_user_shell) = stopped_pending_user_shell {
+            if stopped_pending_user_shell {
+                self.user_shell_submission_changed.notify_waiters();
+            }
             return true;
         }
 

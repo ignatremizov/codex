@@ -806,12 +806,29 @@ async fn start_if_idle_with_lease(
     } else {
         None
     };
+    let shell_wake_reservation = if kind == TurnStartKind::Automatic {
+        Some(
+            session
+                .services
+                .unified_exec_manager
+                .acquire_user_shell_wake_reservation_permit()
+                .await,
+        )
+    } else {
+        None
+    };
     if kind == TurnStartKind::Automatic
-        && session
+        && (session
             .services
             .local_agent_runtime
             .control(session.session_id())
             .has_bound_final_response_wake(session.presentation_id())
+            || session
+                .services
+                .unified_exec_manager
+                .has_pending_user_shell_completion_wake()
+                .await
+            || session.input_queue.has_queued_turn_trigger().await)
     {
         return Ok(TurnInputSubmission::NotSubmitted {
             reason: NotSubmittedReason::PendingTriggerTurn,
@@ -844,6 +861,7 @@ async fn start_if_idle_with_lease(
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
     };
+    drop(shell_wake_reservation);
     drop(observation);
     // The reserved turn now owns admission. Lifecycle callbacks may reacquire the goal lease.
     drop(lease);
@@ -1091,8 +1109,8 @@ impl Session {
             }
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
-        if !has_queued_turn_trigger
-            && !has_trigger_turn
+        let needs_new_turn = has_queued_turn_trigger || has_trigger_turn;
+        if !needs_new_turn
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
         {
@@ -1117,7 +1135,7 @@ impl Session {
             Some(self.services.extensions.admit_turn_start()?)
         };
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
-        let previous_options = if has_trigger_turn {
+        let previous_options = if needs_new_turn {
             Default::default()
         } else {
             self.agent_message_wake_options().await

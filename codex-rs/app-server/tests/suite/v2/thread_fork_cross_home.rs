@@ -57,6 +57,7 @@ async fn thread_fork_copies_cross_home_paginated_lineage_by_path() -> Result<()>
     append_rollout_item_to_path(
         root_path.as_path(),
         &RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: "root-turn".to_string(),
             last_agent_message: None,
@@ -106,6 +107,7 @@ async fn thread_fork_copies_cross_home_paginated_lineage_by_path() -> Result<()>
     append_rollout_item_to_path(
         child_path.as_path(),
         &RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+            client_turn_id: None,
             root_turn_id: None,
             turn_id: "child-turn".to_string(),
             last_agent_message: None,
