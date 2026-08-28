@@ -4,7 +4,7 @@ use crate::session_state::ConfirmedPermissions;
 use crate::style::accent_color;
 use crate::token_usage::TokenUsage;
 use crate::token_usage::TokenUsageInfo;
-use crate::version::CODEX_CLI_VERSION;
+use crate::version::CODEX_CLI_VERSION_FOR_DISPLAY;
 use chrono::DateTime;
 use chrono::Local;
 use codex_app_server_protocol::AskForApproval;
@@ -930,7 +930,9 @@ impl StatusReport {
         let mut rendered = Vec::new();
         if !tabbed {
             let mut title = vec![indent.into()];
-            title.extend(crate::history_cell::codex_title(CODEX_CLI_VERSION));
+            title.extend(crate::history_cell::codex_title(
+                CODEX_CLI_VERSION_FOR_DISPLAY,
+            ));
             rendered = word_wrap_lines(
                 [Line::from(title)],
                 RtOptions::new(available_width).subsequent_indent(indent.into()),
