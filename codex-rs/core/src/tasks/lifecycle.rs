@@ -69,6 +69,11 @@ impl Session {
         };
         if self.input_queue.has_trigger_turn_mailbox_items().await
             || self.input_queue.has_queued_turn_trigger().await
+            || self
+                .services
+                .unified_exec_manager
+                .has_pending_user_shell_completion_wake()
+                .await
         {
             return;
         }

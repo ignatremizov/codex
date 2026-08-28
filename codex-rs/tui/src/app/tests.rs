@@ -6265,6 +6265,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     let turn = "command-turn";
     let cwd = app.config.cwd.clone();
     let command = |id: &str, status| ThreadItemPayload::CommandExecution {
+        user_shell_response_handling: None,
         id: id.into(),
         command: format!("echo {id}"),
         cwd: cwd.clone().into(),

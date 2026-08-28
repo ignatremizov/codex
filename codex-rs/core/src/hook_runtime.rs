@@ -815,6 +815,7 @@ pub(crate) async fn inspect_pending_input(
         }
         TurnInput::AgentInput { .. }
         | TurnInput::ResponseItem(_)
+        | TurnInput::UserShellContextReady
         | TurnInput::FunctionCallOutput(_) => HookRuntimeOutcome {
             should_stop: false,
             additional_contexts: Vec::new(),
@@ -884,6 +885,9 @@ pub(crate) async fn record_pending_input(
             sess.record_input_item(turn_context, model_info, item, InputOrigin::UNKNOWN)
                 .await?;
         }
+        // The accepted shell producer already owns the canonical write and live installation.
+        // Only continuation scheduling is pending; recording the payload again would duplicate it.
+        TurnInput::UserShellContextReady => {}
         TurnInput::FunctionCallOutput(item) => {
             sess.record_input_item(turn_context, model_info, item.clone(), InputOrigin::UNKNOWN)
                 .await?;

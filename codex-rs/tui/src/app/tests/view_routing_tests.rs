@@ -998,11 +998,14 @@ async fn detached_peer_keeps_callbacks_pages_and_the_active_command() -> Result<
     });
     sender.send(row("earlier callback"));
     let mut command = crate::exec_cell::new_active_exec_command(
-        "shell".into(),
-        vec!["pwd".into()],
-        Vec::new(),
-        codex_app_server_protocol::CommandExecutionSource::UserShell,
-        /*interaction_input*/ None,
+        crate::exec_cell::ActiveExecCall {
+            call_id: "shell".into(),
+            command: vec!["pwd".into()],
+            parsed: Vec::new(),
+            source: codex_app_server_protocol::CommandExecutionSource::UserShell,
+            user_shell_response_handling: None,
+            interaction_input: None,
+        },
         /*animations_enabled*/ false,
     );
     command.complete_call(

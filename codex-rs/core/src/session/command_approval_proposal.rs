@@ -52,6 +52,7 @@ impl CommandApproval {
         }
         let item = CommandExecutionItem {
             id: request.call_id.clone(),
+            deadline_at_ms: None,
             model_context: request.model_context.clone(),
             sandbox_type: None,
             plugin_id: request.plugin_id.clone(),
@@ -61,12 +62,12 @@ impl CommandApproval {
             parsed_cmd: request.parsed_cmd.clone(),
             process_id: None,
             source: ExecCommandSource::Agent,
+            user_shell_response_handling: None,
             interaction_input: None,
             status: CommandExecutionStatus::InProgress,
             aggregated_output: None,
             exit_code: None,
             duration: None,
-            deadline_at_ms: None,
         };
         let event = session
             .prepare_item_started(

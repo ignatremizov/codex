@@ -1029,6 +1029,7 @@ fn detached_user_shell_activity_does_not_replace_the_active_turn() {
     let shell_turn_id = "shell-turn";
     let cwd = test_path_buf("/tmp").abs();
     let started_item = CoreTurnItem::CommandExecution(CoreCommandExecutionItem {
+        user_shell_response_handling: None,
         model_context: None,
         sandbox_type: None,
         id: shell_turn_id.to_string(),
@@ -1352,6 +1353,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
                 .to_string(),
         }];
     let command_item = CoreTurnItem::CommandExecution(CoreCommandExecutionItem {
+        user_shell_response_handling: None,
         model_context: None,
         sandbox_type: None,
         id: "exec-1".to_string(),
@@ -1372,6 +1374,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
     let events = vec![
         turn_started(turn_id),
         EventMsg::ExecCommandBegin(ExecCommandBeginEvent {
+            user_shell_response_handling: None,
             call_id: "exec-1".to_string(),
             plugin_id: Some("sample@openai-curated".to_string()),
             script_path: Some("scripts/run.py".to_string()),
@@ -1394,6 +1397,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
             completed_at_ms: 1_000,
         }),
         EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+            user_shell_response_handling: None,
             call_id: "exec-1".to_string(),
             plugin_id: Some("sample@openai-curated".to_string()),
             script_path: Some("scripts/run.py".to_string()),
@@ -1423,6 +1427,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
             .item_payloads()
             .collect::<Vec<_>>(),
         [&ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "exec-1".to_string(),
@@ -1449,6 +1454,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
     assert_eq!(
         turns[0].item_payloads().collect::<Vec<_>>(),
         [&ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "exec-1".to_string(),
@@ -1990,6 +1996,7 @@ fn reconstructs_tool_items_from_persisted_completion_events() {
             })]),
         }),
         EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+            user_shell_response_handling: None,
             call_id: "exec-1".into(),
             plugin_id: None,
             script_path: None,
@@ -2056,6 +2063,7 @@ fn reconstructs_tool_items_from_persisted_completion_events() {
     assert_eq!(
         turns[0].items[2].payload,
         ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "exec-1".into(),
@@ -2250,6 +2258,7 @@ fn reconstructs_declined_exec_and_patch_items() {
         turn_started("turn-1"),
         user_message("run tools"),
         EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+            user_shell_response_handling: None,
             call_id: "exec-declined".into(),
             plugin_id: None,
             script_path: None,
@@ -2294,6 +2303,7 @@ fn reconstructs_declined_exec_and_patch_items() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "exec-declined".into(),
@@ -2396,6 +2406,7 @@ fn reconstructs_declined_guardian_command_item() {
     assert_eq!(
         item.payload,
         ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "guardian-exec".into(),
@@ -2457,6 +2468,7 @@ fn reconstructs_in_progress_guardian_execve_item() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "guardian-execve".into(),
@@ -2555,6 +2567,7 @@ fn assigns_late_exec_completion_to_original_turn() {
         turn_started("turn-b"),
         user_message("second"),
         EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+            user_shell_response_handling: None,
             call_id: "exec-late".into(),
             plugin_id: None,
             script_path: None,
@@ -2589,6 +2602,7 @@ fn assigns_late_exec_completion_to_original_turn() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CommandExecution {
+            user_shell_response_handling: None,
             model_context: None,
             sandbox_type: None,
             id: "exec-late".into(),
@@ -2618,6 +2632,7 @@ fn drops_late_turn_scoped_item_for_unknown_turn_id() {
         turn_started("turn-b"),
         user_message("second"),
         EventMsg::ExecCommandEnd(ExecCommandEndEvent {
+            user_shell_response_handling: None,
             call_id: "exec-unknown-turn".into(),
             plugin_id: None,
             script_path: None,

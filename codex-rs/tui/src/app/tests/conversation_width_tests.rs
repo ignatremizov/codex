@@ -45,17 +45,21 @@ async fn max_conversation_width_caps_the_inline_frame_without_resizing_the_termi
 
 #[tokio::test]
 async fn max_conversation_width_keeps_fullscreen_shell_links_on_continuation_rows() -> Result<()> {
+    use crate::exec_cell::ActiveExecCall;
     use crate::exec_cell::CommandOutput;
     use crate::exec_cell::new_active_exec_command;
     use codex_app_server_protocol::CommandExecutionSource;
 
     let url = "https://example.invalid/reports/alpha-bravo-charlie-delta-echo-foxtrot-golf";
     let mut cell = new_active_exec_command(
-        "shell".into(),
-        vec!["./link".into()],
-        Vec::new(),
-        CommandExecutionSource::UserShell,
-        /*interaction_input*/ None,
+        ActiveExecCall {
+            call_id: "shell".into(),
+            command: vec!["./link".into()],
+            parsed: Vec::new(),
+            source: CommandExecutionSource::UserShell,
+            user_shell_response_handling: None,
+            interaction_input: None,
+        },
         /*animations_enabled*/ false,
     );
     cell.complete_call(
