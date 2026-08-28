@@ -2872,7 +2872,7 @@ async fn status_copies_the_open_report_from_any_tab() {
         whole_status
             .replace(&directory, "[[workspace]]")
             .replace(&codex_home, "[[codex-home]]")
-            .replace(crate::version::CODEX_CLI_VERSION, "VERSION"),
+            .replace(crate::version::CODEX_CLI_VERSION_FOR_DISPLAY, "VERSION"),
     );
     chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Enter.into());
