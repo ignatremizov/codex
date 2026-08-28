@@ -41,7 +41,7 @@ async fn cloud_shell_command_reports_error_and_allows_next_prompt() -> Result<()
         .restore_user_message_to_composer("! pwd".into());
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     let shell = ops.try_recv()?;
-    assert!(matches!(&shell, Op::RunUserShellCommand { command } if command == "pwd"));
+    assert!(matches!(&shell, Op::RunUserShellCommand { command, .. } if command == "pwd"));
     let result = tokio::select! {
         result = Box::pin(app.handle_event(&mut tui, &mut session, AppEvent::CodexOp(shell))) => result?,
         _ = requests.recv() => panic!("Cloud shell command unexpectedly sent a request"),

@@ -1081,7 +1081,10 @@ impl App {
                 self.chat_widget.accept_realtime_speech(*delivery_id);
                 Ok(true)
             }
-            AppCommand::RunUserShellCommand { command } => {
+            AppCommand::RunUserShellCommand {
+                command,
+                response_handling,
+            } => {
                 if app_server.thread_params_mode()
                     == crate::app_server_session::ThreadParamsMode::Cloud
                 {
@@ -1092,7 +1095,7 @@ impl App {
                     return Ok(true);
                 }
                 app_server
-                    .thread_shell_command(thread_id, command.to_string())
+                    .thread_shell_command(thread_id, command.to_string(), Some(*response_handling))
                     .await?;
                 Ok(true)
             }
