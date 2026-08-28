@@ -1044,12 +1044,12 @@ impl App {
                     self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
                     return Ok(AppRunControl::Continue);
                 }
-                let Some(index) = self.transcript_cells.iter().position(|cell| Arc::ptr_eq(cell, &selected_cell)) else {
+                let Some(nth_user_message) = crate::app_backtrack::user_positions_iter(&self.transcript_cells)
+                    .position(|index| Arc::ptr_eq(&self.transcript_cells[index], &selected_cell)) else {
                     self.restore_backtrack_prompt_after_revert_error(prompt, "the selected prompt is no longer visible");
                     self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
                     return Ok(AppRunControl::Continue);
                 };
-                let nth_user_message = crate::app_backtrack::user_count(&self.transcript_cells[..index]);
                 let thread = match app_server.thread_read(thread_id, /*include_turns*/ false).await {
                     Ok(thread) => thread,
                     Err(err) => {
@@ -1210,8 +1210,7 @@ impl App {
                     if let Some(cells) = canonical_cells {
                         self.transcript_cells = cells;
                         self.retain_native_history();
-                    } else if let Some(index) = crate::app_backtrack::nth_user_position(&self.transcript_cells, nth_user_message) {
-                        self.transcript_cells.truncate(index);
+                    } else if crate::app_backtrack::truncate_before_prompt(&mut self.transcript_cells, nth_user_message) {
                         self.retain_native_history();
                     }
                     self.transcript_view = Default::default();
@@ -4037,6 +4036,7 @@ impl App {
                 user_message,
                 mode,
             } => {
+                // Keep the widget-rebuilding side transition out of this dispatcher frame.
                 return Box::pin(self.handle_start_side(tui, app_server, parent_thread_id, user_message, mode)).await;
             }
             AppEvent::SideCreated {
