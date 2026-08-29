@@ -10,19 +10,19 @@ impl ThreadRequestProcessor {
         request_id: ConnectionRequestId,
         params: ThreadDeleteParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let mut deleted_thread_ids = Vec::new();
         let result = {
             let _thread_list_state_permit = self.acquire_thread_list_state_permit().await?;
-            self.thread_delete_response(params, &mut deleted_thread_ids)
-                .await
+            self.thread_delete_response(params).await
         };
         match result {
-            Ok(response) => {
+            Ok((response, deleted_thread_ids)) => {
                 self.outgoing
                     .send_response(request_id.clone(), response)
                     .await;
-                self.send_thread_deleted_notifications(deleted_thread_ids)
-                    .await;
+                for deleted_thread_id in deleted_thread_ids {
+                    self.send_thread_deleted_notification(deleted_thread_id.to_string())
+                        .await;
+                }
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -32,23 +32,16 @@ impl ThreadRequestProcessor {
     async fn thread_delete_response(
         &self,
         params: ThreadDeleteParams,
-        deleted_thread_ids: &mut Vec<String>,
-    ) -> Result<ThreadDeleteResponse, JSONRPCErrorError> {
+    ) -> Result<(ThreadDeleteResponse, Vec<ThreadId>), JSONRPCErrorError> {
         let thread_id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
 
-        let mut thread_ids = self.state_db_spawn_subtree_thread_ids(thread_id).await?;
-
-        self.validate_root_thread_delete(thread_id, thread_ids.len() > 1)
-            .await?;
+        self.validate_thread_delete(thread_id).await?;
+        let mut thread_ids = vec![thread_id];
         let local_store = self
             .thread_store
             .as_any()
             .downcast_ref::<LocalThreadStore>();
-        let includes_saved_side_chats = params
-            .saved_side_chat_ids
-            .as_ref()
-            .is_some_and(|children| !children.is_empty());
         for child in params.saved_side_chat_ids.into_iter().flatten() {
             if local_store.is_none() {
                 return Err(invalid_request(
@@ -77,55 +70,54 @@ impl ThreadRequestProcessor {
                     "Thread {child} is an attachment outside the TUI sidebar for {thread_id}. Remove it before deleting the conversation."
                 )));
             }
-            for id in self.state_db_spawn_subtree_thread_ids(child).await? {
-                if !thread_ids.contains(&id) {
-                    thread_ids.push(id);
-                }
+            if !thread_ids.contains(&child) {
+                thread_ids.push(child);
             }
         }
         if let Some(store) = local_store {
             store
-                .preflight_delete_threads(&thread_ids, includes_saved_side_chats)
+                .preflight_delete_threads(&thread_ids, /*include_fork_references*/ true)
                 .await
                 .map_err(thread_store_delete_error)?;
         }
-        for thread_id_to_delete in thread_ids.iter().copied() {
-            self.prepare_thread_for_delete(thread_id_to_delete).await?;
+        for id in &thread_ids {
+            self.prepare_thread_for_delete(*id).await?;
         }
 
-        let mut delete_order: Vec<_> = thread_ids.iter().skip(1).rev().copied().collect();
-        delete_order.push(thread_id);
-
-        self.thread_store
-            .delete_threads(StoreDeleteThreadsParams {
-                thread_ids: delete_order.clone(),
-            })
-            .await
-            .map_err(thread_store_delete_error)?;
-
-        deleted_thread_ids.extend(
-            delete_order
-                .into_iter()
-                .map(|thread_id| thread_id.to_string()),
-        );
-        Ok(ThreadDeleteResponse {})
-    }
-
-    async fn send_thread_deleted_notifications(&self, deleted_thread_ids: Vec<String>) {
-        for thread_id in deleted_thread_ids {
-            self.outgoing
-                .send_server_notification(ServerNotification::ThreadDeleted(
-                    ThreadDeletedNotification { thread_id },
-                ))
-                .await;
+        if let Some(store) = local_store
+            && thread_ids.len() > 1
+        {
+            // Side chats were individually selected and validated above. Their own
+            // agent descendants are outside the delete set.
+            thread_ids.reverse();
+            store
+                .delete_threads_preserving_agent_graph(&thread_ids)
+                .await
+                .map_err(thread_store_delete_error)?;
+            return Ok((ThreadDeleteResponse {}, thread_ids));
         }
+
+        let rollout_delete = self
+            .thread_store
+            .delete_thread(StoreDeleteThreadParams { thread_id })
+            .await;
+        match rollout_delete {
+            Ok(()) | Err(ThreadStoreError::ThreadNotFound { .. }) => {}
+            Err(err) => return Err(thread_store_delete_error(err)),
+        }
+
+        Ok((ThreadDeleteResponse {}, thread_ids))
     }
 
-    async fn validate_root_thread_delete(
-        &self,
-        thread_id: ThreadId,
-        has_descendants: bool,
-    ) -> Result<(), JSONRPCErrorError> {
+    async fn send_thread_deleted_notification(&self, thread_id: String) {
+        self.outgoing
+            .send_server_notification(ServerNotification::ThreadDeleted(
+                ThreadDeletedNotification { thread_id },
+            ))
+            .await;
+    }
+
+    async fn validate_thread_delete(&self, thread_id: ThreadId) -> Result<(), JSONRPCErrorError> {
         if let Ok(thread) = self.thread_manager.get_thread(thread_id).await {
             if !thread.config_snapshot().await.ephemeral {
                 return Ok(());
@@ -145,9 +137,6 @@ impl ThreadRequestProcessor {
         {
             Ok(_) => Ok(()),
             Err(ThreadStoreError::ThreadNotFound { .. }) => {
-                if has_descendants {
-                    return Ok(());
-                }
                 let Some(state_db) = self.state_db.as_ref() else {
                     return Err(thread_store_delete_error(
                         ThreadStoreError::ThreadNotFound { thread_id },
