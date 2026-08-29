@@ -195,7 +195,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         windows_sandbox: WindowsSandboxState::default(),
         threads: Default::default(),
         background_voice: None,
-        cloud_title_shutdown: Default::default(),
+        pending_tool_replies: Default::default(),
         agents_overview: Default::default(),
         queued_agent_prompts: HashMap::new(),
         agent_command_recovery: HashMap::new(),

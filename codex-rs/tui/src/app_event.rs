@@ -270,15 +270,6 @@ pub(crate) enum TranscriptExportDestination {
     ReplaceFile(crate::app::ExportConflict),
 }
 
-/// Deliver a generated title to its originating automatic rename or editable prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ThreadTitleDestination {
-    /// Name the thread only if the user has not already named it.
-    Automatic,
-    /// Prefill only the still-active rename prompt with the matching request ID.
-    RenameSuggestion { request_id: Uuid },
-}
-
 /// Identifies the policy that initiated a recap request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecapTrigger {
@@ -436,20 +427,18 @@ pub(crate) enum AppEvent {
         origin: OriginRequestHandle,
         cancellation: CancellationToken,
         thread_id: ThreadId,
-        destination: ThreadTitleDestination,
+        request_id: Uuid,
         prompt: String,
-        expected_name: Option<String>,
-        fallback_title: Option<String>,
         effort: Option<ReasoningEffort>,
         result: Result<String, String>,
     },
-    /// Finish title generation and deliver an editable suggestion when requested.
+    /// Route a hidden title request to its originating editable prompt.
     GeneratedThreadTitle {
         backend_id: BackendId,
         cancellation: CancellationToken,
         thread_id: ThreadId,
-        temporary_thread_id: Option<ThreadId>,
-        destination: ThreadTitleDestination,
+        temporary_thread_id: ThreadId,
+        request_id: Uuid,
         result: Result<String, String>,
     },
     /// Interrupt a task directly from the shared dashboard.

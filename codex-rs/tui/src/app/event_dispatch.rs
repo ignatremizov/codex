@@ -9,7 +9,6 @@ use super::session_lifecycle::FreshSessionStart;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::RecapTrigger;
-use crate::app_event::ThreadTitleDestination;
 use crate::app_server_session::ForkGoalContinuation;
 use crate::app_server_session::ThreadSettingsOwner;
 use crate::app_server_session::UnsupportedLegacyPermissionProfile;
@@ -3765,10 +3764,8 @@ impl App {
                 origin,
                 cancellation,
                 thread_id,
-                destination,
+                request_id,
                 prompt,
-                expected_name,
-                fallback_title,
                 effort,
                 result,
             } => {
@@ -3776,36 +3773,39 @@ impl App {
                     app_server,
                     origin.0,
                     thread_id,
-                    destination,
+                    request_id,
                     prompt,
-                    expected_name,
-                    fallback_title,
                     effort,
                     result,
                     cancellation,
                 );
             }
             AppEvent::GeneratedThreadTitle {
-                backend_id: _,
+                backend_id,
                 cancellation,
                 thread_id,
                 temporary_thread_id,
-                destination,
+                request_id,
                 result,
             } => {
-                if let Some(temporary_thread_id) = temporary_thread_id {
-                    self.threads.temporary_structured_requests.remove(&temporary_thread_id);
+                if backend_id != app_server.backend_id() {
+                    return Ok(AppRunControl::Continue);
                 }
+                self.threads.temporary_structured_requests.remove(&temporary_thread_id);
 
                 if cancellation.is_cancelled() {
                     return Ok(AppRunControl::Continue);
                 }
-                self.finish_thread_title_generation(thread_id, destination);
-                if let ThreadTitleDestination::RenameSuggestion { request_id } = destination {
-                    let suggestion = result.ok()
-                        .and_then(|response| super::thread_title::parse_thread_title(&response));
-                    self.chat_widget.apply_thread_name_suggestion(
-                        thread_id, request_id, suggestion.as_deref(),
+                self.finish_thread_title_generation(thread_id, request_id);
+                let suggestion = result
+                    .ok()
+                    .and_then(|response| super::thread_title::parse_thread_title(&response));
+
+                if let Some(view) = self.thread_views.get_mut(backend_id.thread(thread_id)) {
+                    view.chat_widget.apply_thread_name_suggestion(
+                        thread_id,
+                        request_id,
+                        suggestion.as_deref(),
                     );
                 }
             }
@@ -4931,7 +4931,7 @@ impl App {
             );
             self.queue_tool_reply(task, response);
         }
-        let pending = std::mem::take(&mut self.cloud_title_shutdown);
+        let pending = std::mem::take(&mut self.pending_tool_replies);
         let _ = pending.send(());
         let _ = tokio::time::timeout(Duration::from_secs(/*secs*/ 3), pending.closed()).await;
         match mode {

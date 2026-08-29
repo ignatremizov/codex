@@ -299,9 +299,6 @@ impl App {
         debug_assert_eq!(server.backend_id(), target.backend_id);
         let Target { parent, child, .. } = target;
         server.install_attachment_metadata(child, metadata, updates.read_state_changed);
-        if updates.name.is_some() {
-            server.side_chat_fork_names.remove(&child);
-        }
         self.threads
             .side_threads
             .entry(child)

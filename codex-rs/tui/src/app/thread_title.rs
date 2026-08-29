@@ -1,13 +1,12 @@
 //! Structured-output schema and normalization for generated TUI thread titles.
 //!
-//! Automatic titles use the first message until generation completes and as a fallback;
-//! a saved side chat may also replace the name it inherited at fork. Manual
-//! renames cancel pending requests; canceled events cannot affect newer requests.
+//! Titles are generated on demand for an editable rename prompt and persisted only after
+//! confirmation. Manual renames cancel pending requests; canceled events cannot affect
+//! newer requests or another thread's prompt.
 
 use super::App;
 use super::thread_events::ThreadBufferedEvent;
 use crate::app_event::AppEvent;
-use crate::app_event::ThreadTitleDestination;
 use crate::app_server_session::AppServerSession;
 use crate::temporary_structured_request::TemporaryStructuredThreadOptions;
 use crate::temporary_structured_request::TemporaryThreadKind;
@@ -22,9 +21,6 @@ use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::openai_models::ReasoningEffort;
-use pulldown_cmark::Event;
-use pulldown_cmark::Parser;
-use pulldown_cmark::TagEnd;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -46,11 +42,11 @@ impl App {
     pub(super) fn finish_thread_title_generation(
         &mut self,
         thread_id: ThreadId,
-        destination: ThreadTitleDestination,
+        request_id: uuid::Uuid,
     ) {
         self.threads
             .pending_thread_titles
-            .remove(&(thread_id, destination));
+            .remove(&(thread_id, request_id));
     }
 
     /// A saved manual name supersedes any pending title generation for that thread.
@@ -70,16 +66,13 @@ impl App {
     /// Generate a title without blocking the UI loop.
     pub(super) fn generate_thread_title(
         &mut self,
-        app_server: &mut AppServerSession,
+        app_server: &AppServerSession,
         thread_id: ThreadId,
-        destination: ThreadTitleDestination,
-        source_text: &str,
-        expected_name: Option<String>,
+        request_id: uuid::Uuid,
+        prompt: String,
     ) {
         let request_handle = app_server.request_handle();
-        if let AppServerRequestHandle::Cloud(_) = &request_handle
-            && let ThreadTitleDestination::RenameSuggestion { request_id } = destination
-        {
+        if matches!(&request_handle, AppServerRequestHandle::Cloud(_)) {
             self.chat_widget
                 .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
             return;
@@ -87,28 +80,12 @@ impl App {
         let std::collections::hash_map::Entry::Vacant(entry) = self
             .threads
             .pending_thread_titles
-            .entry((thread_id, destination))
+            .entry((thread_id, request_id))
         else {
             return;
         };
         let cancellation = entry.insert(CancellationToken::new()).clone();
-        let (prompt, fallback_title) = match destination {
-            ThreadTitleDestination::Automatic => {
-                let fallback = fallback_thread_title(source_text);
-                if !self.threads.side_threads.contains_key(&thread_id)
-                    && let Some(title) = &fallback
-                {
-                    self.chat_widget
-                        .display_thread_name(thread_id, title.clone());
-                }
-                (thread_title_prompt(source_text), fallback)
-            }
-            ThreadTitleDestination::RenameSuggestion { .. } => {
-                (recent_conversation_thread_title_prompt(source_text), None)
-            }
-        };
-        let model = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
-            || self.chat_widget.config_ref().model_provider_id == "openai")
+        let model = if self.chat_widget.config_ref().model_provider_id == "openai"
             && self.chat_widget.has_chatgpt_account()
             && self
                 .chat_widget
@@ -123,35 +100,6 @@ impl App {
         let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
         let backend_id = app_server.backend_id();
         let event_sender = self.backend_completion_sender(backend_id);
-        if let AppServerRequestHandle::Cloud(handle) = request_handle {
-            let writer = app_server.automatic_thread_name_writer(thread_id, expected_name);
-            let mut shutdown = self.cloud_title_shutdown.subscribe();
-            tokio::spawn(async move {
-                let result = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => return,
-                    _ = shutdown.changed() => Err(color_eyre::eyre::eyre!("shutting down")),
-                    result = handle.generate_thread_title(&model, effort, prompt, thread_title_output_schema()) => result,
-                };
-                if let Some(title) = result
-                    .as_deref()
-                    .ok()
-                    .and_then(parse_thread_title)
-                    .or(fallback_title)
-                {
-                    writer.save(title, &cancellation).await;
-                }
-                event_sender.send(AppEvent::GeneratedThreadTitle {
-                    backend_id,
-                    cancellation,
-                    thread_id,
-                    temporary_thread_id: None,
-                    destination,
-                    result: result.map_err(|error| error.to_string()),
-                });
-            });
-            return;
-        }
         let config = self.chat_widget.config_ref();
         let options = TemporaryStructuredThreadOptions {
             kind: TemporaryThreadKind::Title,
@@ -175,10 +123,8 @@ impl App {
                 origin: crate::app_event::OriginRequestHandle(request_handle),
                 cancellation,
                 thread_id,
-                destination,
+                request_id,
                 prompt,
-                expected_name,
-                fallback_title,
                 effort,
                 result,
             });
@@ -192,14 +138,13 @@ impl App {
         app_server: &mut AppServerSession,
         request_handle: codex_app_server_client::AppServerRequestHandle,
         thread_id: ThreadId,
-        destination: ThreadTitleDestination,
+        request_id: uuid::Uuid,
         prompt: String,
-        expected_name: Option<String>,
-        fallback_title: Option<String>,
         effort: Option<ReasoningEffort>,
         result: Result<String, String>,
         cancellation: CancellationToken,
     ) {
+        let backend_id = app_server.backend_id();
         if cancellation.is_cancelled() {
             if let Ok(temporary_thread_id) = result {
                 tokio::spawn(async move {
@@ -208,20 +153,15 @@ impl App {
             }
             return;
         }
-        let save_name = (destination == ThreadTitleDestination::Automatic)
-            .then(|| app_server.automatic_thread_name_writer(thread_id, expected_name));
         let temporary_thread_id = match result
             .and_then(|id| ThreadId::from_string(&id).map_err(|error| error.to_string()))
         {
             Ok(id) => id,
             Err(error) => {
                 tracing::debug!(%error, "failed to start title-generation thread");
-                self.finish_thread_title_generation(thread_id, destination);
-                if let (Some(writer), Some(title)) = (save_name, fallback_title) {
-                    tokio::spawn(async move { writer.save(title, &cancellation).await });
-                }
-                if let ThreadTitleDestination::RenameSuggestion { request_id } = destination {
-                    self.chat_widget.apply_thread_name_suggestion(
+                self.finish_thread_title_generation(thread_id, request_id);
+                if let Some(view) = self.thread_views.get_mut(backend_id.thread(thread_id)) {
+                    view.chat_widget.apply_thread_name_suggestion(
                         thread_id, request_id, /*suggestion*/ None,
                     );
                 }
@@ -231,9 +171,13 @@ impl App {
 
         if !self
             .backend_registry
-            .observe(app_server.backend_id(), temporary_thread_id)
+            .observe(backend_id, temporary_thread_id)
         {
-            self.finish_thread_title_generation(thread_id, destination);
+            self.finish_thread_title_generation(thread_id, request_id);
+            if let Some(view) = self.thread_views.get_mut(backend_id.thread(thread_id)) {
+                view.chat_widget
+                    .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
+            }
             tokio::spawn(async move {
                 unsubscribe_temporary_thread(&request_handle, temporary_thread_id.to_string())
                     .await;
@@ -245,7 +189,6 @@ impl App {
             .temporary_structured_requests
             .insert(temporary_thread_id, (TemporaryThreadKind::Title, sender));
 
-        let backend_id = app_server.backend_id();
         let event_sender = self.backend_completion_sender(backend_id);
         tokio::spawn(async move {
             let result = run_temporary_structured_turn(
@@ -262,21 +205,12 @@ impl App {
             .await
             .map_err(|error| error.to_string());
 
-            if let Some(save_name) = save_name
-                && let Some(title) = result
-                    .as_deref()
-                    .ok()
-                    .and_then(parse_thread_title)
-                    .or(fallback_title)
-            {
-                save_name.save(title, &cancellation).await;
-            }
             event_sender.send(AppEvent::GeneratedThreadTitle {
                 backend_id,
                 cancellation,
                 thread_id,
-                temporary_thread_id: Some(temporary_thread_id),
-                destination,
+                temporary_thread_id,
+                request_id,
                 result,
             });
         });
@@ -293,7 +227,16 @@ impl App {
             return;
         }
 
-        let Some(channel) = self.threads.thread_event_channels.get(&thread_id) else {
+        let Some(channel) = self
+            .threads
+            .thread_event_channels
+            .get(&thread_id)
+            .filter(|channel| {
+                channel
+                    .backend_id
+                    .is_none_or(|owner| owner == app_server.backend_id())
+            })
+        else {
             self.chat_widget
                 .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
             return;
@@ -333,9 +276,8 @@ impl App {
         self.generate_thread_title(
             app_server,
             thread_id,
-            ThreadTitleDestination::RenameSuggestion { request_id },
-            &conversation,
-            /*expected_name*/ None,
+            request_id,
+            recent_conversation_thread_title_prompt(&conversation),
         );
     }
 }
@@ -366,64 +308,6 @@ fn thread_title_instructions() -> String {
   Do not use quotes, markdown, or trailing punctuation. \
   Do not answer the request."
     )
-}
-
-/// Desktop shows a single line from the first message until a generated title is available.
-fn fallback_thread_title(message: &str) -> Option<String> {
-    const MAX_CHARS: usize = 60;
-    const INPUT_CHAR_LIMIT: usize = 2_000;
-    let excerpt: String = message.trim().chars().take(INPUT_CHAR_LIMIT).collect();
-    let mut text = String::new();
-    for event in Parser::new(&excerpt) {
-        match event {
-            Event::Text(value) | Event::Code(value) => text.push_str(&value),
-            Event::SoftBreak
-            | Event::HardBreak
-            | Event::Rule
-            | Event::End(
-                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
-            ) => text.push(' '),
-            _ => {}
-        }
-    }
-    let mut title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = title.char_indices().skip(MAX_CHARS - 1);
-    if let Some((end, _)) = chars.next()
-        && chars.next().is_some()
-    {
-        title.truncate(title[..end].trim_end().len());
-        title.push('…');
-    }
-    (!title.is_empty()).then_some(title)
-}
-
-/// Build a bounded title request without truncating a Unicode character.
-pub(super) fn thread_title_prompt(user_message: &str) -> String {
-    let instructions = thread_title_instructions();
-    let prefix = format!("{instructions}\n\nUser prompt:\n");
-    let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
-    let user_message = user_message
-        .trim()
-        .char_indices()
-        .take_while(|(index, character)| index + character.len_utf8() <= remaining_bytes)
-        .map(|(_, character)| character)
-        .collect::<String>();
-
-    format!("{prefix}{user_message}")
-}
-
-pub(super) fn user_message_text(content: &[UserInput]) -> Option<String> {
-    let text = content
-        .iter()
-        .filter_map(|item| match item {
-            UserInput::Text { text, .. } => {
-                Some(crate::user_prompt::extract_prompt_request_with_offset(text).0)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!text.trim().is_empty()).then_some(text)
 }
 
 /// Format recent substantive messages chronologically without trusting their markup.
