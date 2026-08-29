@@ -204,8 +204,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
-use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(crate) const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -416,7 +414,6 @@ pub(crate) struct AttachmentMetadata {
     unread_revision: Option<String>,
     history_support: ThreadHistorySupport,
     task_tools: bool,
-    side_chat_fork_name: Option<Option<String>>,
     pub(crate) subscribed: bool,
 }
 
@@ -428,9 +425,6 @@ pub(crate) struct AppServerSession {
     request_handle: AppServerRequestHandle,
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
-    automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
-    /// Newly forked saved side chats and the names their first direct turn may replace.
-    pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
     pub(crate) pending_side_skills_refresh: Option<Uuid>,
     history_pagination: HashMap<ThreadId, history::ThreadHistoryPagination>,
@@ -458,60 +452,6 @@ pub(crate) struct AppServerSession {
     dynamic_tool_mcp: Option<Arc<DynamicToolMcpServer>>,
     pub(crate) worktree_source_config_builder:
         Option<Box<crate::legacy_core::config::ConfigBuilder>>,
-}
-
-/// An automatic save holds the gate only while writing, so a manual rename can skip a slow read.
-pub(crate) struct AutomaticThreadName {
-    session: AppServerSession,
-    thread_id: ThreadId,
-    gate: Arc<Semaphore>,
-    expected_name: Option<String>,
-}
-
-impl AutomaticThreadName {
-    pub(crate) async fn save(mut self, title: String, cancellation: &CancellationToken) {
-        let read = async {
-            if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
-                && let Some(result) = handle
-                    .read_native_thread_name(&self.thread_id.to_string())
-                    .await
-            {
-                return Ok(result?);
-            }
-            let thread = self
-                .session
-                .thread_read(self.thread_id, /*include_turns*/ false)
-                .await?;
-            Ok::<_, color_eyre::Report>(thread.name)
-        };
-        let Some(Ok(saved_name)) = cancellation.run_until_cancelled(read).await else {
-            return;
-        };
-        if saved_name != self.expected_name {
-            return;
-        }
-        let Ok(_permit) = self.gate.acquire().await else {
-            return;
-        };
-        if cancellation.is_cancelled() {
-            return;
-        }
-        let result = if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
-            && let Some(result) = handle
-                .save_native_thread_name(ThreadSetNameParams {
-                    thread_id: self.thread_id.to_string(),
-                    name: title.clone(),
-                })
-                .await
-        {
-            result
-        } else {
-            self.session.thread_set_name(self.thread_id, title).await
-        };
-        if let Err(error) = result {
-            tracing::debug!(%error, "failed to apply generated thread title");
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -720,8 +660,6 @@ impl AppServerSession {
             request_handle,
             request_id_namespace: None,
             next_request_id: 1,
-            automatic_name_writes: HashMap::new(),
-            side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
             history_pagination: HashMap::new(),
@@ -770,7 +708,6 @@ impl AppServerSession {
             unread_revision: self.unread_revisions.remove(&id),
             history_support: self.history_support,
             task_tools: self.task_tools_available(id),
-            side_chat_fork_name: self.side_chat_fork_names.remove(&id),
             subscribed: self.attachment_subscribed == Some(true),
         }
     }
@@ -791,9 +728,6 @@ impl AppServerSession {
         }
         if metadata.task_tools {
             self.remember_task_tool_thread(id);
-        }
-        if let Some(name) = metadata.side_chat_fork_name {
-            self.side_chat_fork_names.insert(id, name);
         }
         if !observed_receipt {
             self.unread_revisions.remove(&id);
@@ -1225,14 +1159,6 @@ impl AppServerSession {
                         self.remember_read_state(id, Some(change.read_state.clone()));
                     }
                 }
-                codex_app_server_protocol::ServerNotification::ThreadNameUpdated(change) => {
-                    if let Ok(id) = ThreadId::from_string(&change.thread_id) {
-                        self.side_chat_fork_names.remove(&id);
-                        if let Some(gate) = self.automatic_name_writes.remove(&id) {
-                            gate.close();
-                        }
-                    }
-                }
                 _ => {}
             }
         }
@@ -1631,8 +1557,7 @@ impl AppServerSession {
     pub(crate) fn observe_sidebar_fork(&mut self, fork: &mut SidebarFork) {
         if fork.storage == SideChatStorage::Attached && fork.boundary.is_ok() {
             let child = &mut fork.thread.session;
-            self.side_chat_fork_names
-                .insert(child.thread_id, child.thread_name.take());
+            child.thread_name = None;
         }
         if fork.legacy {
             self.history_support = ThreadHistorySupport::LegacyOnly;
@@ -2035,7 +1960,6 @@ impl AppServerSession {
         } else {
             "failed to delete session"
         })?;
-        self.side_chat_fork_names.remove(&thread_id);
         Ok(())
     }
 
@@ -2253,42 +2177,11 @@ impl AppServerSession {
             .await
     }
 
-    pub(crate) fn automatic_thread_name_writer(
-        &mut self,
-        thread_id: ThreadId,
-        expected_name: Option<String>,
-    ) -> AutomaticThreadName {
-        self.automatic_name_writes
-            .retain(|_, gate| Arc::strong_count(gate) > 1);
-        let session = self.request_view();
-        let gate = self
-            .automatic_name_writes
-            .entry(thread_id)
-            .or_insert_with(|| Arc::new(Semaphore::new(/*permits*/ 1)));
-        AutomaticThreadName {
-            session,
-            thread_id,
-            gate: Arc::clone(gate),
-            expected_name,
-        }
-    }
-
     pub(crate) async fn thread_set_name(
         &mut self,
         thread_id: ThreadId,
         name: String,
     ) -> Result<()> {
-        let gate = self.automatic_name_writes.get(&thread_id).cloned();
-        let _permit = match &gate {
-            // The UI awaits manual renames. Never hold it up behind a native Cloud RPC.
-            Some(gate) if matches!(&self.request_handle, AppServerRequestHandle::Cloud(_)) => {
-                Some(gate.try_acquire().wrap_err(
-                    "An automatic title is still being saved. Try renaming the thread again.",
-                )?)
-            }
-            Some(gate) => Some(gate.acquire().await?),
-            None => None,
-        };
         let request_id = self.next_request_id();
         let _: ThreadSetNameResponse = self
             .request_handle
@@ -2301,11 +2194,6 @@ impl AppServerSession {
             })
             .await
             .wrap_err("thread/name/set failed in TUI")?;
-        self.side_chat_fork_names.remove(&thread_id);
-        if let Some(gate) = gate.as_ref() {
-            gate.close();
-            self.automatic_name_writes.remove(&thread_id);
-        }
         Ok(())
     }
 

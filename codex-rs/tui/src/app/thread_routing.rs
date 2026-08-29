@@ -6,7 +6,6 @@
 
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
-use crate::app_event::ThreadTitleDestination;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
@@ -2569,38 +2568,9 @@ impl App {
             // thread, so unrelated shutdowns cannot consume this marker.
             self.pending_shutdown_exit_thread_id = None;
         }
-        // Attached side chats generate a title from their first direct submission.
-        let attached_side_chat = self
-            .active_thread_id
-            .and_then(|id| self.side_threads.get(&id))
-            .is_some_and(|side| {
-                side.storage == crate::app_server_session::SideChatStorage::Attached
-            });
-        let automatic_title_user_message = if self.chat_widget.thread_name().is_none()
-            && !attached_side_chat
-            && !(self.side_retention_enabled(tui) && self.active_side_parent_thread_id().is_some())
-            && let ThreadBufferedEvent::Notification(notification) = &event
-            && let ServerNotification::ItemCompleted(notification) = notification.as_ref()
-            && let ThreadItemPayload::UserMessage { content, .. } = &notification.item.payload
-        {
-            super::thread_title::user_message_text(content)
-        } else {
-            None
-        };
         let had_active_modal = self.chat_widget.has_active_modal();
         self.handle_thread_event_now_recovering_file_changes(event)
             .await;
-        if let Some(user_message) = automatic_title_user_message
-            && let Some(thread_id) = self.active_thread_id
-        {
-            self.generate_thread_title(
-                app_server,
-                thread_id,
-                ThreadTitleDestination::Automatic,
-                &user_message,
-                /*expected_name*/ None,
-            );
-        }
         if !had_active_modal
             && self.chat_widget.has_active_modal()
             && self.startup_protected_input_boundary

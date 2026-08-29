@@ -148,10 +148,7 @@ impl AppServerSession {
         {
             return;
         }
-        let inherited = take_inherited_side_chat_name(codex_home, id, thread).await;
-        if thread.name.is_none() && thread.turns.is_empty() {
-            self.side_chat_fork_names.insert(id, inherited);
-        }
+        let _ = take_inherited_side_chat_name(codex_home, id, thread).await;
     }
 
     pub(crate) fn can_list_saved_side_chats(&self, parent: ThreadId) -> bool {

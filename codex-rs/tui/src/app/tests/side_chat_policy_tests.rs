@@ -231,15 +231,9 @@ async fn saved_side_chat_title_uses_only_its_first_direct_input() -> Result<()> 
         enable_side_retention(&mut app)?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
         tui.set_owned_screen(/*owned*/ true)?;
-        let title_prompt = crate::app::thread_title::thread_title_prompt(question);
-        responses::mount_response_handler(&model, move |request| {
-            let answer = if request.message_input_texts("user").contains(&title_prompt) {
-                r#"{"title":"Windows CI failure"}"#
-            } else {
-                "Answer"
-            };
+        responses::mount_response_handler(&model, |_| {
             responses::sse_response(responses::sse(vec![
-                responses::ev_assistant_message("reply", answer),
+                responses::ev_assistant_message("reply", "Answer"),
                 responses::ev_completed("done"),
             ]))
         })
@@ -281,16 +275,13 @@ async fn saved_side_chat_title_uses_only_its_first_direct_input() -> Result<()> 
         let [child] = saved.as_slice() else {
             panic!("expected one saved side chat")
         };
-        assert!(!server.side_chat_fork_names.contains_key(&child.id));
+        assert!(child.name.is_none());
         labels.push(side_chat_label(child).unwrap().to_owned());
         let parent = server.thread_read(parent, /*include_turns*/ false).await?;
         assert_eq!(parent.name.as_deref(), Some("Release plan"));
         server.shutdown().await?;
     }
-    insta::assert_snapshot!(labels.join("\n"), @r"
-    Windows CI failure
-    [Image]
-    ");
+    assert_eq!(labels, [question, "[Image]"]);
     Ok(())
 }
 
@@ -533,16 +524,20 @@ async fn scrollback_cycles_saved_side_chats_after_resume() -> Result<()> {
         }
     }
     // An explicit rename supersedes the inherited title even if the text matches.
-    assert_eq!(
-        server.side_chat_fork_names[&empty].as_deref(),
-        Some("Main plan")
-    );
+    assert_eq!(app.chat_widget.thread_name(), None);
     other_client
         .thread_set_name(empty, "Main plan".into())
         .await?;
     time::timeout(Duration::from_secs(15), async {
-        while server.side_chat_fork_names.contains_key(&empty) {
-            server.next_event().await.expect("rename notification");
+        loop {
+            let event = server.next_event().await.expect("rename notification");
+            if matches!(event.event, AppServerEvent::ServerNotification(ref notice)
+                if matches!(notice.as_ref(), ServerNotification::ThreadNameUpdated(change)
+                    if change.thread_id == empty.to_string()))
+            {
+                app.handle_backend_event(&server, event).await;
+                break;
+            }
         }
     })
     .await?;
@@ -585,19 +580,22 @@ async fn overview_delete_removes_only_verified_saved_side_chats() -> Result<()> 
             .await?;
         let other = ThreadId::from_string(&other.thread.id)?;
         Box::pin(app.handle_event(&mut tui, &mut server, delete())).await?;
-        for id in [parent, saved, other] {
-            server.thread_read(id, /*include_turns*/ false).await?;
+        // An unknown attachment blocks the cascade. An ordinary fork is independent.
+        server.thread_read(other, /*include_turns*/ false).await?;
+        if attach_to_source {
+            for id in [parent, saved] {
+                server.thread_read(id, /*include_turns*/ false).await?;
+            }
+            server.thread_delete(other).await?;
+        } else {
+            for id in [parent, saved] {
+                let error = server
+                    .thread_read(id, /*include_turns*/ false)
+                    .await
+                    .expect_err("deleted thread");
+                assert!(format!("{error:#}").contains(&format!("thread not loaded: {id}")));
+            }
         }
-        server.thread_delete(other).await?;
-    }
-
-    Box::pin(app.handle_event(&mut tui, &mut server, delete())).await?;
-    for id in [parent, saved] {
-        let error = server
-            .thread_read(id, /*include_turns*/ false)
-            .await
-            .expect_err("deleted thread");
-        assert!(format!("{error:#}").contains(&format!("thread not loaded: {id}")));
     }
     server.shutdown().await?;
     Ok(())
