@@ -386,6 +386,12 @@ Direct client input to V2 workers remains restricted.
 
 # Thread removal
 
+Without `savedSideChatIds`, `thread/delete` removes the selected active or archived thread and emits one `thread/deleted` notification. Spawn, adoption, and communication relationships are retained. Missing rollout files are treated as already deleted. Surviving threads remain subject to the existing resume and transfer checks.
+
+Deletion continues to enforce writer-ownership checks for the selected thread and is rejected when another paginated thread physically references its history. Archive retains its existing descendant handling and ownership checks.
+
+The TUI can pass explicitly selected saved side chats, including archived ones, in `savedSideChatIds`. The server validates each attachment, deletes those side chats and the parent under the same writer locks, and emits one notification per deleted thread.
+
 `thread/archive` and `thread/delete` reject attempts to remove a live internal
 worker with JSON-RPC error `-32600`. The worker's owner controls its shutdown.
 For example, a Guardian reviewer remains available to its parent conversation
