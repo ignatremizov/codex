@@ -39,6 +39,19 @@ struct ThreadRollouts {
 }
 
 impl LocalThreadStore {
+    /// Delete explicitly selected attached sessions and their parent under one set of writer locks.
+    pub async fn delete_threads_preserving_agent_graph(
+        &self,
+        thread_ids: &[ThreadId],
+    ) -> ThreadStoreResult<()> {
+        delete_selected_threads(
+            self,
+            thread_ids.to_vec(),
+            /*preserve_agent_graph*/ true,
+        )
+        .await
+    }
+
     /// Check dependencies before stopping live threads. The store rechecks under writer ownership.
     pub async fn preflight_delete_threads(
         &self,
@@ -141,7 +154,16 @@ pub(super) async fn delete_thread(
             Err(ThreadStoreError::ThreadNotFound { .. }) => false,
             Err(err) => return Err(err),
         };
-    let deleted_state_rows = delete_state_rows(store, &[thread_id]).await?;
+    let deleted_state_rows = if let Some(state_db) = store.state_db.as_ref() {
+        state_db
+            .delete_thread_preserving_agent_graph(thread_id)
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to delete thread state: {err}"),
+            })?
+    } else {
+        0
+    };
     if found_rollout || deleted_state_rows > 0 {
         Ok(())
     } else {
@@ -153,7 +175,19 @@ pub(super) async fn delete_threads(
     store: &LocalThreadStore,
     params: DeleteThreadsParams,
 ) -> ThreadStoreResult<()> {
-    let thread_ids = params.thread_ids;
+    delete_selected_threads(
+        store,
+        params.thread_ids,
+        /*preserve_agent_graph*/ false,
+    )
+    .await
+}
+
+async fn delete_selected_threads(
+    store: &LocalThreadStore,
+    thread_ids: Vec<ThreadId>,
+    preserve_agent_graph: bool,
+) -> ThreadStoreResult<()> {
     if thread_ids.is_empty() {
         return Ok(());
     }
@@ -190,7 +224,18 @@ pub(super) async fn delete_threads(
         }
     }
     // Retain the complete retry graph until every rollout has been removed.
-    delete_state_rows(store, &thread_ids).await?;
+    if preserve_agent_graph {
+        if let Some(state_db) = &store.state_db {
+            state_db
+                .delete_threads_preserving_agent_graph(&thread_ids)
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: format!("failed to delete thread state: {err}"),
+                })?;
+        }
+    } else {
+        delete_state_rows(store, &thread_ids).await?;
+    }
     Ok(())
 }
 
