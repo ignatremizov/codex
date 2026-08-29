@@ -66,7 +66,7 @@ impl App {
         if let Some(job) = task.task {
             job.abort();
         }
-        let pending = self.cloud_title_shutdown.subscribe();
+        let pending = self.pending_tool_replies.subscribe();
         tokio::spawn(async move {
             resolve_dynamic_tool_reply(task.reply, response).await;
             drop(pending);

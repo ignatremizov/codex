@@ -220,8 +220,8 @@ pub(super) struct BackendThreads {
             mpsc::UnboundedSender<ServerNotification>,
         ),
     >,
-    pub(super) pending_thread_titles:
-        HashMap<(ThreadId, ThreadTitleDestination), CancellationToken>,
+    /// Editable suggestions may finish while their originating view is parked.
+    pub(super) pending_thread_titles: HashMap<(ThreadId, uuid::Uuid), CancellationToken>,
     pub(super) pending_app_server_requests: PendingAppServerRequests,
     pub(super) dynamic_tool_tasks: HashMap<
         (

@@ -1206,7 +1206,7 @@ See the Codex keymap documentation for supported actions and examples."
             },
             threads: Default::default(),
             background_voice: None,
-            cloud_title_shutdown: Default::default(),
+            pending_tool_replies: Default::default(),
             backend_registry: super::backend_registry::BackendRegistry::new(
                 std::iter::once(&app_server)
                     .chain(&other_backends)
@@ -2153,10 +2153,9 @@ See the Codex keymap documentation for supported actions and examples."
         tui.pause_events();
         app.chat_widget.cancel_image_paste();
         app.reconnect.cloud_resume = None;
-        // Skip pending inference on exit. Give the fallback writes a bounded chance
-        // to finish before closing the connections they use.
-        if app.cloud_title_shutdown.send(()).is_ok()
-            && tokio::time::timeout(Duration::from_secs(3), app.cloud_title_shutdown.closed())
+        // Give in-flight tool replies time to finish before closing their connections.
+        if app.pending_tool_replies.send(()).is_ok()
+            && tokio::time::timeout(Duration::from_secs(3), app.pending_tool_replies.closed())
                 .await
                 .is_err()
         {

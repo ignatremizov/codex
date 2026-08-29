@@ -1,4 +1,4 @@
-//! Exercises automatic title generation alongside a foreground skill installation prompt.
+//! Exercises explicit naming after a foreground skill installation prompt.
 
 use super::focus_palette::PtyCodex;
 use super::focus_palette::write_test_config;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_title_after_continue_anyway() -> Result<()> {
+async fn explicit_title_after_continue_anyway() -> Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let workspace = tempfile::tempdir()?;
     let cwd = workspace.path().canonicalize()?;
@@ -33,7 +33,7 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
     )?;
 
     let server = responses::start_mock_server().await;
-    responses::mount_response_handler(&server, |request| {
+    let responses = responses::mount_response_handler(&server, |request| {
         let (id, message) = if request.body_json()["text"]["format"]["type"] == "json_schema" {
             ("title", r#"{"title":"Check service health"}"#)
         } else {
@@ -81,7 +81,28 @@ status_line = ['thread-title']",
     }
     terminal.wait_for_screen("answer: Continue anyway")?;
     terminal.wait_for_screen("Foreground turn completed")?;
+    assert!(
+        responses
+            .requests()
+            .iter()
+            .all(|request| request.body_json()["text"]["format"]["type"] != "json_schema")
+    );
+
+    // The installation response loop can leave a repeated choice in the composer.
+    terminal.write_input(b"\x15")?;
+    terminal.write_input(b"/rename")?;
+    terminal.wait_for_screen("name or rename the current thread")?;
+    terminal.write_input(b"\r")?;
     terminal.wait_for_screen("Check service health")?;
+    terminal.wait_for_screen("Suggested from this conversation")?;
+    terminal.write_input(b"\r")?;
+    let deadline = Instant::now() + Duration::from_secs(/*secs*/ 30);
+    while terminal.screen_contains("Suggested from this conversation")
+        || !terminal.screen_contains("Check service health")
+    {
+        anyhow::ensure!(Instant::now() < deadline, "confirmed title not displayed");
+        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
+    }
     assert!(
         !terminal.screen_contains("temporary structured threads cannot request"),
         "{}",

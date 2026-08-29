@@ -16,7 +16,6 @@ use crate::app_event::PluginLocation;
 use crate::app_event::PluginRemoteSectionError;
 use crate::app_event::RateLimitRefreshOrigin;
 use crate::app_event::RunningTaskExitAction;
-use crate::app_event::ThreadTitleDestination;
 #[cfg(target_os = "windows")]
 use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_event_sender::AppEventSender;
@@ -690,9 +689,8 @@ pub(crate) struct App {
 
     threads: BackendThreads,
     background_voice: Option<voice_owner::BackgroundVoice>,
-    /// Track title generation across thread switches and deduplicate automatic requests.
-    /// Each pending Cloud title or dynamic-tool reply holds a receiver until its write finishes.
-    cloud_title_shutdown: tokio::sync::watch::Sender<()>,
+    /// Each pending dynamic-tool reply holds a receiver until its write finishes.
+    pending_tool_replies: tokio::sync::watch::Sender<()>,
     agents_overview: agents_overview::AgentsOverviewState,
     queued_agent_prompts: HashMap<ThreadId, VecDeque<QueuedAgentPrompt>>,
     agent_command_recovery: HashMap<ThreadId, Vec<(String, crate::chatwidget::UserMessage)>>,
