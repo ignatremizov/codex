@@ -1296,10 +1296,8 @@ impl ModelClient {
             ));
         }
         let tools = if model_info.use_responses_lite || replay_tool.is_some() {
-            let (top_level_tools, additional_tools): (Vec<_>, Vec<_>) = prompt
-                .tools
-                .iter()
-                .partition(|tool| {
+            let (top_level_tools, additional_tools): (Vec<_>, Vec<_>) =
+                prompt.tools.iter().partition(|tool| {
                     replay_tool.is_none() && matches!(tool, ToolSpec::ToolSearch { .. })
                 });
             // Responses uses deferred top-level tools to decrypt historical calls.
@@ -1328,7 +1326,12 @@ impl ModelClient {
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
-        if !prompt.base_instructions.text.is_empty() {
+        if !prompt.base_instructions.text.is_empty()
+            && !input.iter().any(|item| {
+                BaseInstructionsFragment::text_from_item(item)
+                    == Some(prompt.base_instructions.text.as_str())
+            })
+        {
             let mut instructions = ContextualUserFragment::into(BaseInstructionsFragment(
                 prompt.base_instructions.text.clone(),
             ));
@@ -2590,10 +2593,9 @@ impl ModelClientSession {
 
             // Pick up Git results published during connection setup without waiting.
             websocket_metadata.refresh_websocket_workspaces();
-            let mut client_metadata = self.client.build_ws_client_metadata(
-                &websocket_metadata,
-                model_info.use_responses_lite,
-            );
+            let mut client_metadata = self
+                .client
+                .build_ws_client_metadata(&websocket_metadata, model_info.use_responses_lite);
             if let Some(turn_state) = self.turn_state.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }

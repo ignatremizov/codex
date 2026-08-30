@@ -5,6 +5,7 @@
 use crate::agent::api::AgentInput;
 use crate::agent::api::SpawnRequest;
 use crate::agent::child_config::SpawnConfigOptions;
+use crate::agent::child_config::SpawnConfigOrigin;
 use crate::agent::child_config::SpawnConfigVersion;
 use crate::agent::child_config::prepare_agent_spawn_config;
 use crate::agent::helper_daybreak::turn::explicit_program_for_spawn;
@@ -36,7 +37,6 @@ pub struct ThreadCreateRequest {
     pub fork_mode: Option<SpawnAgentForkMode>,
     pub agent_type: Option<String>,
     pub model: Option<String>,
-    pub service_tier: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub service_tier: Option<String>,
 }
@@ -49,7 +49,6 @@ pub(crate) struct ThreadSpawnRequest {
     pub fork_mode: Option<SpawnAgentForkMode>,
     pub agent_type: Option<String>,
     pub model: Option<String>,
-    pub service_tier: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub service_tier: Option<String>,
 }
@@ -75,7 +74,6 @@ impl ThreadSpawnRequest {
                 fork_mode: self.fork_mode,
                 agent_type: self.agent_type,
                 model: self.model,
-                service_tier: self.service_tier,
                 reasoning_effort: self.reasoning_effort,
                 service_tier: self.service_tier,
             },
@@ -167,7 +165,6 @@ pub(crate) async fn prepare(
         fork_mode,
         agent_type,
         model,
-        service_tier,
         reasoning_effort,
         service_tier,
     } = request;
@@ -179,11 +176,11 @@ pub(crate) async fn prepare(
         session,
         step_context,
         SpawnConfigOptions {
+            origin: SpawnConfigOrigin::Model,
             version: SpawnConfigVersion::V2,
             fork_mode: fork_mode.as_ref(),
             role_name,
             model: model.as_deref(),
-            service_tier: service_tier.as_deref(),
             reasoning_effort,
             service_tier,
         },

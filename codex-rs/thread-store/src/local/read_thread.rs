@@ -165,6 +165,7 @@ pub(super) async fn read_thread(
                 rollout_thread.project_id = thread.project_id;
                 rollout_thread.daybreak_enabled = thread.daybreak_enabled;
                 rollout_thread.model = thread.model;
+                rollout_thread.service_tier = thread.service_tier;
                 rollout_thread.reasoning_effort = thread.reasoning_effort;
                 rollout_thread.git_info = thread.git_info;
                 rollout_thread.agent_path = thread.agent_path.or(rollout_thread.agent_path);
@@ -193,6 +194,7 @@ pub(super) async fn read_thread(
             if let Some(metadata) = metadata {
                 thread.daybreak_enabled = metadata.daybreak_enabled;
                 thread.model = metadata.model;
+                thread.service_tier = metadata.service_tier;
                 thread.reasoning_effort = metadata.reasoning_effort;
             }
             thread
@@ -257,6 +259,7 @@ pub(super) async fn read_thread_by_rollout_path(
                 thread.project_id = metadata.project_id;
                 thread.daybreak_enabled = metadata.daybreak_enabled;
                 thread.model = metadata.model;
+                thread.service_tier = metadata.service_tier;
                 thread.reasoning_effort = metadata.reasoning_effort;
                 if !metadata.cwd.as_os_str().is_empty() {
                     thread.cwd = metadata.cwd;
@@ -530,6 +533,7 @@ pub(super) fn stored_thread_from_state_metadata(
             metadata.model_provider
         },
         model: metadata.model,
+        service_tier: metadata.service_tier,
         reasoning_effort: metadata.reasoning_effort,
         created_at: metadata.created_at,
         updated_at: metadata.updated_at,
@@ -627,6 +631,7 @@ pub(super) fn stored_thread_from_meta_line(
             .filter(|provider| !provider.is_empty())
             .unwrap_or_else(|| store.config.default_model_provider_id.clone()),
         model: None,
+        service_tier: None,
         reasoning_effort: None,
         created_at,
         updated_at,

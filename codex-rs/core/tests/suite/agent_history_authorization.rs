@@ -8,6 +8,7 @@ use codex_core::config::MultiAgentMessageDelivery;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses;
@@ -21,9 +22,11 @@ use tokio::time::timeout;
 
 const OLD_CONTEXT: &str = "older parent history sentinel";
 const RECENT_CONTEXT: &str = "recent parent history sentinel";
+const MIXED_SUMMARY: &str = "summary covering both pre-compaction parent turns";
 const PARENT_PROMPT: &str = "delegate the history authorization task";
 const CHILD_PROMPT: &str = "perform the isolated child assignment";
 const CALL_ID: &str = "spawn-history-authorization";
+const PARENT_INSTRUCTIONS: &str = "parent developer instructions";
 const ROLE_INSTRUCTIONS: &str = "role-authorized child instructions";
 const RESTORED_PROMPT: &str = "delegate again after restoring the default-role child";
 const RESTORED_CALL: &str = "restored-child-history-fork";
@@ -44,6 +47,7 @@ enum History {
     Full,
     LastTurn,
     LastTwoTurns,
+    LastTwoAcrossCompaction,
     ConfiguredFull,
 }
 
@@ -108,6 +112,8 @@ async fn wait_for_child_request(
 #[test_case(Version::V2, History::LastTurn, Authorization::Global, ThreadHistoryMode::Paginated; "v2 global bounded")]
 #[test_case(Version::V2, History::LastTwoTurns, Authorization::Global, ThreadHistoryMode::Legacy; "v2 exact last two legacy")]
 #[test_case(Version::V2, History::LastTwoTurns, Authorization::Global, ThreadHistoryMode::Paginated; "v2 exact last two paginated")]
+#[test_case(Version::V2, History::LastTwoAcrossCompaction, Authorization::Global, ThreadHistoryMode::Legacy; "v2 last two across compaction legacy")]
+#[test_case(Version::V2, History::LastTwoAcrossCompaction, Authorization::Global, ThreadHistoryMode::Paginated; "v2 last two across compaction paginated")]
 #[test_case(Version::V1, History::Full, Authorization::RoleAllows, ThreadHistoryMode::Legacy; "v1 role allows")]
 #[test_case(Version::V2, History::Full, Authorization::RoleAllows, ThreadHistoryMode::Paginated; "v2 role allows")]
 #[test_case(Version::V2, History::LastTurn, Authorization::RoleAllows, ThreadHistoryMode::Legacy; "v2 bounded role allows")]
@@ -128,6 +134,7 @@ async fn spawn_history_obeys_resolved_authorization(
     history_mode: ThreadHistoryMode,
 ) -> Result<()> {
     let server = responses::start_mock_server().await;
+    let compact_before_spawn = matches!(history, History::LastTwoAcrossCompaction);
     let role_name = match authorization {
         Authorization::Default | Authorization::Global => None,
         Authorization::RoleAllows | Authorization::RoleDenies => Some("history-role"),
@@ -149,6 +156,12 @@ async fn spawn_history_obeys_resolved_authorization(
                 Version::V2 => config.features.enable(Feature::MultiAgentV2),
             }
             .expect("multi-agent version");
+            if compact_before_spawn {
+                config
+                    .features
+                    .disable(Feature::RemoteCompaction)
+                    .expect("local compaction");
+            }
             config.multi_agent_v2.message_delivery = MultiAgentMessageDelivery::EncryptedWithAudit;
             config.agent_allow_history_forks = matches!(
                 authorization,
@@ -157,7 +170,7 @@ async fn spawn_history_obeys_resolved_authorization(
             if matches!(history, History::ConfiguredFull | History::None) {
                 config.multi_agent_v2.default_fork_turns = "all".to_string();
             }
-            config.developer_instructions = Some("parent developer instructions".to_string());
+            config.developer_instructions = Some(PARENT_INSTRUCTIONS.to_string());
             if let Some(role_name) = role_name {
                 let role_path = config.codex_home.join("history-role.toml");
                 let allowed = !matches!(authorization, Authorization::RoleDenies);
@@ -194,7 +207,10 @@ async fn spawn_history_obeys_resolved_authorization(
     )
     .await;
     test.submit_text_turn(OLD_CONTEXT).await?;
-    if matches!(history, History::LastTwoTurns) {
+    if matches!(
+        history,
+        History::LastTwoTurns | History::LastTwoAcrossCompaction
+    ) {
         responses::mount_sse_once(
             &server,
             responses::sse(vec![
@@ -206,6 +222,25 @@ async fn spawn_history_obeys_resolved_authorization(
         .await;
         test.submit_text_turn(RECENT_CONTEXT).await?;
     }
+    if compact_before_spawn {
+        let summary = responses::mount_sse_once(
+            &server,
+            responses::sse(vec![
+                responses::ev_response_created("compact-parent"),
+                responses::ev_assistant_message("summary", MIXED_SUMMARY),
+                responses::ev_completed("compact-parent"),
+            ]),
+        )
+        .await;
+        test.codex.submit(Op::Compact).await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+        let request = summary.single_request();
+        assert!(request.body_contains_text(OLD_CONTEXT));
+        assert!(request.body_contains_text(RECENT_CONTEXT));
+    }
     let mut created = test.thread_manager.subscribe_thread_created();
     let mut arguments = json!({"message": CHILD_PROMPT});
     if matches!(version, Version::V2) {
@@ -216,7 +251,9 @@ async fn spawn_history_obeys_resolved_authorization(
         (Version::V1, History::Full) => arguments["fork_context"] = json!(true),
         (Version::V2, History::Full) => arguments["fork_turns"] = json!("all"),
         (Version::V2, History::LastTurn) => arguments["fork_turns"] = json!("1"),
-        (Version::V2, History::LastTwoTurns) => arguments["fork_turns"] = json!("2"),
+        (Version::V2, History::LastTwoTurns | History::LastTwoAcrossCompaction) => {
+            arguments["fork_turns"] = json!("2");
+        }
         (Version::V2, History::None) => arguments["fork_turns"] = json!("none"),
         (
             Version::V1,
@@ -224,6 +261,7 @@ async fn spawn_history_obeys_resolved_authorization(
             | History::None
             | History::LastTurn
             | History::LastTwoTurns
+            | History::LastTwoAcrossCompaction
             | History::ConfiguredFull,
         )
         | (Version::V2, History::Omitted | History::ConfiguredFull) => {}
@@ -232,8 +270,8 @@ async fn spawn_history_obeys_resolved_authorization(
         arguments["agent_type"] = json!(role_name);
     }
     if role_name.is_some() {
-        // At this owner, role settings follow requested model/effort settings. History
-        // authorization and instructions remain effective; the provider stays parent-owned.
+        // Explicit model and effort override role defaults without changing the role's
+        // history authorization, instructions, or the parent's provider authority.
         arguments["model"] = json!("gpt-5.6-luna");
         arguments["reasoning_effort"] = json!("low");
     }
@@ -294,7 +332,11 @@ async fn spawn_history_obeys_resolved_authorization(
     test.submit_text_turn(PARENT_PROMPT).await?;
     let inherits = matches!(
         history,
-        History::Full | History::LastTurn | History::LastTwoTurns | History::ConfiguredFull
+        History::Full
+            | History::LastTurn
+            | History::LastTwoTurns
+            | History::LastTwoAcrossCompaction
+            | History::ConfiguredFull
     );
     let denied = inherits
         && matches!(
@@ -327,6 +369,15 @@ async fn spawn_history_obeys_resolved_authorization(
         .await
         .context("waiting for admitted child publication")??;
     let child_request = wait_for_child_request(&child_log, CHILD_PROMPT, child_id).await?;
+    if compact_before_spawn {
+        assert!(parent_request.body_contains_text(MIXED_SUMMARY));
+        for excluded in [OLD_CONTEXT, RECENT_CONTEXT, MIXED_SUMMARY] {
+            assert!(
+                !child_request.body_contains_text(excluded),
+                "counted fork inherited pre-compaction material {excluded:?}"
+            );
+        }
+    }
     let user_texts = child_request.message_input_texts("user");
     assert_eq!(
         (
@@ -353,12 +404,21 @@ async fn spawn_history_obeys_resolved_authorization(
                 child_request.body_json()["model"].clone(),
                 child_request.body_json()["reasoning"]["effort"].clone(),
             ),
-            (json!("gpt-5.5"), json!("high"))
+            (json!("gpt-5.6-luna"), json!("low"))
         );
-        assert!(child_request.body_contains_text(ROLE_INSTRUCTIONS));
-    } else {
-        assert!(child_request.body_contains_text("parent developer instructions"));
     }
+    assert_eq!(
+        child_request
+            .message_input_texts("developer")
+            .into_iter()
+            .filter(|text| [PARENT_INSTRUCTIONS, ROLE_INSTRUCTIONS].contains(&text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![if role_name.is_some() {
+            ROLE_INSTRUCTIONS.to_owned()
+        } else {
+            PARENT_INSTRUCTIONS.to_owned()
+        }]
+    );
     if matches!(
         (version, authorization),
         (Version::V1 | Version::V2, Authorization::DefaultRoleAllows)
