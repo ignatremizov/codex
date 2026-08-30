@@ -101,11 +101,13 @@ pub(crate) struct CompactedHistoryMetadata {
     pub(crate) reviewer_compaction_hash: Option<String>,
 }
 
-pub(crate) fn completion_source_items(items: &[ResponseItem]) -> Vec<ResponseItem> {
+pub(crate) fn completion_source_items<'a>(
+    items: impl IntoIterator<Item = &'a ResponseItem>,
+) -> Vec<ResponseItem> {
     // These are candidates from the actual request, not proof of canonical provenance. Checkpoint
     // publication matches full payloads against acknowledged completion and task receipts.
     items
-        .iter()
+        .into_iter()
         .filter(|item| {
             // This is only a request inventory, not provenance. Checkpoint publication
             // intersects it with exact acknowledged envelopes before allowing a summary.
@@ -372,6 +374,9 @@ async fn run_compact_task_inner_impl(
         if budget_audio {
             crate::compact_audio::trim_request(&mut turn_input, &history.file_audio_durations);
         }
+        let completion_source_items =
+            completion_source_items(turn_input.iter().map(|envelope| &envelope.item));
+        sess.project_child_developer_instructions(&turn_context, &mut turn_input);
         let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input
             .into_iter()
             .map(|entry| (entry.item, entry.metadata))
@@ -431,10 +436,7 @@ async fn run_compact_task_inner_impl(
 
         match attempt_result {
             Ok(response) => {
-                break (
-                    response,
-                    crate::compact::completion_source_items(&prompt.input),
-                );
+                break (response, completion_source_items);
             }
             Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
                 if turn_input_len > 1 {

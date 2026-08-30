@@ -2404,7 +2404,7 @@ async fn run_sampling_request(
         };
         let modalities = &step_context.settings.model_info.input_modalities;
         let mut ran_pre_compact = false;
-        let (projected, has_audio) = loop {
+        let (mut projected, has_audio) = loop {
             let prompt = input
                 .history
                 .clone()
@@ -2442,6 +2442,7 @@ async fn run_sampling_request(
         if has_audio && !guardian {
             audio_recovery.prepare(&input.history, &projected);
         }
+        sess.project_child_developer_instructions(&turn_context, &mut projected);
         let mut prompt_input = projected
             .into_iter()
             .map(ResponseItemEnvelope::into_item)
