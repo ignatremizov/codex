@@ -376,7 +376,7 @@ impl RuntimeChordBinding {
                     | (KeymapContext::Pager, "mark_markdown")
             )
         };
-        self.action.overlaps(action)
+        actions_can_share_input_path(self.action, action)
             || (selection_action(self.action) || selection_action(action))
                 && transcript.contains_action(self.action)
                 && transcript.contains_action(action)
@@ -539,11 +539,13 @@ Reduce `tui.keymap.global.leader` alternatives or `leader ...` bindings."
         prefix: KeyBinding,
         event: KeyEvent,
         contexts: KeymapContextSet,
+        additional_action: Option<KeymapActionId>,
     ) -> Option<&RuntimeChordBinding> {
         self.bindings
             .iter()
             .filter(|binding| {
-                contexts.contains_action(binding.action)
+                (contexts.contains_action(binding.action)
+                    || additional_action == Some(binding.action))
                     && binding.chord.prefix == prefix
                     && chord_stroke_matches(binding.chord.completion, event)
             })
@@ -639,6 +641,7 @@ pub(crate) struct PendingChord {
     persistent: bool,
     pub(crate) prefix: KeyBinding,
     contexts: KeymapContextSet,
+    additional_action: Option<KeymapActionId>,
 }
 
 impl PendingChord {
@@ -691,7 +694,12 @@ impl PendingChord {
         keymap.bindings.iter().filter(move |binding| {
             let (code, modifiers) = binding.chord.completion.parts();
             keymap
-                .binding_for_completion(self.prefix, KeyEvent::new(code, modifiers), self.contexts)
+                .binding_for_completion(
+                    self.prefix,
+                    KeyEvent::new(code, modifiers),
+                    self.contexts,
+                    self.additional_action,
+                )
                 .is_some_and(|active| std::ptr::eq(active, *binding))
         })
     }
@@ -747,10 +755,17 @@ impl KeyChordMatcher {
         self.pending.take().is_some()
     }
 
-    pub(crate) fn expire(&mut self, contexts: KeymapContextSet) -> Option<KeymapContextSet> {
+    pub(crate) fn expire_with_additional_action(
+        &mut self,
+        contexts: KeymapContextSet,
+        additional_action: Option<KeymapActionId>,
+        now: Instant,
+    ) -> Option<KeymapContextSet> {
         if self.pending.is_some_and(|pending| {
             pending.contexts != contexts
-                || (!pending.persistent && pending.started_at.elapsed() >= KEY_CHORD_TIMEOUT)
+                || pending.additional_action != additional_action
+                || (!pending.persistent
+                    && now.saturating_duration_since(pending.started_at) >= KEY_CHORD_TIMEOUT)
         }) {
             return self.pending.take().map(|pending| pending.contexts);
         }
@@ -763,11 +778,28 @@ impl KeyChordMatcher {
         keymap: &RuntimeChordKeymap,
         contexts: KeymapContextSet,
     ) -> KeyChordMatch {
+        self.advance_with_additional_action(
+            key_event,
+            keymap,
+            contexts,
+            /*additional_action*/ None,
+            Instant::now(),
+        )
+    }
+
+    pub(crate) fn advance_with_additional_action(
+        &mut self,
+        key_event: KeyEvent,
+        keymap: &RuntimeChordKeymap,
+        contexts: KeymapContextSet,
+        additional_action: Option<KeymapActionId>,
+        now: Instant,
+    ) -> KeyChordMatch {
         if is_dispatch_token_event(key_event) {
             return KeyChordMatch::Ignored;
         }
 
-        let _ = self.expire(contexts);
+        let _ = self.expire_with_additional_action(contexts, additional_action, now);
 
         if self.pending.is_some() && key_event.kind != KeyEventKind::Press {
             return KeyChordMatch::Ignored;
@@ -782,9 +814,12 @@ impl KeyChordMatcher {
             {
                 return KeyChordMatch::Cancelled;
             }
-            if let Some(binding) =
-                keymap.binding_for_completion(pending.prefix, key_event, contexts)
-            {
+            if let Some(binding) = keymap.binding_for_completion(
+                pending.prefix,
+                key_event,
+                contexts,
+                pending.additional_action,
+            ) {
                 let Some(dispatch_event) = dispatch_event(binding.action) else {
                     return KeyChordMatch::Ignored;
                 };
@@ -796,7 +831,8 @@ impl KeyChordMatcher {
             .bindings
             .iter()
             .find(|binding| {
-                contexts.contains_action(binding.action)
+                (contexts.contains_action(binding.action)
+                    || additional_action == Some(binding.action))
                     && chord_stroke_matches(binding.chord.prefix, key_event)
             })
             .map(|binding| binding.chord.prefix)
@@ -811,10 +847,11 @@ impl KeyChordMatcher {
                             && binding.action.context.overlaps(KeymapContext::Global)))
             });
             self.pending = Some(PendingChord {
-                started_at: Instant::now(),
+                started_at: now,
                 persistent,
                 prefix,
                 contexts,
+                additional_action,
             });
             return KeyChordMatch::Pending(prefix);
         }
@@ -984,6 +1021,16 @@ Choose a unique chord and retry.",
     }
 
     Ok(())
+}
+
+fn actions_can_share_input_path(left: KeymapActionId, right: KeymapActionId) -> bool {
+    left.overlaps(right)
+        || is_agent_picker_transcript_action(left) && right.context == KeymapContext::List
+        || is_agent_picker_transcript_action(right) && left.context == KeymapContext::List
+}
+
+fn is_agent_picker_transcript_action(action: KeymapActionId) -> bool {
+    action.context == KeymapContext::Global && action.action == "open_transcript"
 }
 
 fn validate_binding_shape(binding: &RuntimeChordBinding) -> Result<(), String> {

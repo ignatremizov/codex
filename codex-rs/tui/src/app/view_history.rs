@@ -48,7 +48,9 @@ impl App {
     ) -> T {
         let view = self.thread_views.current_mut();
         let mut output = HistoryOutput {
-            overlay: self.overlay.as_mut(),
+            overlay: self.overlay.as_mut().filter(|overlay| {
+                matches!(overlay, Overlay::Transcript(transcript) if transcript.tracks_active_thread())
+            }),
             ..HistoryOutput::for_view(tui, view)
         };
         let result = update(view, &mut output);

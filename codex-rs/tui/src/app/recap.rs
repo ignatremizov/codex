@@ -148,7 +148,11 @@ impl App {
 
         self.transcript_cells.remove(index);
         self.retain_native_history();
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
+        if let Some(overlay) = self
+            .overlay
+            .as_mut()
+            .and_then(Overlay::active_transcript_mut)
+        {
             overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
         }
     }

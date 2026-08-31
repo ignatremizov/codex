@@ -3136,6 +3136,7 @@ async fn archived_untracked_threads_do_not_appear_in_agent_picker() -> Result<()
     let metadata = crate::multi_agents::AgentMetadata {
         agent_nickname: Some("Kepler".into()),
         agent_role: Some("explorer".into()),
+        spawn_request: None,
     };
     let request_id = app
         .threads
@@ -14600,7 +14601,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
         local_image_paths: Vec::new(),
         remote_image_urls: Vec::new(),
     }) as Arc<dyn HistoryCell>];
-    app.overlay = Some(Overlay::new_transcript(
+    app.overlay = Some(Overlay::new_inspection_transcript(
         app.transcript_cells.clone(),
         crate::keymap::RuntimeKeymap::defaults().pager,
         /*copy_on_select*/ false,

@@ -13,6 +13,7 @@ use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::collab_agent_metadata_from_items;
 use crate::thread_transcript::refresh_collab_agent_labels;
 use crate::thread_transcript::thread_items_to_transcript_cells_with_preview_line_limits;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -539,6 +540,16 @@ impl AppServerSession {
         }
     }
 
+    fn finish_turns_page(&mut self, result: Result<TurnsPage>) -> Result<TurnsPage> {
+        if let Err(error) = &result
+            && let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref()
+            && super::is_history_pagination_unsupported(source)
+        {
+            self.history_support = super::ThreadHistorySupport::LegacyOnly;
+        }
+        result
+    }
+
     async fn merge_thread_item_page(
         &mut self,
         thread_id: ThreadId,
@@ -577,7 +588,8 @@ impl AppServerSession {
                 };
                 let page = self
                     .thread_turns_page(thread_id, Some(cursor.clone()), limit)
-                    .await?;
+                    .await;
+                let page = self.finish_turns_page(page)?;
                 state.next_turn_cursor = recovery_cursor(
                     Some(&cursor),
                     page.next_cursor,
@@ -659,12 +671,16 @@ impl AppServerSession {
                     limit,
                 );
                 // Keep the two request futures out of the picker's bounded stack.
-                let (items, turns) = Box::pin(join_initial_pages(items, turns)).await?;
-                first_items = Some(items);
-                turns
+                Box::pin(join_initial_pages(items, turns))
+                    .await
+                    .map(|(items, turns)| {
+                        first_items = Some(items);
+                        turns
+                    })
             } else {
-                turns.await?
+                turns.await
             };
+            let page = self.finish_turns_page(page)?;
             thread.turns = page.data.into_iter().rev().collect();
             page.next_cursor
         } else {
@@ -776,7 +792,8 @@ impl AppServerSession {
             {
                 let page = self
                     .thread_turns_page(thread_id, Some(cursor.clone()), HISTORY_TURN_PAGE_LIMIT)
-                    .await?;
+                    .await;
+                let page = self.finish_turns_page(page)?;
                 state.next_turn_cursor = recovery_cursor(
                     Some(&cursor),
                     page.next_cursor,
