@@ -70,7 +70,11 @@ impl App {
                     // Update pending output without rewriting scrollback already handed to the terminal.
                     self.native_history
                         .consolidate(&cells[range.clone()], &replacement);
-                    if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
+                    if let Some(overlay) = self
+                        .overlay
+                        .as_mut()
+                        .and_then(Overlay::active_transcript_mut)
+                    {
                         overlay.consolidate_cells(range, Arc::clone(&replacement));
                     }
                 }

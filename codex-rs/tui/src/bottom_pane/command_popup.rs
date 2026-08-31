@@ -340,6 +340,7 @@ impl CommandPopup {
                 let disabled_reason = self.unavailable_reason(&item);
                 GenericDisplayRow {
                     name,
+                    name_style: Default::default(),
                     name_prefix_spans: vec![if self.state.selected_idx == Some(index)
                         && disabled_reason.is_none()
                     {
@@ -431,15 +432,6 @@ impl CommandItem {
                 .to_string()
                 .into(),
             Self::BackgroundTerminal(terminal) => terminal.process_id.as_str().into(),
-        }
-    }
-
-    fn description(&self) -> &str {
-        match self {
-            Self::Builtin(command) => command.description(),
-            Self::ServiceTier(command) => &command.description,
-            Self::Mcp(completion) => completion.description(),
-            Self::BackgroundTerminal(terminal) => &terminal.command_display,
         }
     }
 }

@@ -35,7 +35,11 @@ impl App {
         // source-backed cell during consolidation.
         if let Some(cell) = deferred_history_cell {
             let cell: Arc<dyn HistoryCell> = cell.into();
-            if let Some(Overlay::Transcript(t)) = &mut self.overlay {
+            if let Some(t) = self
+                .overlay
+                .as_mut()
+                .and_then(Overlay::active_transcript_mut)
+            {
                 t.insert_cell(cell.clone());
             }
             if !tui.is_owned_screen() {
@@ -134,7 +138,11 @@ impl App {
                     &consolidated,
                 );
             }
-            if let Some(Overlay::Transcript(t)) = &mut self.overlay {
+            if let Some(t) = self
+                .overlay
+                .as_mut()
+                .and_then(Overlay::active_transcript_mut)
+            {
                 t.regroup_answer(
                     range.start,
                     &self.transcript_cells[range],

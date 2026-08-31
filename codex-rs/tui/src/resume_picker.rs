@@ -1528,7 +1528,7 @@ impl PickerState {
         else {
             return;
         };
-        let mut overlay = Overlay::new_transcript(
+        let mut overlay = Overlay::new_inspection_transcript(
             cells.cells.clone(),
             self.keymap.pager.clone(),
             self.copy_on_select,
@@ -6126,6 +6126,7 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("transcript םולש"), "{text}");
         assert!(text.contains("BAtail"), "Find query: {text}");
+        insta::assert_debug_snapshot!("inspected_transcript_remapped_find", buffer);
 
         state.overlay = None;
         state.keymap = RuntimeKeymap::from_config(

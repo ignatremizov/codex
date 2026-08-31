@@ -56,7 +56,11 @@ impl App {
         }
         let is_session_header = cell.as_any().is::<history_cell::SessionInfoCell>();
         let cell: Arc<dyn HistoryCell> = cell.into();
-        if let Some(Overlay::Transcript(t)) = &mut self.overlay {
+        if let Some(t) = self
+            .overlay
+            .as_mut()
+            .and_then(Overlay::active_transcript_mut)
+        {
             t.insert_cell(cell.clone());
             tui.frame_requester().schedule_frame();
         }
@@ -77,13 +81,27 @@ impl App {
         cell: &Arc<dyn HistoryCell>,
         deferred: bool,
     ) {
+        let render_deferred = self
+            .initial_history_replay_buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.render_from_transcript_tail);
+        if render_deferred && !cell.as_any().is::<history_cell::CompositeHistoryCell>() {
+            // The transcript tail will be rendered once replay completes.
+            self.chat_widget.request_pending_usage_output_insertion();
+            return;
+        }
         let width = self
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
         if deferred {
             tui.frame_requester().schedule_frame();
         } else if self.initial_history_replay_buffer.is_some() {
-            self.insert_history_cell_lines_with_initial_replay_buffer(tui, cell.as_ref(), width);
+            let lines = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
+            self.insert_prepared_history_cell_lines_with_initial_replay_buffer(
+                tui,
+                cell.as_ref(),
+                lines,
+            );
         } else {
             self.insert_history_cell_lines(tui, cell.as_ref(), width);
         }
