@@ -2,7 +2,7 @@
 source: tui/src/app/tests.rs
 expression: "format!(\"{composer}\\n\\n{exit}\")"
 ---
-› Viewing sub-agent — direct input is disabled
+› Ask Codex to do anything
 
   GPT-6.2-Sol default · /tmp/project · child-1 [worker]
   ← for agents · ? for shortcuts
