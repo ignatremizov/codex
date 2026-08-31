@@ -4693,12 +4693,13 @@ impl ThreadRequestProcessor {
                         return Ok(ControlFlow::Break(()));
                     }
                 };
+                let config_snapshot = codex_thread.config_snapshot().await;
                 thread.session_id = session_configured.session_id.to_string();
-                thread.thread_source = codex_thread
-                    .config_snapshot()
-                    .await
-                    .thread_source
-                    .map(Into::into);
+                thread.can_accept_direct_input = Some(can_accept_direct_input(
+                    codex_thread.multi_agent_version(),
+                    &config_snapshot.session_source,
+                ));
+                thread.thread_source = config_snapshot.thread_source.clone().map(Into::into);
                 if let Some(materialized_turns) = materialized_turns {
                     thread.turns = materialized_turns;
                 }
@@ -4715,7 +4716,6 @@ impl ThreadRequestProcessor {
                     thread_status,
                     /*has_live_in_progress_turn*/ false,
                 );
-                let config_snapshot = codex_thread.config_snapshot().await;
                 let (turns_backwards_cursor, items_backwards_cursor) =
                     if matches!(config_snapshot.history_mode, ThreadHistoryMode::Paginated) {
                         match Self::paginated_resume_backwards_cursors(

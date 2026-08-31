@@ -123,7 +123,7 @@ async fn replay_only_skills_refresh_does_not_revive_thread() -> Result<()> {
         &mut server,
         thread_id,
         AppCommand::ListSkills {
-            cwds: Vec::new(),
+            cwd: codex_utils_path_uri::PathUri::from_abs_path(&app.config.cwd),
             force_reload: false,
         },
     )
