@@ -1,5 +1,6 @@
 //! Load bounded history pages into the transcript before updating its owned or inline viewport.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 use super::view_history::HistoryOutput;
@@ -139,7 +140,7 @@ impl App {
             app_server.cancel_older_history_page(thread_id, cursor);
             return Ok(());
         };
-        let (cwd, mut turns) = {
+        let (cwd, snapshotted_turn_ids, mut turns) = {
             let store = store.lock().await;
             (
                 store
@@ -147,20 +148,45 @@ impl App {
                     .as_ref()
                     .map(|session| session.cwd.to_path_buf())
                     .unwrap_or_else(|| self.config.cwd.to_path_buf()),
-                store.turns.clone(),
+                store
+                    .turns
+                    .iter()
+                    .map(|turn| turn.id.clone())
+                    .collect::<HashSet<_>>(),
+                store
+                    .turns
+                    .iter()
+                    .map(|turn| Turn {
+                        id: turn.id.clone(),
+                        client_turn_id: turn.client_turn_id.clone(),
+                        root_turn_id: turn.root_turn_id.clone(),
+                        items: Vec::new(),
+                        items_view: turn.items_view,
+                        status: turn.status.clone(),
+                        error: turn.error.clone(),
+                        started_at: turn.started_at,
+                        completed_at: turn.completed_at,
+                        duration_ms: turn.duration_ms,
+                    })
+                    .collect(),
             )
         };
         let items = app_server
             .apply_older_history_page(thread_id, cursor, page, &mut turns)
             .await?;
-        let hidden_item_ids = hidden_review_item_ids(&turns);
+        let mut locked_store = store.lock().await;
+        let inserted = reconcile_older_turns(&mut locked_store.turns, turns, &snapshotted_turn_ids);
+        let mut items = items;
+        items.retain(|(_, item)| inserted.contains(item.id()));
+        let turns = &locked_store.turns;
+        let hidden_item_ids = hidden_review_item_ids(turns);
         let visibility = if self.config.show_raw_agent_reasoning {
             RawReasoningVisibility::Visible
         } else {
             RawReasoningVisibility::Hidden
         };
         let width = tui.terminal.last_known_screen_size.width;
-        self.remove_hidden_review_cells(tui, &turns, &hidden_item_ids, thread_id, &cwd, visibility);
+        self.remove_hidden_review_cells(tui, turns, &hidden_item_ids, thread_id, &cwd, visibility);
         let split_turn = items
             .last()
             .and_then(|(turn_id, last)| {
@@ -176,7 +202,7 @@ impl App {
             .and_then(|target| split_image_insertion(&target.transcript_cells, split_turn));
         let (mut cells, split_images) = self.project_older_history_cells(
             items,
-            &turns,
+            turns,
             &hidden_item_ids,
             thread_id,
             &cwd,
@@ -189,52 +215,27 @@ impl App {
             }
         }
         let has_older = app_server.has_older_history(thread_id);
-        if let Some((target, overlay)) = self.history_page_target(thread_id)
-            && target.insert_older_page(
-                overlay,
-                cells,
-                split_images,
-                split_insertion,
-                &turns,
-                has_older,
-            )
-            && !parked
-        {
-            self.close_transcript_overlay(tui);
-        }
         let metadata = crate::thread_transcript::collab_agent_metadata_from_items(
             turns.iter().flat_map(Turn::item_payloads),
         );
-        let mut refreshed_cells = self.transcript_cells.clone();
-        crate::thread_transcript::refresh_collab_agent_labels(&mut refreshed_cells, &metadata);
-        let mut labels_changed = false;
-        for (index, (previous, replacement)) in self
-            .transcript_cells
-            .iter()
-            .zip(&refreshed_cells)
-            .enumerate()
-        {
-            if !Arc::ptr_eq(previous, replacement) {
-                labels_changed = true;
-                self.transcript_view.replace_range(
-                    &self.transcript_cells,
-                    index..index + 1,
-                    replacement,
-                );
+        if let Some((target, mut overlay)) = self.history_page_target(thread_id) {
+            let close = target.insert_older_page(
+                overlay.as_deref_mut(),
+                cells,
+                split_images,
+                split_insertion,
+                turns,
+                has_older,
+            );
+            for (id, metadata) in metadata {
+                target.chat_widget.merge_collab_agent_metadata(id, metadata);
+            }
+            target.refresh_collab_rows(overlay);
+            if close && !parked {
+                self.close_transcript_overlay(tui);
             }
         }
-        self.transcript_cells = refreshed_cells;
-        for (thread_id, metadata) in metadata {
-            self.chat_widget.set_collab_agent_metadata(
-                thread_id,
-                metadata.agent_nickname,
-                metadata.agent_role,
-            );
-        }
-        if labels_changed && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-            overlay.replace_cells(self.transcript_cells.clone());
-        }
-        merge_older_turns(&mut store.lock().await.turns, turns);
+        drop(locked_store);
 
         if parked || tui.is_owned_screen() {
             self.finish_owned_history_page(tui, app_server, thread_id);
@@ -513,7 +514,11 @@ impl App {
         width: u16,
     ) {
         let mut continue_to_start = false;
-        if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
+        if let Some(overlay) = self
+            .overlay
+            .as_mut()
+            .and_then(Overlay::active_transcript_mut)
+        {
             let previous_state = overlay.set_history_state(
                 if self.thread_views.current().scrollback_has_older_history {
                     TranscriptHistoryState::Partial
@@ -550,7 +555,10 @@ impl App {
         }
         if continue_to_start
             && self.request_older_history_page(app_server, thread_id)
-            && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
+            && let Some(overlay) = self
+                .overlay
+                .as_mut()
+                .and_then(Overlay::active_transcript_mut)
         {
             overlay.set_history_state(TranscriptHistoryState::LoadingBeginning);
         }
@@ -613,26 +621,49 @@ pub(super) fn hidden_review_item_ids(turns: &[Turn]) -> HashSet<(&str, &str)> {
     hidden
 }
 
-/// Preserve events received while the request was in flight and deduplicate overlapping pages.
-pub(super) fn merge_older_turns(current_turns: &mut Vec<Turn>, mut older_turns: Vec<Turn>) {
-    older_turns.retain_mut(|turn| {
-        let Some(current) = current_turns
-            .iter_mut()
-            .find(|current| current.id == turn.id)
-        else {
-            return true;
-        };
-        let items = std::mem::take(&mut turn.items)
-            .into_iter()
-            .filter(|item| !current.items.iter().any(|known| known.id() == item.id()))
-            .collect::<Vec<_>>();
-        if current.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded {
-            current.items_view = turn.items_view;
+/// Merge already loaded older turns without overwriting newer live items.
+pub(super) fn merge_older_turns(current: &mut Vec<Turn>, older: Vec<Turn>) {
+    reconcile_older_turns(current, older, &HashSet::new());
+}
+
+/// Merge only page items into the latest store, preserving live item payloads and turn state.
+fn reconcile_older_turns(
+    current: &mut Vec<Turn>,
+    incoming: Vec<Turn>,
+    snapshotted_turn_ids: &HashSet<String>,
+) -> HashSet<String> {
+    let indices = current
+        .iter()
+        .enumerate()
+        .map(|(index, turn)| (turn.id.clone(), index))
+        .collect::<HashMap<_, _>>();
+    let mut inserted = HashSet::new();
+    let mut older = Vec::new();
+    for mut turn in incoming {
+        if snapshotted_turn_ids.contains(&turn.id) && !indices.contains_key(&turn.id) {
+            continue;
         }
-        current.items.splice(0..0, items);
-        false
-    });
-    current_turns.splice(0..0, older_turns);
+        if let Some(&index) = indices.get(&turn.id) {
+            let retained = &mut current[index];
+            if retained.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded {
+                retained.items_view = turn.items_view;
+            }
+            let mut known = retained
+                .items
+                .iter()
+                .map(|item| item.id().to_string())
+                .collect::<HashSet<_>>();
+            turn.items
+                .retain(|item| known.insert(item.id().to_string()));
+            inserted.extend(turn.items.iter().map(|item| item.id().to_string()));
+            retained.items.splice(0..0, turn.items);
+        } else {
+            inserted.extend(turn.items.iter().map(|item| item.id().to_string()));
+            older.push(turn);
+        }
+    }
+    current.splice(0..0, older);
+    inserted
 }
 
 #[cfg(test)]

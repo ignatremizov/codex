@@ -103,6 +103,16 @@ impl super::ThreadView {
         cell: &dyn HistoryCell,
         width: u16,
     ) -> Vec<HyperlinkLine> {
+        let display = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
+        self.prepare_history_display_lines(cell, width, display)
+    }
+
+    fn prepare_history_display_lines(
+        &mut self,
+        cell: &dyn HistoryCell,
+        width: u16,
+        mut display: Vec<HyperlinkLine>,
+    ) -> Vec<HyperlinkLine> {
         if cell.as_any().is::<history_cell::AgentMessageCell>() {
             if !cell.is_stream_continuation() {
                 self.native_history.streamed_width = Some(width);
@@ -110,7 +120,6 @@ impl super::ThreadView {
                 self.native_history.streamed_width = None;
             }
         }
-        let mut display = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
         if !display.is_empty() && !cell.is_stream_continuation() {
             if self.has_emitted_history_lines {
                 display.insert(/*index*/ 0, HyperlinkLine::new(Line::from("")));
@@ -240,11 +249,12 @@ impl App {
         self.request_scrollback_history_top_up(retained_rows);
     }
 
-    pub(super) fn insert_history_cell_lines_with_initial_replay_buffer(
+    pub(super) fn insert_prepared_history_cell_lines_with_initial_replay_buffer(
         &mut self,
         tui: &mut tui::Tui,
         cell: &dyn HistoryCell,
         width: u16,
+        display: Vec<HyperlinkLine>,
     ) {
         if tui.is_owned_screen() {
             tui.frame_requester().schedule_frame();
@@ -258,7 +268,7 @@ impl App {
             return;
         }
 
-        let display = self.display_lines_for_history_insert(cell, width);
+        let display = self.prepare_history_display_lines(cell, width, display);
 
         if display.is_empty() {
             tui.frame_requester().schedule_frame();

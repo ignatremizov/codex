@@ -1,6 +1,8 @@
 //! In-app session picker transitions, preserving per-thread input and the view on cancellation.
 
 use super::*;
+use crate::bottom_pane::SelectionItem;
+use crate::bottom_pane::SelectionViewParams;
 
 impl App {
     pub(super) async fn capture_session_inputs(&mut self, owner: crate::backend_id::BackendId) {

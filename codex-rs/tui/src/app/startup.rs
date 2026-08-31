@@ -1818,6 +1818,11 @@ See the Codex keymap documentation for supported actions and examples."
                                 if cell.as_any().is::<history_cell::SessionInfoCell>()
                         );
                         let event_session = match &event {
+                            AppEvent::InspectAgentTranscript(thread_id) => {
+                                app.thread_backend_id(*thread_id)
+                                    .and_then(|owner| backends.slot(owner))
+                                    .unwrap_or(displayed_session)
+                            }
                             AppEvent::SideCreated { backend_id, .. } if *backend_id != displayed_owner => {
                                 parked_side_completions.entry(*backend_id).or_default().push(event);
                                 continue;

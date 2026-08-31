@@ -17,7 +17,11 @@ impl App {
         let view = self
             .thread_views
             .get_including_voice_mut(key, &mut self.background_voice)?;
-        Some((view, self.overlay.as_mut().filter(|_| shown)))
+        let overlay = self.overlay.as_mut().filter(|overlay| {
+            shown
+                && matches!(overlay, Overlay::Transcript(transcript) if transcript.tracks_active_thread())
+        });
+        Some((view, overlay))
     }
 
     /// Remove prompts revealed as internal review input by an older page's review marker.

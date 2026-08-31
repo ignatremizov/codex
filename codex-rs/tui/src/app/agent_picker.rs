@@ -23,7 +23,7 @@ const AGENT_PICKER_PAGE_SIZE: u32 = 100;
 const AGENT_PICKER_MAX_THREADS: usize = 1_000;
 
 impl ThreadView {
-    fn refresh_collab_rows(&mut self, mut overlay: Option<&mut Overlay>) -> bool {
+    pub(super) fn refresh_collab_rows(&mut self, mut overlay: Option<&mut Overlay>) -> bool {
         let cells = &mut self.transcript_cells;
         let mut changed = false;
         for index in 0..cells.len() {
@@ -40,7 +40,10 @@ impl ThreadView {
                 .replace_range(cells, range.clone(), &replacement);
             self.native_history
                 .consolidate(&cells[range.clone()], &replacement);
-            if let Some(Overlay::Transcript(overlay)) = overlay.as_deref_mut() {
+            if let Some(overlay) = overlay
+                .as_deref_mut()
+                .and_then(Overlay::active_transcript_mut)
+            {
                 overlay.consolidate_cells(range, Arc::clone(&replacement));
             }
             cells[index] = replacement;
@@ -240,6 +243,7 @@ impl App {
                                         crate::multi_agents::AgentMetadata {
                                             agent_nickname: thread.agent_nickname,
                                             agent_role: thread.agent_role,
+                                            spawn_request: None,
                                         },
                                     );
                                 }

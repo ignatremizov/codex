@@ -146,7 +146,8 @@ impl App {
         {
             overlay.invalidate_highlight_paint();
         }
-        if !matches!(self.overlay, Some(Overlay::Transcript(_))) {
+        if !matches!(&self.overlay, Some(Overlay::Transcript(overlay)) if overlay.tracks_active_thread())
+        {
             self.overlay_forward_event(tui, event)?;
             return Ok(true);
         }
@@ -213,7 +214,7 @@ impl App {
             .add_error_message(format!("Failed to edit the selected prompt: {err:#}"));
     }
 
-    /// Open a live Review browser in either presentation; historical previews remain Full.
+    /// Open the active thread in the shared Review browser.
     pub(crate) fn open_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         if tui.is_owned_screen() {
             if self.scrollback_has_older_history
@@ -393,15 +394,19 @@ impl App {
 
     /// Apply a computed backtrack selection to the overlay and internal counter.
     pub(crate) fn apply_backtrack_selection_internal(&mut self, nth_user_message: usize) {
+        let overlay = self.overlay.as_mut().filter(|overlay| {
+            matches!(overlay, Overlay::Transcript(transcript) if transcript.tracks_active_thread())
+        });
         self.thread_views
             .current_mut()
-            .update_backtrack_selection(nth_user_message, self.overlay.as_mut());
+            .update_backtrack_selection(nth_user_message, overlay);
     }
 
     /// Forwards an event to the overlay and closes it if done.
     ///
-    /// The transcript overlay draw path is special because the overlay should match the main
-    /// viewport while the active cell is still streaming or mutating.
+    /// The active-thread transcript draw path is special because it should match the main viewport
+    /// while the active cell is still streaming or mutating. Inspection overlays pass no live-tail
+    /// key and remain fixed to the thread history that was loaded for inspection.
     ///
     /// `TranscriptOverlay` owns committed transcript cells, while `ChatWidget` owns the current
     /// in-flight active cell (often a coalesced exec/tool group). During draws we append that
@@ -430,7 +435,10 @@ impl App {
         }
         let width = tui.terminal.last_known_screen_size.width.max(/*other*/ 1);
         let footer = self.prompt_navigation_footer(width.saturating_sub(/*rhs*/ 2));
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay
+        if let Some(overlay) = self
+            .overlay
+            .as_mut()
+            .and_then(Overlay::active_transcript_mut)
             && !overlay.is_dot_exchange()
         {
             overlay.browsing_footer =
@@ -452,20 +460,25 @@ impl App {
                 self.local_settings.tui.animations && self.local_settings.tui.effects.shimmer,
             );
             let thread_view = self.thread_views.current();
-            let active_key = thread_view.chat_widget.active_cell_transcript_key();
             let chat_widget = &thread_view.chat_widget;
+            let active_key = t
+                .tracks_active_thread()
+                .then(|| chat_widget.active_cell_transcript_key())
+                .flatten();
             let detailed = t.is_detailed();
             let size = tui.prepare_draw_size()?;
-            t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
-                chat_widget.active_cell_transcript_hyperlink_lines(width)
-            });
-            t.sync_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
-                if detailed {
+            if t.tracks_active_thread() {
+                t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
                     chat_widget.active_cell_transcript_hyperlink_lines(width)
-                } else {
-                    chat_widget.active_cell_review_hyperlink_lines(width)
-                }
-            });
+                });
+                t.sync_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
+                    if detailed {
+                        chat_widget.active_cell_transcript_hyperlink_lines(width)
+                    } else {
+                        chat_widget.active_cell_review_hyperlink_lines(width)
+                    }
+                });
+            }
             // Refresh visible rows before selection captures this live revision.
             let completed_copy = t.prepare_event(tui, &event);
             let confirmation_was_visible = t.highlighted_content_is_drawn();

@@ -244,8 +244,8 @@ impl App {
             ),
             AgentsOverviewAction::Delete => (
                 format!("Permanently delete “{name}”?"),
-                "This stops running work and permanently deletes this task, its child agents, and its saved side chats.",
-                "Permanently delete task and history",
+                "This permanently deletes the selected task and its saved side chats. Spawned agents and unrelated threads are kept. This cannot be undone.",
+                "Permanently delete task and saved side chats",
             ),
         };
         self.chat_widget.show_selection_view(SelectionViewParams {
@@ -313,9 +313,10 @@ impl App {
         if self.windows_sandbox_blocks_thread_switch() {
             return Ok(());
         }
-        // Cloud archives only the selected thread; Local lifecycle actions include descendants.
-        let removes_subtree = action != AgentsOverviewAction::Archive
-            || app_server.thread_params_mode()
+        // Only local archive removes the spawned subtree. Delete separately cascades into
+        // verified saved side chats, never into arbitrary spawned or adopted descendants.
+        let removes_subtree = action == AgentsOverviewAction::Archive
+            && app_server.thread_params_mode()
                 != crate::app_server_session::ThreadParamsMode::Cloud;
         // The overview may lack intermediate ancestors, or even the primary's metadata.
         let mut removes_primary = self.primary_thread_id == Some(thread_id);

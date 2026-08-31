@@ -343,6 +343,7 @@ impl CommandPopup {
                 let disabled_reason = self.unavailable_reason(&item);
                 GenericDisplayRow {
                     name,
+                    name_style: Default::default(),
                     name_prefix_spans: vec![if self.state.selected_idx == Some(index)
                         && disabled_reason.is_none()
                     {

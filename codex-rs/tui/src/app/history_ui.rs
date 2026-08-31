@@ -100,11 +100,26 @@ impl App {
         tui: &mut tui::Tui,
         cell: &Arc<dyn HistoryCell>,
     ) {
+        let render_deferred = self
+            .initial_history_replay_buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.render_from_transcript_tail);
+        if render_deferred && !cell.as_any().is::<history_cell::CompositeHistoryCell>() {
+            // The transcript tail will be rendered once replay completes.
+            self.chat_widget.request_pending_usage_output_insertion();
+            return;
+        }
         let width = self
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
         if self.initial_history_replay_buffer.is_some() {
-            self.insert_history_cell_lines_with_initial_replay_buffer(tui, cell.as_ref(), width);
+            let display = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
+            self.insert_prepared_history_cell_lines_with_initial_replay_buffer(
+                tui,
+                cell.as_ref(),
+                width,
+                display,
+            );
         } else {
             self.insert_history_cell_lines(tui, cell.as_ref(), width);
         }
