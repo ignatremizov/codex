@@ -1576,7 +1576,6 @@ impl ChatWidget {
         client_id: Option<&str>,
         identity: Option<crate::history_cell::UserMessageIdentity>,
     ) {
-        self.transcript.last_status_copy_targets = None;
         self.last_rendered_user_message_display = Some(display.clone());
         self.last_rendered_user_message_client_id = None;
         let cloud = self.transcript.replayed_cloud_text.is_some();
