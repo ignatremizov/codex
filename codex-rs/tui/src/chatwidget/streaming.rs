@@ -547,6 +547,14 @@ impl ChatWidget {
         item: &(String, String),
         previous: Option<&dyn history_cell::HistoryCell>,
     ) {
+        if self
+            .transcript
+            .last_commentary_copy_source
+            .as_ref()
+            .is_some_and(|commentary| &commentary.item == item)
+        {
+            self.transcript.last_commentary_copy_source = None;
+        }
         if self.transcript.last_agent_copy_item.as_ref() != Some(item) {
             return;
         }
@@ -663,7 +671,13 @@ impl ChatWidget {
                     .as_ref()
                     .map(|(position, _)| *position)
             })
-            .or(self.transcript.historical_copy_order);
+            .or(self.transcript.historical_copy_order)
+            .max(
+                self.transcript
+                    .last_commentary_copy_source
+                    .as_ref()
+                    .map(|commentary| commentary.order),
+            );
         let current_copy = (!correcting
             || (cloud
                 && order < 0
@@ -678,6 +692,11 @@ impl ChatWidget {
                         .contains_key(&item.id))
                 && !unrelated_stream
                 && latest_copy_order.is_some_and(|latest| order > latest))
+            || self
+                .transcript
+                .last_commentary_copy_source
+                .as_ref()
+                .is_some_and(|commentary| commentary.item == key)
             || (!unrelated_activity
                 && self.transcript.last_flushed_agent_message.as_ref() == Some(&key)))
             && latest_copy_order.map_or(
@@ -750,14 +769,26 @@ impl ChatWidget {
         }
         let committed_response = self.transcript.committed_turn_response.take();
         if !parsed.visible_markdown.is_empty() && current_copy {
-            self.transcript
-                .record_agent_markdown(parsed.visible_markdown.clone(), message);
-            self.transcript.last_agent_copy_item = Some(key);
+            if phase == Some(MessagePhase::Commentary) {
+                self.transcript.last_commentary_copy_source =
+                    Some(super::transcript::CommentaryCopySource {
+                        item: key,
+                        order,
+                        markdown: crate::markdown_render::followup_labels(&parsed.visible_markdown)
+                            .into_owned(),
+                        source: message,
+                    });
+            } else {
+                self.transcript
+                    .record_agent_markdown(parsed.visible_markdown.clone(), message);
+                self.transcript.last_agent_copy_item = Some(key);
+            }
         }
         let newer = committed_response
             .as_ref()
             .is_none_or(|(previous, _)| order >= *previous);
         self.transcript.committed_turn_response = if completing
+            && phase != Some(MessagePhase::Commentary)
             && !parsed.visible_markdown.is_empty()
             && newer
             && self
