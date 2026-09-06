@@ -3,6 +3,7 @@ mod model;
 mod output_line;
 mod preview;
 mod render;
+mod render_cache;
 mod transcript;
 
 pub(crate) use live_output::LiveCommandOutput;

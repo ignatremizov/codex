@@ -33,7 +33,7 @@ impl ChatWidget {
         if let Some(exec) = active.as_any_mut().downcast_mut::<ExecCell>()
             && !exec.should_flush()
         {
-            exec.group.push_detail(Arc::from(cell));
+            exec.push_detail(Arc::from(cell));
             self.bump_active_cell_revision();
             return Ok(());
         }
