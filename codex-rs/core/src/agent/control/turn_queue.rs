@@ -59,7 +59,7 @@ impl LocalAgentControl {
                 "V3 worker input requires its native parent route".into(),
             ));
         }
-        self.ensure_scoped_reply_route_supported(&thread, response_observation)?;
+        self.ensure_target_message_route_allowed(&thread, observer, response_observation)?;
         let observer_thread = state.get_thread(observer.thread_id).await?;
         if observer_thread.session.presentation_id() != observer {
             return Err(CodexErr::ThreadNotFound(observer.thread_id));

@@ -873,19 +873,33 @@ impl InputQueue {
             turn_state.clear_pending_waiters();
             std::mem::take(&mut turn_state.pending_input)
         };
-        // Completion leases and ordinary terminal sends both survive turn interruption.
+        // Completion leases, terminal sends and verified singleton context survive interruption.
         let mut completion_communications = Vec::new();
         let mut other_results = Vec::new();
+        let mut persistent_context = Vec::new();
         for entry in pending_input.items {
-            if let TurnInput::InterAgentCommunication(message) = entry.input {
-                if completion_context_response_item_id(&message).is_some() {
-                    completion_communications.push(message);
-                } else if message.is_terminal_result() {
-                    other_results.push(message);
+            match entry.input {
+                TurnInput::InterAgentCommunication(message) => {
+                    if completion_context_response_item_id(&message).is_some() {
+                        completion_communications.push(message);
+                    } else if message.is_terminal_result() {
+                        other_results.push(message);
+                    }
                 }
+                TurnInput::ResponseItem(ref envelope)
+                    if codex_history::persistent_agent_reply_route_source(envelope).is_some() =>
+                {
+                    persistent_context.push(entry);
+                }
+                _ => {}
             }
         }
+        if !persistent_context.is_empty() {
+            self.queue_turn_inputs_for_next_turn(persistent_context, TurnStartOptions::default())
+                .await;
+        }
         let mut mailbox = self.mailbox.lock().await;
+        let restored_results = !other_results.is_empty();
         for communication in other_results.into_iter().rev() {
             mailbox
                 .pending_mails
@@ -894,7 +908,9 @@ impl InputQueue {
                     TurnStartOptions::default(),
                 ));
         }
-        if Self::restore_completion_communications(&mut mailbox, completion_communications) {
+        if Self::restore_completion_communications(&mut mailbox, completion_communications)
+            || restored_results
+        {
             self.notify_mailbox();
         }
     }
@@ -1167,8 +1183,12 @@ mod mcp_boundary_tests;
 mod tests {
     use super::*;
     use crate::PendingAgentMessage;
+    use crate::context::AgentContextIdentity;
+    use crate::context::AgentReplyRoute;
+    use crate::context::ContextualUserFragment;
     use codex_history::CodexHarnessMetadata;
     use codex_protocol::AgentPath;
+    use codex_protocol::ThreadId;
     use codex_protocol::models::ContentItem;
     use codex_protocol::protocol::InterAgentCommunication;
     use codex_protocol::protocol::new_sub_agent_completion_context_response_item_id;
@@ -1653,6 +1673,39 @@ mod tests {
                 vec![TurnInput::InterAgentCommunication(completion.into())],
                 TurnStartOptions::default(),
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn clearing_pending_preserves_one_persistent_agent_reply_route() {
+        let input_queue = InputQueue::new();
+        let active_turn = ActiveTurn::default();
+        let route = ContextualUserFragment::into(AgentReplyRoute::until_disabled(
+            AgentContextIdentity::V1 {
+                agent_id: ThreadId::new(),
+                agent_ref: Some(1),
+                nickname: Some("Main".to_string()),
+            },
+        ));
+        input_queue
+            .extend_pending_input_for_turn_state(
+                active_turn.turn_state.as_ref(),
+                vec![TurnInput::ResponseItem(route.clone().into())],
+            )
+            .await;
+
+        input_queue.clear_pending(&active_turn).await;
+
+        assert_eq!(
+            input_queue.take_queued_items_for_next_turn().await,
+            (
+                vec![TurnInput::ResponseItem(route.into())],
+                TurnStartOptions::default(),
+            )
+        );
+        assert_eq!(
+            input_queue.take_queued_items_for_next_turn().await,
+            (Vec::new(), TurnStartOptions::default())
         );
     }
 
