@@ -175,6 +175,21 @@ impl Session {
                 state.history.checkpoint_sampling(&mut items);
             } else {
                 let source = state.history.annotated_items();
+                // Only canonical history may carry this historical audit context forward.
+                let mut reply_routes = compact::persistent_agent_reply_routes(source);
+                items.retain(|item| {
+                    codex_history::persistent_agent_reply_route_source(item).is_none()
+                });
+                unsummarized_suffix.retain(|item| {
+                    if codex_history::persistent_agent_reply_route_source(item).is_none() {
+                        return true;
+                    }
+                    if let Some(position) = reply_routes.iter().position(|route| route == item) {
+                        reply_routes.remove(position);
+                        return true;
+                    }
+                    false
+                });
                 let source_mcp = source
                     .iter()
                     .filter(|envelope| {
@@ -187,6 +202,7 @@ impl Session {
                 // The accepted source is authoritative, including equal text at distinct positions.
                 // Retain any genuinely new replacement envelope as well, never deduplicate the source.
                 let mut retained = source_mcp.clone();
+                retained.extend(reply_routes);
                 items.retain(|envelope| {
                     if !crate::context::McpServerUseInstructions::matches_response_item(
                         &envelope.item,

@@ -53,6 +53,11 @@ impl LocalAgentControl {
             return Err(CodexErr::ThreadNotFound(child_thread_id));
         }
         let observer = state.get_thread(parent_id).await?;
+        self.ensure_target_message_route_allowed(
+            &child,
+            observer.session.presentation_id(),
+            policy,
+        )?;
         let _transaction = self
             .acquire_response_observation_transaction(observer.session.presentation_id())
             .await;
