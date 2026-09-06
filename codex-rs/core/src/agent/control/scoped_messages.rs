@@ -11,11 +11,39 @@ impl LocalAgentControl {
         response_observation: ResponseObservationPolicy,
     ) -> CodexResult<()> {
         if response_observation.target_messages()
-            && target_thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+            && target_thread
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
         {
             return Err(CodexErr::UnsupportedOperation(
                 "this target does not support scoped reply routes; omit m".to_string(),
             ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_target_message_route_allowed(
+        &self,
+        target_thread: &CodexThread,
+        observer: SessionPresentationId,
+        response_observation: ResponseObservationPolicy,
+    ) -> CodexResult<()> {
+        self.ensure_scoped_reply_route_supported(target_thread, response_observation)?;
+        if response_observation.target_messages()
+            && target_thread.session.presentation_id().thread_id == observer.thread_id
+        {
+            return Err(CodexErr::InvalidRequest(
+                "an agent cannot grant a reply route to itself".to_string(),
+            ));
+        }
+        if response_observation.target_messages()
+            && self.target_message_route_mode(observer, target_thread.session.presentation_id())
+                == Some(TargetMessageRouteMode::Disabled)
+        {
+            return Err(CodexErr::InvalidRequest(format!(
+                "agent replies to {} are disabled by the user",
+                observer.thread_id
+            )));
         }
         Ok(())
     }

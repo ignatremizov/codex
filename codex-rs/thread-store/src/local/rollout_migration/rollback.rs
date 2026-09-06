@@ -22,10 +22,11 @@ use codex_rollout::ResponseItemEnvelope;
 /// about dynamically registered contextual fragments that thread-store cannot
 /// depend on.
 pub(super) fn counts_as_boundary(envelope: &ResponseItemEnvelope) -> bool {
-    if envelope
-        .metadata
-        .as_ref()
-        .is_some_and(|metadata| metadata.realtime_session_end_input)
+    if codex_history::persistent_agent_reply_route_source(envelope).is_some()
+        || envelope
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.realtime_session_end_input)
     {
         return false;
     }
@@ -84,6 +85,7 @@ pub(super) fn drop_last_n_user_turns(history: &mut Vec<ResponseItemEnvelope>, nu
             .metadata
             .as_ref()
             .is_some_and(|metadata| metadata.realtime_session_end_input)
+        && codex_history::persistent_agent_reply_route_source(&history[cut_index - 1]).is_none()
         && is_pre_turn_context_update(&history[cut_index - 1].item)
     {
         cut_index -= 1;

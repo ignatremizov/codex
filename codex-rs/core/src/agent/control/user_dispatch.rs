@@ -255,8 +255,12 @@ impl LocalAgentControl {
             return Err(CodexErr::ThreadNotFound(request.observer.thread_id));
         }
         observer.session.submission_admission.check_ready()?;
+        let accepted_queue = matches!(&request.dispatch, UserDispatch::Queued(_));
         if let UserObservation::Install(policy) = &request.observation {
             self.ensure_scoped_reply_route_supported(thread, *policy)?;
+            if !accepted_queue {
+                self.ensure_target_message_route_allowed(thread, request.observer, *policy)?;
+            }
         }
         let last_task_message =
             non_empty_task_message(render_client_input_preview(request.input.presentation()));
@@ -302,21 +306,6 @@ impl LocalAgentControl {
         let (policy, binding) = match request.observation {
             UserObservation::Install(policy) => {
                 let binding = ResponseObservationBinding::ExplicitAdmission(Uuid::now_v7());
-                self.install_response_observer(
-                    &observer,
-                    thread,
-                    policy,
-                    binding,
-                    ResponseObserverStart::FutureOnly,
-                )
-                .await?;
-                if let Err(error) = self
-                    .persist_response_observation_snapshot(request.observer, child)
-                    .await
-                {
-                    self.abandon_response_observer(request.observer, child, &error.to_string());
-                    return Err(error);
-                }
                 (policy, binding)
             }
             UserObservation::Reserved => {
@@ -328,9 +317,13 @@ impl LocalAgentControl {
                 (policy, ResponseObservationBinding::NextTurn)
             }
         };
+        // Accepted forward prompts keep their captured policy after a reverse-route disable.
+        self.ensure_scoped_reply_route_supported(thread, policy)?;
+        if !accepted_queue {
+            self.ensure_target_message_route_allowed(thread, request.observer, policy)?;
+        }
         if policy.target_messages() {
-            self.ensure_scoped_reply_route_supported(thread, policy)?;
-            if thread.session.presentation_id().thread_id == request.observer.thread_id {
+            if agent_id == request.observer.thread_id {
                 return Err(CodexErr::InvalidRequest(
                     "an agent cannot grant a reply route to itself".to_string(),
                 ));
@@ -345,6 +338,23 @@ impl LocalAgentControl {
                 return Err(CodexErr::InvalidRequest(
                     "agent response observer is no longer current".to_string(),
                 ));
+            }
+        }
+        if matches!(binding, ResponseObservationBinding::ExplicitAdmission(_)) {
+            self.install_response_observer(
+                &observer,
+                thread,
+                policy,
+                binding,
+                ResponseObserverStart::FutureOnly,
+            )
+            .await?;
+            if let Err(error) = self
+                .persist_response_observation_snapshot(request.observer, child)
+                .await
+            {
+                self.abandon_response_observer(request.observer, child, &error.to_string());
+                return Err(error);
             }
         }
         let residency_guard = self.runtime.pin_v2_residency(thread).await?;
