@@ -425,10 +425,9 @@ impl App {
                         child,
                         crate::app_server_session::source_agent_path(&e.thread.source),
                     );
-                    self.threads.agent_navigation.set_running(
-                        child,
-                        matches!(e.thread.status, ThreadStatus::Active { .. }),
-                    );
+                    self.threads
+                        .agent_navigation
+                        .update_visual_status(child, &e.thread.status);
                     self.threads.agent_navigation.mark_subagent(child);
                 }
             }
@@ -436,11 +435,12 @@ impl App {
                 if let Ok(id) = ThreadId::from_string(&e.thread_id)
                     && self.is_sidebar_agent(id)
                 {
-                    let running = matches!(e.status, ThreadStatus::Active { .. });
-                    if running {
+                    if matches!(e.status, ThreadStatus::Active { .. }) {
                         self.discover_observed_sidebar_agent(id);
                     }
-                    self.threads.agent_navigation.set_running(id, running);
+                    self.threads
+                        .agent_navigation
+                        .update_visual_status(id, &e.status);
                     self.chat_widget.request_redraw();
                 }
             }
@@ -462,21 +462,19 @@ impl App {
                         self.chat_widget.request_redraw();
                     }
                 } else if let ThreadItemPayload::CollabAgentToolCall {
-                    tool,
+                    tool: CollabAgentTool::SpawnAgent,
                     receiver_thread_ids,
                     agents_states,
                     ..
                 } = item
                 {
+                    // Spawn results help discover children. Per-call outcomes are observed below;
+                    // they may describe an older turn and must not overwrite live navigation.
                     for id in receiver_thread_ids {
-                        let Ok(child) = ThreadId::from_string(id) else {
-                            continue;
-                        };
-                        let state = agents_states.get(id);
-                        if state.is_some_and(|s| s.status == CollabAgentStatus::NotFound) {
-                            continue;
-                        }
-                        if *tool == CollabAgentTool::SpawnAgent
+                        if let Ok(child) = ThreadId::from_string(id)
+                            && !agents_states
+                                .get(id)
+                                .is_some_and(|state| state.status == CollabAgentStatus::NotFound)
                             && self.register_sidebar_agent(parent, child)
                         {
                             self.discover_observed_sidebar_agent(child);
@@ -486,16 +484,6 @@ impl App {
                                     /*is_closed*/ false,
                                 );
                             }
-                        }
-                        if let Some(state) = state
-                            && self.is_sidebar_agent(child)
-                        {
-                            let running = matches!(
-                                state.status,
-                                CollabAgentStatus::PendingInit | CollabAgentStatus::Running
-                            );
-                            self.threads.agent_navigation.set_running(child, running);
-                            self.chat_widget.request_redraw();
                         }
                     }
                 }

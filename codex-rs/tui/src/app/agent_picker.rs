@@ -323,7 +323,9 @@ impl App {
                 AgentPickerRefresh::default()
             }
         };
-        if let Some(aliases) = refresh.aliases {
+        if !completion.aliases_changed
+            && let Some(aliases) = refresh.aliases
+        {
             self.apply_primary_agent_aliases(aliases);
         }
         if let Some(queued) = refresh.queued {
@@ -347,14 +349,17 @@ impl App {
                 .is_some_and(|channel| channel.attachment() == ThreadEventAttachment::Live);
             let previous = self.threads.agent_navigation.get(&thread_id);
             let alias = self.threads.agent_navigation.alias(thread_id);
-            let is_running = matches!(thread.status, ThreadStatus::Active { .. });
-            let update_liveness = previous.is_none() || !is_running;
+            let newer_status = completion.liveness_changed_threads.contains(&thread_id);
             let has_active_alias = alias.is_some_and(|alias| {
                 alias.state == codex_app_server_protocol::AgentAliasState::Active
             });
             let is_closed = alias.is_some_and(|alias| {
                 alias.state != codex_app_server_protocol::AgentAliasState::Active
-            }) || !live && matches!(thread.status, ThreadStatus::NotLoaded);
+            }) || if newer_status {
+                previous.is_some_and(|entry| entry.is_closed)
+            } else {
+                !live && matches!(thread.status, ThreadStatus::NotLoaded)
+            };
             if !is_closed
                 && !has_active_alias
                 && let Some(closed) = previous.filter(|entry| entry.is_closed)
@@ -396,12 +401,13 @@ impl App {
             self.threads
                 .agent_navigation
                 .set_parent_thread_id(thread_id, parent_thread_id);
-            if !live && update_liveness {
+            if !live && !newer_status {
+                // A picker snapshot has no exact-turn authority over subscriptions.
                 self.threads
                     .agent_navigation
-                    .set_running(thread_id, is_running);
+                    .update_visual_status(thread_id, &thread.status);
             }
-            if sidebar_agent && !live {
+            if sidebar_agent && !live && !newer_status {
                 self.seed_discovered_sidebar_agent(root, thread_id, &thread.status);
             }
         }

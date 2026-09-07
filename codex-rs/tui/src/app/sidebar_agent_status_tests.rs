@@ -1,10 +1,13 @@
 #![cfg(test)]
 
 use super::*;
+use crate::app::agent_observation_display::AgentResponseObservationBinding;
+use codex_app_server_protocol::AgentResponseHandling;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::TurnCompletedNotification;
+use codex_app_server_protocol::TurnStartedNotification;
 use crossterm::event::MouseEventKind;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
@@ -101,6 +104,140 @@ fn idle_preserves_explicit_outcome_until_new_work() {
     // Parent activity may be our only evidence of a later successful turn.
     observe(&activity(SubAgentActivityKind::Completed), &mut overview);
     assert_eq!(overview.states, HashMap::from([(id, State::Completed)]));
+}
+
+#[tokio::test]
+async fn sidebar_idle_updates_liveness_without_retiring_the_bound_response()
+-> color_eyre::Result<()> {
+    use crate::app::test_support::enable_side_retention;
+    use crate::app::test_support::make_test_app;
+
+    let mut app = make_test_app().await;
+    enable_side_retention(&mut app)?;
+    let root = ThreadId::new();
+    let child = ThreadId::new();
+    app.primary_thread_id = Some(root);
+    assert!(app.confirm_sidebar_agent(root, child));
+    app.upsert_agent_picker_thread(
+        child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
+    app.threads.agent_navigation.mark_running(child);
+    app.threads.agent_navigation.note_response_observation(
+        root,
+        child,
+        AgentResponseObservationBinding::Bound,
+        Some(AgentResponseHandling::Wake),
+    );
+    let bound_response = app
+        .threads
+        .agent_navigation
+        .response_observation(root, child)
+        .expect("bound response");
+
+    app.observe_sidebar_agent_event(&ServerNotification::ThreadStatusChanged(
+        ThreadStatusChangedNotification {
+            thread_id: child.to_string(),
+            status: ThreadStatus::Idle,
+        },
+    ));
+
+    let entry = app
+        .threads
+        .agent_navigation
+        .get(&child)
+        .expect("known agent");
+    assert_eq!(
+        (
+            entry.is_running,
+            app.threads
+                .agent_navigation
+                .response_observation(root, child),
+        ),
+        (false, Some(bound_response))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_wait_outcome_does_not_remove_a_newer_running_child_from_the_root_footer()
+-> color_eyre::Result<()> {
+    use crate::app::owned_transcript::tests::attach_thread;
+    use crate::app::test_support::enable_side_retention;
+    use crate::app::test_support::make_test_app;
+    use crate::app::test_support::side_frame;
+    use crate::app::tests::test_turn;
+    use ratatui::layout::Size;
+
+    let mut app = make_test_app().await;
+    enable_side_retention(&mut app)?;
+    let root = ThreadId::new();
+    let child = ThreadId::new();
+    attach_thread(&mut app, root);
+    app.primary_thread_id = Some(root);
+    assert!(app.confirm_sidebar_agent(root, child));
+    app.upsert_agent_picker_thread(
+        child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
+    app.threads
+        .agent_navigation
+        .set_parent_thread_id(child, Some(root));
+
+    let newer_turn = ServerNotification::TurnStarted(TurnStartedNotification {
+        thread_id: child.to_string(),
+        turn: test_turn("new-child-turn", TurnStatus::InProgress, Vec::new()),
+        agent_queue: None,
+    });
+    app.observe_sidebar_agent_event(&newer_turn);
+    Box::pin(app.enqueue_thread_notification(child, newer_turn)).await?;
+
+    // The parent receives a wait result for the previous child turn after the new turn starts.
+    app.observe_sidebar_agent_event(&ServerNotification::ItemCompleted(
+        ItemCompletedNotification::new(
+            root.to_string(),
+            "parent-turn".into(),
+            ThreadItemPayload::CollabAgentToolCall {
+                lifecycle: None,
+                observe_commentary: None,
+                wake_on_completion: None,
+                target_messages: None,
+                queue_input: None,
+                mailbox_input: None,
+                input_batch: None,
+                id: "previous-wait".into(),
+                tool: CollabAgentTool::Wait,
+                status: codex_app_server_protocol::CollabAgentToolCallStatus::Completed,
+                sender_thread_id: root.to_string(),
+                receiver_thread_ids: vec![child.to_string()],
+                receiver_agents: Vec::new(),
+                prompt: None,
+                model: None,
+                reasoning_effort: None,
+                agents_states: HashMap::from([(
+                    child.to_string(),
+                    codex_app_server_protocol::CollabAgentState {
+                        status: CollabAgentStatus::Completed,
+                        message: None,
+                    },
+                )]),
+            },
+            /*started_at_ms*/ None,
+            /*completed_at_ms*/ 0,
+        ),
+    ));
+    let sidebar = app.sidebar().expect("root sidebar");
+    assert_eq!(sidebar.agents.states.get(&child), Some(&State::Completed));
+
+    app.sync_active_agent_label();
+    let size = Size::new(/*width*/ 100, /*height*/ 24);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let screen = side_frame(&mut app, &mut tui, size)?;
+    let activity = screen
+        .lines()
+        .find(|row| row.contains("/agent to view"))
+        .map(str::trim);
+    insta::assert_snapshot!(activity.unwrap_or_default(), @"1 agent running · /agent to view");
+    Ok(())
 }
 
 #[tokio::test]

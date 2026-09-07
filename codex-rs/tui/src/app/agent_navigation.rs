@@ -42,6 +42,9 @@ use uuid::Uuid;
 #[path = "agent_task_paths.rs"]
 mod task_paths;
 
+#[path = "agent_activity.rs"]
+mod activity;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AgentAliasEntry {
     pub(crate) agent_ref: u64,
@@ -119,6 +122,8 @@ pub(super) struct AgentPickerRefreshState {
     pub(super) root: ThreadId,
     request_id: Uuid,
     pub(super) visibility_changed_threads: HashSet<ThreadId>,
+    pub(super) liveness_changed_threads: HashSet<ThreadId>,
+    pub(super) aliases_changed: bool,
     pub(super) follow_up_requested: bool,
 }
 
@@ -145,6 +150,8 @@ impl AgentNavigationState {
             root: thread_id,
             request_id,
             visibility_changed_threads: HashSet::new(),
+            liveness_changed_threads: HashSet::new(),
+            aliases_changed: false,
             follow_up_requested: false,
         });
         Some(request_id)
@@ -232,6 +239,9 @@ impl AgentNavigationState {
     }
 
     pub(crate) fn replace_aliases(&mut self, aliases: Vec<AgentAlias>) {
+        if let Some(refresh) = &mut self.picker_refresh {
+            refresh.aliases_changed = true;
+        }
         let aliases = aliases
             .into_iter()
             .filter_map(|alias| {
@@ -270,6 +280,11 @@ impl AgentNavigationState {
         nickname: Option<String>,
         state: AgentAliasState,
     ) {
+        if let Some(refresh) = &mut self.picker_refresh {
+            refresh.aliases_changed = true;
+            refresh.liveness_changed_threads.insert(thread_id);
+            refresh.follow_up_requested = true;
+        }
         if let Some(entry) = self.threads.get_mut(&thread_id) {
             entry.agent_nickname.clone_from(&nickname);
         }
@@ -377,6 +392,7 @@ impl AgentNavigationState {
     }
 
     pub(crate) fn record_sub_agent_activity(&mut self, activity: SubAgentActivityDisplay) {
+        self.note_live_agent_status(activity.thread_id);
         if !self.threads.contains_key(&activity.thread_id) {
             self.order.push(activity.thread_id);
         }
@@ -422,6 +438,7 @@ impl AgentNavigationState {
     }
 
     pub(crate) fn set_running(&mut self, thread_id: ThreadId, is_running: bool) {
+        self.note_live_agent_status(thread_id);
         if !is_running {
             self.response_observations.mark_target_stopped(thread_id);
         }
@@ -623,6 +640,7 @@ impl AgentNavigationState {
     /// this up" by deleting the entry instead, wraparound navigation will silently change shape
     /// mid-session.
     pub(crate) fn mark_closed(&mut self, thread_id: ThreadId) {
+        self.note_live_agent_status(thread_id);
         self.subtree_messaging.remove(&thread_id);
         if let Some(entry) = self.threads.get_mut(&thread_id) {
             entry.is_closed = true;
