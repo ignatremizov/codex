@@ -242,6 +242,8 @@ fn restore_visible_reply(
                 delivery: None,
                 memory_citation: None,
                 questions: None,
+                attribution: None,
+                input: None,
             })
         });
         if !running && let ThreadItemPayload::AgentMessage { questions, .. } = &mut row.payload {

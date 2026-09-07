@@ -363,11 +363,10 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
         codex_home.abs(),
         ConfigToml {
             tools: Some(ToolsToml {
-                web_search: None,
                 experimental_request_user_input: Some(ExperimentalRequestUserInput {
                     enabled: false,
                 }),
-                update_plan: None,
+                ..Default::default()
             }),
             ..ConfigToml::default()
         },
@@ -375,6 +374,27 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
     .await?;
 
     assert!(!config.experimental_request_user_input_enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_config_resolves_list_agents_opt_in() -> std::io::Result<()> {
+    let codex_home = tempdir()?;
+    for (config_toml, expected_enabled) in [
+        ("", false),
+        ("[tools]", false),
+        ("[tools.list_agents]", false),
+        ("[tools.list_agents]\nenabled = false", false),
+        ("[tools.list_agents]\nenabled = true", true),
+        ("[tools.update_plan]\nenabled = true", false),
+        ("[agents]\nenabled = true", false),
+    ] {
+        let config = load_base_toml(codex_home.abs(), config_toml).await?;
+        assert_eq!(
+            config.list_agents_enabled, expected_enabled,
+            "{config_toml}"
+        );
+    }
     Ok(())
 }
 

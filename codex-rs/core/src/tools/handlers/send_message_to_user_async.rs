@@ -106,6 +106,8 @@ impl ToolExecutor<ToolInvocation> for SendMessageToUserAsyncHandler {
                 moderation: None,
                 id: call_id.into(),
                 content: vec![AgentMessageContent::Text { text: message }],
+                attribution: None,
+                input: None,
                 phase: Some(MessagePhase::FinalAnswer),
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),

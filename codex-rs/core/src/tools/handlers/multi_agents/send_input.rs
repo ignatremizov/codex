@@ -137,61 +137,73 @@ impl Handler {
             ..Default::default()
         };
         let target = AgentInputTarget::Exact(thread.session.presentation_id());
-        let result = if args.w.queue_input() && sends_to_descendant {
-            local_agent_control
-                .queue_input_observing_response(QueuedInputObservationParams {
-                    target,
-                    input: input_items,
-                    start_options,
-                    observer: session.presentation_id(),
-                    response_observation: args.w,
-                    task_preview: None,
-                    authored_selector: None,
-                })
-                .await
-                .map(|submission| SendInputResult {
-                    submission_id: submission.queue_id.to_string(),
-                })
-        } else if args.w.queue_input() {
-            local_agent_control
-                .queue_scoped_agent_input_observing_response(
-                    session.presentation_id(),
-                    &turn.sub_id,
-                    target,
-                    input_items,
-                    start_options,
-                    args.w,
-                )
-                .await
-                .map(|submission| SendInputResult {
-                    submission_id: submission.queue_id.to_string(),
-                })
-        } else if sends_to_descendant {
-            local_agent_control
-                .send_user_input_observing_response(
-                    target,
-                    input_items,
-                    start_options,
-                    session.presentation_id(),
-                    args.w,
-                    /*task_preview*/ None,
-                )
-                .await
-                .and_then(|submission| submission.into_strict_result())
-                .map(|submission_id| SendInputResult { submission_id })
-        } else {
-            local_agent_control
-                .send_scoped_agent_input_observing_response(
-                    session.presentation_id(),
-                    &turn.sub_id,
-                    target,
-                    input_items,
-                    start_options,
-                    args.w,
-                )
-                .await
-                .map(|submission_id| SendInputResult { submission_id })
-        };
+        let result = async {
+            if sends_to_descendant {
+                let input = local_agent_control
+                    .attribute_model_input(
+                        session.presentation_id(),
+                        receiver_thread_id,
+                        &turn.sub_id,
+                        input_items,
+                    )
+                    .await?;
+                if args.w.queue_input() {
+                    local_agent_control
+                        .queue_input_observing_response(QueuedInputObservationParams {
+                            target,
+                            input,
+                            start_options,
+                            observer: session.presentation_id(),
+                            response_observation: args.w,
+                            task_preview: None,
+                            authored_selector: None,
+                        })
+                        .await
+                        .map(|submission| SendInputResult {
+                            submission_id: submission.queue_id.to_string(),
+                        })
+                } else {
+                    local_agent_control
+                        .send_agent_input_observing_response(
+                            target,
+                            input,
+                            start_options,
+                            session.presentation_id(),
+                            args.w,
+                        )
+                        .await
+                        .and_then(|submission| submission.into_strict_result())
+                        .map(|submission_id| SendInputResult { submission_id })
+                }
+            } else if args.w.queue_input() {
+                local_agent_control
+                    .queue_scoped_agent_input_observing_response(
+                        session.presentation_id(),
+                        &turn.sub_id,
+                        target,
+                        input_items,
+                        start_options,
+                        args.w,
+                    )
+                    .await
+                    .map(|submission| SendInputResult {
+                        submission_id: submission.queue_id.to_string(),
+                    })
+            } else {
+                local_agent_control
+                    .send_scoped_agent_input_observing_response(
+                        session.presentation_id(),
+                        &turn.sub_id,
+                        target,
+                        input_items,
+                        start_options,
+                        args.w,
+                    )
+                    .await
+                    .map(|submission_id| SendInputResult { submission_id })
+            }
+        }
+        .await;
         let status = if result.as_ref().is_err_and(|err| {
             matches!(
                 err.details(),

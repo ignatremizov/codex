@@ -797,6 +797,8 @@ async fn plan_implementation_popup_skips_replayed_turn_complete() {
             items: vec![ThreadItem::untimed(
                 AppServerThreadItemPayload::AgentMessage {
                     moderation: None,
+                    attribution: None,
+                    input: None,
                     inter_agent_source: None,
                     id: "msg-plan".to_string(),
                     text: "Plan details".to_string(),
@@ -843,6 +845,8 @@ async fn plan_implementation_popup_shows_once_when_replay_precedes_live_turn_com
             items: vec![ThreadItem::untimed(
                 AppServerThreadItemPayload::AgentMessage {
                     moderation: None,
+                    attribution: None,
+                    input: None,
                     inter_agent_source: None,
                     id: "msg-plan-replay".to_string(),
                     text: "Plan details".to_string(),

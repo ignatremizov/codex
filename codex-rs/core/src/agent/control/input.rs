@@ -36,9 +36,9 @@ pub(crate) enum AgentControlInput {
         content: Vec<ResolvedUserInput>,
         presentation: Vec<UserInput>,
     },
-    AttributedAgent {
-        content: Vec<UserInput>,
-        transcript: String,
+    AttributedAgentInput {
+        content: Vec<ResolvedUserInput>,
+        attribution: Box<codex_protocol::AgentInputAttribution>,
         presentation: Vec<UserInput>,
     },
 }
@@ -48,11 +48,22 @@ pub(crate) enum AgentControlInput {
 mod tests;
 
 impl AgentControlInput {
+    pub(super) fn resolved_user(content: Vec<ResolvedUserInput>) -> Self {
+        let presentation = content
+            .iter()
+            .map(ResolvedUserInput::to_user_input)
+            .collect();
+        Self::ResolvedUser {
+            content,
+            presentation,
+        }
+    }
+
     pub(crate) fn presentation(&self) -> &[UserInput] {
         match self {
             Self::User(input) => input,
             Self::ResolvedUser { presentation, .. }
-            | Self::AttributedAgent { presentation, .. } => presentation,
+            | Self::AttributedAgentInput { presentation, .. } => presentation,
         }
     }
 
@@ -63,13 +74,16 @@ impl AgentControlInput {
                 resolve_client_inputs(content).await?,
             )),
             Self::ResolvedUser { content, .. } => Ok(TurnInputRequest::user_input(content)),
-            Self::AttributedAgent {
+            Self::AttributedAgentInput {
                 content,
-                transcript,
-                ..
+                attribution,
+                presentation,
             } => Ok(TurnInputRequest::new(TurnInput::AgentInput {
-                content: resolve_client_inputs(content).await?,
-                presentation: AgentInputPresentation::Attributed(transcript),
+                content,
+                presentation: AgentInputPresentation::AttributedInput {
+                    attribution,
+                    input: presentation,
+                },
             })),
         }
     }

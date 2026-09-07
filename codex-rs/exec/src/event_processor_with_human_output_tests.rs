@@ -464,6 +464,8 @@ fn final_message_from_turn_items_uses_latest_agent_message() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg-1".to_string(),
+            attribution: None,
+            input: None,
             text: "first".to_string(),
             inter_agent_source: None,
             phase: None,
@@ -478,6 +480,8 @@ fn final_message_from_turn_items_uses_latest_agent_message() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg-2".to_string(),
+            attribution: None,
+            input: None,
             text: "second".to_string(),
             inter_agent_source: None,
             phase: None,
@@ -496,6 +500,8 @@ fn final_message_from_turn_items_ignores_inter_agent_messages() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg-1".to_string(),
+            attribution: None,
+            input: None,
             text: "ordinary answer".to_string(),
             inter_agent_source: None,
             phase: None,
@@ -506,6 +512,8 @@ fn final_message_from_turn_items_ignores_inter_agent_messages() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg-2".to_string(),
+            attribution: None,
+            input: None,
             text: "worker transcript".to_string(),
             inter_agent_source: Some(codex_app_server_protocol::InterAgentMessageSource {
                 author: "/root".to_string(),
@@ -527,6 +535,8 @@ fn final_message_from_turn_items_ignores_canonical_completion() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg-parent".to_string(),
+            attribution: None,
+            input: None,
             text: "parent answer".to_string(),
             inter_agent_source: None,
             phase: None,
@@ -537,6 +547,8 @@ fn final_message_from_turn_items_ignores_canonical_completion() {
         ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "msg_c_01900000-0000-7000-8000-000000000001".to_string(),
+            attribution: None,
+            input: None,
             text: "Agent final answer from `/root/reviewer`:\n\nDone.".to_string(),
             inter_agent_source: None,
             phase: Some(codex_protocol::models::MessagePhase::Commentary),
@@ -575,6 +587,8 @@ fn inter_agent_item_does_not_overwrite_rendered_final_message() {
     processor.render_item_completed(ThreadItemPayload::AgentMessage {
         moderation: None,
         id: "msg-2".to_string(),
+        attribution: None,
+        input: None,
         text: "worker transcript".to_string(),
         inter_agent_source: Some(codex_app_server_protocol::InterAgentMessageSource {
             author: "/root".to_string(),
@@ -645,6 +659,8 @@ fn turn_completed_recovers_final_message_from_turn_items() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
                     moderation: None,
                     id: "msg-1".to_string(),
+                    attribution: None,
+                    input: None,
                     text: "final answer".to_string(),
                     inter_agent_source: None,
                     phase: None,
@@ -702,6 +718,8 @@ fn turn_completed_overwrites_stale_final_message_from_turn_items() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
                     moderation: None,
                     id: "msg-1".to_string(),
+                    attribution: None,
+                    input: None,
                     text: "final answer".to_string(),
                     inter_agent_source: None,
                     phase: None,
