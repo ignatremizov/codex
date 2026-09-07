@@ -88,6 +88,8 @@ fn completed_reply_preserves_the_full_text_phase_questions_and_timestamp() -> Re
             "thread".into(),
             "turn".into(),
             protocol::ThreadItemPayload::AgentMessage {
+                attribution: None,
+                input: None,
                 inter_agent_source: None,
                 moderation: None,
                 id: "reply".into(),

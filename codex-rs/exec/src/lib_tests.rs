@@ -394,6 +394,8 @@ fn turn_items_for_thread_returns_matching_turn_items() {
                 items: vec![ThreadItem::untimed(
                     AppServerThreadItemPayload::AgentMessage {
                         moderation: None,
+                        attribution: None,
+                        input: None,
                         inter_agent_source: None,
                         id: "msg-1".to_string(),
                         text: "hello".to_string(),
@@ -431,6 +433,8 @@ fn turn_items_for_thread_returns_matching_turn_items() {
         Some(vec![ThreadItem::untimed(
             AppServerThreadItemPayload::AgentMessage {
                 moderation: None,
+                attribution: None,
+                input: None,
                 inter_agent_source: None,
                 id: "msg-1".to_string(),
                 text: "hello".to_string(),

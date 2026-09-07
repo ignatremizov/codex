@@ -14,7 +14,9 @@ use codex_protocol::protocol::TurnStartedEvent;
 pub(super) enum ConversationBoundary {
     Existing,
     HistoryOnly,
-    Prompt,
+    Prompt {
+        presentation: Option<Box<codex_protocol::items::TurnItem>>,
+    },
 }
 
 impl Session {
@@ -46,7 +48,7 @@ impl Session {
 
 impl ConversationBoundary {
     pub(super) fn wrap_rollout(
-        self,
+        &self,
         turn_context: &TurnContext,
         rollout_items: &mut Vec<RolloutItem>,
     ) {

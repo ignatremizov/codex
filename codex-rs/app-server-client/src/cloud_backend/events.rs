@@ -150,6 +150,8 @@ pub(super) fn item_summary(item: cloud::ItemSummary) -> Option<protocol::ThreadI
             phase,
             questions,
         } => protocol::ThreadItemPayload::AgentMessage {
+            attribution: None,
+            input: None,
             inter_agent_source: None,
             moderation: None,
             id,

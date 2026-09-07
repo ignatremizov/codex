@@ -124,6 +124,8 @@ async fn blocked_copy_allows_overlay_exit_rejects_backlog_and_wakes_completion()
                     id: "msg-1".into(),
                     text: "café\nsecond line".into(),
                     inter_agent_source: None,
+                    attribution: None,
+                    input: None,
                     phase: None,
                     memory_citation: None,
                     delivery: None,
@@ -166,7 +168,6 @@ async fn blocked_copy_allows_overlay_exit_rejects_backlog_and_wakes_completion()
         RuntimeKeymap::defaults().pager,
         /*copy_on_select*/ false,
         /*mouse_scroll_speed*/ 1.0,
-        /*bidi_layout*/ false,
     );
     overlay
         .handle_event(

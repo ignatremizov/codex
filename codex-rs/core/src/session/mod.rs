@@ -295,9 +295,7 @@ mod observed_input;
 mod response_observation;
 pub(crate) use observed_input::ObservedTurnInputSubmission;
 mod agent_identity;
-#[cfg(test)]
-#[cfg(test)]
-mod reply_route_publication;
+mod messaging_context_publication;
 mod user_agent_publication;
 pub(crate) use agent_identity::AgentSessionOwnershipOverride;
 pub(crate) use response_observation::AgentResponseEvent;
@@ -317,6 +315,7 @@ mod mcp;
 mod mcp_prewarm;
 mod mcp_prompt;
 pub(crate) use mcp_prompt::is_mcp_use_input;
+mod agent_audit;
 mod agent_status_observation;
 mod developer_instruction_projection;
 mod mcp_refresh;
@@ -4322,8 +4321,8 @@ impl Session {
         }
         if let Some(prepared) = prepared {
             let prompt_receipt = if matches!(
-                boundary,
-                transcript_publication::ConversationBoundary::Prompt
+                &boundary,
+                transcript_publication::ConversationBoundary::Prompt { .. }
             ) {
                 self.take_queued_input_persistence(&turn_context.sub_id)
             } else {
@@ -4335,11 +4334,35 @@ impl Session {
                 .chain(prepared.rollout_items())
                 .collect();
             boundary.wrap_rollout(turn_context, &mut rollout);
-            let batch = self
+            let mut batch = self
                 .conversation_publication_batch(&turn_context.sub_id, rollout, &response_items)
                 .await;
+            let presentation = match boundary {
+                transcript_publication::ConversationBoundary::Prompt { presentation } => {
+                    presentation.map(|presentation| *presentation)
+                }
+                _ => None,
+            };
+            if let Some(item) = &presentation {
+                let completed_at_ms = crate::turn_timing::now_unix_timestamp_ms();
+                let event = Event {
+                    id: turn_context.sub_id.clone(),
+                    msg: EventMsg::ItemCompleted(codex_protocol::protocol::ItemCompletedEvent {
+                        content_token_count: None,
+                        thread_id: self.thread_id(),
+                        turn_id: turn_context.sub_id.clone(),
+                        item: item.clone(),
+                        started_at_ms: Some(completed_at_ms),
+                        completed_at_ms,
+                    }),
+                };
+                batch.rollout.push(RolloutItem::EventMsg(event.msg.clone()));
+                batch.events.push(event);
+            }
             let analytics = self.services.analytics_events_client.clone();
             let turn_id = turn_context.sub_id.clone();
+            let audit_control = self.services.local_agent_runtime.control(self.session_id());
+            let recipient = self.thread_id();
             let receiver = self.dispatch_history_publication_with_events(
                 permit,
                 batch,
@@ -4364,6 +4387,16 @@ impl Session {
                     // Settle only after the history writer installs the canonical prompt.
                     if let Some(receipt) = prompt_receipt {
                         let _ = receipt.send(Ok(()));
+                    }
+                    if let Some(item) = presentation {
+                        tokio::spawn(async move {
+                            if let Err(error) = audit_control
+                                .mirror_attributed_agent_input(recipient, &item)
+                                .await
+                            {
+                                tracing::warn!(%error, "failed to present accepted peer input");
+                            }
+                        });
                     }
                     through
                 },
@@ -4390,7 +4423,7 @@ impl Session {
             .await;
         if matches!(
             boundary,
-            transcript_publication::ConversationBoundary::Prompt
+            transcript_publication::ConversationBoundary::Prompt { .. }
         ) {
             self.settle_queued_input_persistence(&turn_context.sub_id, Ok(()));
         }

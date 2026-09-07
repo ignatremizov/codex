@@ -867,6 +867,8 @@ impl ThreadHistoryBuilder {
             memory_citation: payload.memory_citation.clone().map(Into::into),
             delivery: payload.delivery,
             questions: payload.questions.clone(),
+            attribution: None,
+            input: None,
         });
     }
 
@@ -2704,6 +2706,8 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             }
         );
         assert_eq!(
@@ -2741,6 +2745,8 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             }
         );
     }
@@ -3676,6 +3682,8 @@ mod tests {
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),
                 questions: Some(questions),
+                attribution: None,
+                input: None,
             }
         );
     }
@@ -3930,6 +3938,8 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             }
         );
 
@@ -3958,6 +3968,8 @@ mod tests {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             }
         );
     }
@@ -4051,6 +4063,8 @@ mod tests {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    attribution: None,
+                    input: None,
                 },
             ]
         );
@@ -4074,6 +4088,8 @@ mod tests {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    attribution: None,
+                    input: None,
                 },
             ]
         );
@@ -5149,6 +5165,8 @@ mod tests {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    attribution: None,
+                    input: None,
                     sub_agent_completion: None,
                 }),
                 started_at_ms: None,
@@ -6491,6 +6509,8 @@ mod tests {
                                     memory_citation: None,
                                     delivery: None,
                                     questions: None,
+                                    attribution: None,
+                                    input: None,
                                     sub_agent_completion: None,
                                 }),
                                 started_at_ms: None,
@@ -6503,6 +6523,7 @@ mod tests {
                     builder.handle_event_for_history_mode(&following_event, mode);
                     expected_active.items.push(ThreadItem {
                         payload: ThreadItemPayload::AgentMessage {
+                            moderation: None,
                             id: following_id.into(),
                             text: "Parent continues".into(),
                             inter_agent_source: None,
@@ -6510,6 +6531,8 @@ mod tests {
                             memory_citation: None,
                             delivery: None,
                             questions: None,
+                            attribution: None,
+                            input: None,
                         },
                         started_at_ms: None,
                         completed_at_ms: following_completed_at_ms,

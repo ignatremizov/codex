@@ -7,9 +7,13 @@ use codex_protocol::turn_input::TurnInput;
 #[derive(Clone)]
 pub(crate) enum AgentControlInput {
     User(Vec<UserInput>),
-    AttributedAgent {
-        content: Vec<UserInput>,
-        transcript: String,
+    ResolvedUser {
+        content: Vec<ResolvedUserInput>,
+        presentation: Vec<UserInput>,
+    },
+    AttributedAgentInput {
+        content: Vec<ResolvedUserInput>,
+        attribution: Box<codex_protocol::AgentInputAttribution>,
         presentation: Vec<UserInput>,
     },
 }
@@ -19,10 +23,22 @@ pub(crate) enum AgentControlInput {
 mod tests;
 
 impl AgentControlInput {
+    pub(super) fn resolved_user(content: Vec<ResolvedUserInput>) -> Self {
+        let presentation = content
+            .iter()
+            .map(ResolvedUserInput::to_user_input)
+            .collect();
+        Self::ResolvedUser {
+            content,
+            presentation,
+        }
+    }
+
     pub(crate) fn presentation(&self) -> &[UserInput] {
         match self {
             Self::User(input) => input,
-            Self::AttributedAgent { presentation, .. } => presentation,
+            Self::ResolvedUser { presentation, .. }
+            | Self::AttributedAgentInput { presentation, .. } => presentation,
         }
     }
 
@@ -32,13 +48,17 @@ impl AgentControlInput {
             Self::User(content) => Ok(TurnInputRequest::user_input(
                 resolve_client_inputs(content).await?,
             )),
-            Self::AttributedAgent {
+            Self::ResolvedUser { content, .. } => Ok(TurnInputRequest::user_input(content)),
+            Self::AttributedAgentInput {
                 content,
-                transcript,
-                ..
+                attribution,
+                presentation,
             } => Ok(TurnInputRequest::new(TurnInput::AgentInput {
-                content: resolve_client_inputs(content).await?,
-                presentation: AgentInputPresentation::Attributed(transcript),
+                content,
+                presentation: AgentInputPresentation::AttributedInput {
+                    attribution,
+                    input: presentation,
+                },
             })),
         }
     }

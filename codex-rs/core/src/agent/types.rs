@@ -37,6 +37,7 @@ pub enum SpawnProgramSource {
 
 #[derive(Clone, Debug, Default)]
 pub struct SpawnAgentOptions {
+    pub task: Option<String>,
     pub service_tier: Option<String>,
     pub request_country: codex_protocol::RequestCountry,
     pub response_observation: crate::agent::response_observation::ResponseObservationPolicy,
@@ -58,6 +59,13 @@ pub struct SpawnAgentOptions {
     pub cyber_access_program: Option<CyberAccessProgram>,
     /// Parent selections apply to the first turn and may need adapting to the child's model.
     pub cyber_access_program_source: SpawnProgramSource,
+}
+
+/// Trusted model-tool authorship captured before the child is allocated an identity.
+#[derive(Clone, Debug)]
+pub(crate) struct AgentModelInputOrigin {
+    pub(crate) sender: crate::agent::control::SessionPresentationId,
+    pub(crate) sender_turn_id: String,
 }
 
 /// Identity and status observed from a loaded agent, without a handle to its runtime.
