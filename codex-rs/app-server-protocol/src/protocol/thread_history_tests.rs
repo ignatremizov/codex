@@ -203,6 +203,8 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
                                 memory_citation: None,
                                 delivery: None,
                                 questions: None,
+                                attribution: None,
+                                input: None,
                                 sub_agent_completion: None,
                             }),
                             started_at_ms: None,
@@ -223,6 +225,8 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
                         memory_citation: None,
                         delivery: None,
                         questions: None,
+                        attribution: None,
+                        input: None,
                     },
                     started_at_ms: None,
                     completed_at_ms: following_completed_at_ms,
@@ -705,6 +709,8 @@ fn builds_multiple_turns_with_reasoning_items() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            attribution: None,
+            input: None,
         }
     );
     assert_eq!(
@@ -742,6 +748,8 @@ fn builds_multiple_turns_with_reasoning_items() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            attribution: None,
+            input: None,
         }
     );
 }
@@ -1564,6 +1572,8 @@ fn preserves_agent_message_phase_delivery_and_questions_in_history() {
             memory_citation: None,
             delivery: Some(AgentMessageDelivery::Async),
             questions: Some(questions),
+            attribution: None,
+            input: None,
         }
     );
 }
@@ -1774,6 +1784,8 @@ fn marks_turn_as_interrupted_when_aborted() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            attribution: None,
+            input: None,
         }
     );
 
@@ -1802,6 +1814,8 @@ fn marks_turn_as_interrupted_when_aborted() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            attribution: None,
+            input: None,
         }
     );
 }
@@ -1874,6 +1888,8 @@ fn drops_last_turns_on_thread_rollback() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             },
         ]
     );
@@ -1897,6 +1913,8 @@ fn drops_last_turns_on_thread_rollback() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
             },
         ]
     );
@@ -2701,6 +2719,8 @@ fn live_paginated_turn_releases_superseded_agent_text() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                attribution: None,
+                input: None,
                 sub_agent_completion: None,
             }),
             started_at_ms: None,

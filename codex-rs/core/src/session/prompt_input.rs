@@ -147,6 +147,17 @@ impl Session {
                 Some(TurnItem::UserMessage(item))
             }
             PromptInputKind::Agent {
+                presentation: AgentInputPresentation::AttributedInput { attribution, input },
+                ..
+            } => {
+                let mut item = AgentMessageItem::new(&[]);
+                item.id = new_attributed_agent_message_response_item_id().to_string();
+                item.attribution = Some(*attribution);
+                item.input = Some(input);
+                item.phase = Some(MessagePhase::Commentary);
+                Some(TurnItem::AgentMessage(item))
+            }
+            PromptInputKind::Agent {
                 presentation: AgentInputPresentation::Attributed(text),
                 ..
             } => {
@@ -162,6 +173,11 @@ impl Session {
                 (!visible.is_empty()).then(|| TurnItem::UserMessage(UserMessageItem::new(&visible)))
             }
         };
+        let attributed_presentation = turn_item
+            .as_ref()
+            .filter(|item| matches!(item, TurnItem::AgentMessage(message) if message.attribution.is_some()))
+            .cloned()
+            .map(Box::new);
         if let Err(error) = self
             .record_prepared_items(
                 turn_context,
@@ -172,7 +188,9 @@ impl Session {
                 (user_input_extension_data.is_some() && !input.is_empty())
                     .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
                 /*acknowledgement*/ None,
-                ConversationBoundary::Prompt,
+                ConversationBoundary::Prompt {
+                    presentation: attributed_presentation,
+                },
             )
             .await
         {
@@ -186,7 +204,9 @@ impl Session {
                 .analytics_events_client
                 .track_accepted_user_input(&turn_context.sub_id, metadata.used_dictation);
         }
-        if let Some(item) = turn_item {
+        if let Some(item) = turn_item
+            && !matches!(&item, TurnItem::AgentMessage(message) if message.attribution.is_some())
+        {
             self.emit_turn_item_started(turn_context, &item).await;
             self.emit_turn_item_completed_with_metadata(
                 turn_context,

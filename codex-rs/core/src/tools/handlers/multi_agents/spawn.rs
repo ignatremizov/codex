@@ -5,11 +5,13 @@ use crate::agent::child_config::SpawnConfigOptions;
 use crate::agent::child_config::SpawnConfigOrigin;
 use crate::agent::child_config::SpawnConfigVersion;
 use crate::agent::child_config::prepare_agent_spawn_config;
+use crate::agent::control::AgentModelInputOrigin;
 use crate::agent::control::render_input_preview;
 use crate::agent::exceeds_thread_spawn_depth_limit;
 use crate::agent::helper_daybreak::turn::explicit_program_for_spawn;
 use crate::agent::next_thread_spawn_depth;
 use crate::agent::response_observation::ResponseObservationPolicy;
+use crate::agent::role::DEFAULT_ROLE_NAME;
 use crate::agent::types::SpawnAgentForkMode;
 use crate::agent::types::SpawnAgentOptions;
 use crate::agent::types::SpawnProgramSource;
@@ -17,7 +19,6 @@ use crate::tools::handlers::multi_agents_spec::SpawnAgentToolOptions;
 use crate::tools::handlers::multi_agents_spec::create_spawn_agent_tool_v1;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolSpec;
-use codex_user_input::ResolvedUserInput;
 
 #[derive(Default)]
 pub(crate) struct Handler {
@@ -78,10 +79,9 @@ async fn handle_spawn_agent(
             "Agent depth limit reached. Solve the task yourself.".to_string(),
         ));
     }
-    let input_items: Vec<_> = input_items
-        .into_iter()
-        .map(ResolvedUserInput::from_client)
-        .collect();
+    let input_items = crate::codex_thread::resolve_client_inputs(input_items)
+        .await
+        .map_err(collab_spawn_error)?;
     let prompt = render_input_preview(&input_items);
     let fork_mode = args.fork_context.then_some(SpawnAgentForkMode::FullHistory);
     let prepared = prepare_agent_spawn_config(
@@ -123,51 +123,87 @@ async fn handle_spawn_agent(
         )
         .await;
     let config = prepared.config;
-    let result = session
-        .services
-        .agent_control
-        .spawn(SpawnRequest {
-            caller: session.thread_id,
-            config,
-            input: AgentInput::UserInput(input_items),
-            source: thread_spawn_source(
-                session.thread_id,
-                &turn.session_source,
-                child_depth,
-                prepared.role_name.as_deref(),
-                /*task_name*/ None,
-            )?,
-            options: SpawnAgentOptions {
-                service_tier: prepared.service_tier,
-                request_country: step_context.settings.request_country().clone(),
-                fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.to_string()),
-                fork_mode: fork_mode.clone(),
-                parent_thread_id: Some(session.thread_id),
-                parent_turn_id: Some(turn.sub_id.clone()),
-                root_turn_id: turn.turn_metadata_state.root_turn_id(),
-                inherited_client_metadata: turn.turn_metadata_state.client_metadata_for_child(),
-                turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
-                environments: Some(step_context.inherited_environments.clone()),
-                disabled_plugin_ids: Some(turn.disabled_plugin_ids.clone()),
-                multi_agent_v2_usage_hints: None,
-                response_observation: args.w,
-                cyber_access_program: explicit_program_for_spawn(turn),
-                cyber_access_program_source: SpawnProgramSource::ParentTurn,
-            },
-        })
-        .await
-        .map_err(|err| {
-            record_collab_spawn_failure(
-                &turn.session_telemetry,
-                turn.config.apps_mcp_product_sku.as_deref(),
-                &err,
-                &call_id,
-                &turn.sub_id,
-                fork_mode.as_ref(),
-                MultiAgentVersion::V1,
-            );
-            collab_spawn_error(err)
-        });
+    let source = thread_spawn_source(
+        session.thread_id,
+        &turn.session_source,
+        child_depth,
+        prepared.role_name.as_deref(),
+        /*task_name*/ None,
+    )?;
+    let options = SpawnAgentOptions {
+        task: args.task,
+        service_tier: prepared.service_tier,
+        request_country: step_context.settings.request_country().clone(),
+        fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.to_string()),
+        fork_mode: fork_mode.clone(),
+        parent_thread_id: Some(session.thread_id),
+        parent_turn_id: Some(turn.sub_id.clone()),
+        root_turn_id: turn.turn_metadata_state.root_turn_id(),
+        inherited_client_metadata: turn.turn_metadata_state.client_metadata_for_child(),
+        turn_trigger: turn.turn_metadata_state.current_turn_trigger(),
+        environments: Some(step_context.inherited_environments.clone()),
+        disabled_plugin_ids: Some(turn.disabled_plugin_ids.clone()),
+        multi_agent_v2_usage_hints: None,
+        response_observation: args.w,
+        cyber_access_program: explicit_program_for_spawn(turn),
+        cyber_access_program_source: SpawnProgramSource::ParentTurn,
+    };
+    let result = async {
+        match session
+            .services
+            .local_agent_runtime
+            .user_control(session.session_id())
+        {
+            Ok(control) => {
+                control
+                    .spawn_model_agent_with_metadata(
+                        config,
+                        input_items,
+                        Some(source),
+                        options,
+                        AgentModelInputOrigin {
+                            sender: session.presentation_id(),
+                            sender_turn_id: turn.sub_id.clone(),
+                        },
+                    )
+                    .await
+            }
+            Err(error)
+                if matches!(
+                    error.details(),
+                    codex_protocol::error::CodexErrorDetails::UnsupportedOperation(_)
+                ) =>
+            {
+                // A selected host owns its operation and attribution contract. Never route
+                // its spawn through the accompanying native bookkeeping runtime.
+                session
+                    .services
+                    .agent_control
+                    .spawn(SpawnRequest {
+                        caller: session.thread_id,
+                        config,
+                        input: AgentInput::UserInput(input_items),
+                        source,
+                        options,
+                    })
+                    .await
+            }
+            Err(error) => Err(error),
+        }
+    }
+    .await
+    .map_err(|err| {
+        record_collab_spawn_failure(
+            &turn.session_telemetry,
+            turn.config.apps_mcp_product_sku.as_deref(),
+            &err,
+            &call_id,
+            &turn.sub_id,
+            fork_mode.as_ref(),
+            MultiAgentVersion::V1,
+        );
+        collab_spawn_error(err)
+    });
     let (new_thread_id, status) = match &result {
         Ok((spawned_agent, _)) => {
             turn.session_telemetry.record_multi_agent_spawned(
@@ -267,6 +303,7 @@ impl CoreToolRuntime for Handler {
 
 #[derive(Debug, Deserialize)]
 struct SpawnAgentArgs {
+    task: Option<String>,
     message: Option<String>,
     items: Option<Vec<UserInput>>,
     agent_type: Option<String>,

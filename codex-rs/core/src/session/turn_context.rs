@@ -1480,6 +1480,15 @@ impl Session {
         } else {
             None
         };
+        // Native discovery is root-owned. A child role, absent root, or selected host
+        // controller must not activate the native sidecar's directory.
+        per_turn_config.list_agents_enabled = self
+            .services
+            .local_agent_runtime
+            .control(self.session_id())
+            .agent_directory_enabled(self.thread_id)
+            .await
+            .unwrap_or(false);
         let model_info = session_configuration
             .step_settings
             .resolve_model_info(

@@ -50,7 +50,9 @@ async fn ephemeral_spawn_delivers_only_the_requested_completion_context(
                     .features
                     .enable(Feature::MultiAgentV2)
                     .expect("V2 fixture should enable V2"),
-                MultiAgentVersion::Disabled => unreachable!("multi-agent fixture"),
+                MultiAgentVersion::Disabled | MultiAgentVersion::V3 => {
+                    unreachable!("V1/V2 fixture")
+                }
             };
         })
         .build_with_auto_env(&server)
@@ -59,6 +61,7 @@ async fn ephemeral_spawn_delivers_only_the_requested_completion_context(
     let spawned = test
         .codex
         .spawn_agent(UserAgentSpawnOptions {
+            task: None,
             role: None,
             model: None,
             reasoning_effort: None,

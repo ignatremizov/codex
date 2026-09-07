@@ -112,7 +112,10 @@ impl App {
                 return;
             }
         };
-        let target_thread_id = match self.resolve_agent_selector(app_server, &selector).await {
+        let target_thread_id = match self
+            .resolve_agent_selector(app_server, &selector, Some(source_thread_id))
+            .await
+        {
             Ok(thread_id) => thread_id,
             Err(message) => {
                 self.chat_widget.add_error_message(message);
@@ -222,7 +225,11 @@ impl App {
             return;
         }
         if let Err(error) = self
-            .ensure_agent_control_admission(prompt.source_thread_id, Some(target_thread_id))
+            .ensure_agent_control_admission(
+                app_server.backend_id(),
+                prompt.source_thread_id,
+                Some(target_thread_id),
+            )
             .await
         {
             self.chat_widget.add_error_message(error.to_string());
@@ -278,7 +285,11 @@ impl App {
             return;
         };
         if let Err(error) = self
-            .ensure_agent_control_admission(source_thread_id, Some(target_thread_id))
+            .ensure_agent_control_admission(
+                app_server.backend_id(),
+                source_thread_id,
+                Some(target_thread_id),
+            )
             .await
         {
             self.chat_widget.add_error_message(error.to_string());

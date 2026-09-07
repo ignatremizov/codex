@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios.rs
-assertion_line: 4337
 expression: "context_snapshot::format_request_history_snapshot(\"A realtime handoff consumes the exact sealed transcript referenced by its durable acceptance.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: A realtime handoff consumes the exact sealed transcript referenced by its durable acceptance.
@@ -25,7 +24,7 @@ Scenario: A realtime handoff consumes the exact sealed transcript referenced by 
     [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

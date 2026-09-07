@@ -251,6 +251,8 @@ async fn split_homes_support_backfill_listing_and_paginated_history() {
                     TurnItem::AgentMessage(AgentMessageItem {
                         moderation: None,
                         id: "agent-1".to_string(),
+                        attribution: None,
+                        input: None,
                         content: vec![AgentMessageContent::Text {
                             text: "done".to_string(),
                         }],
@@ -347,6 +349,8 @@ async fn paginated_live_append_materializes_turn_items_and_state() {
                     TurnItem::AgentMessage(AgentMessageItem {
                         moderation: None,
                         id: "agent-1".to_string(),
+                        attribution: None,
+                        input: None,
                         content: vec![AgentMessageContent::Text {
                             text: "done".to_string(),
                         }],
@@ -701,6 +705,8 @@ async fn paginated_realtime_items_materialize_separately_in_rollout_order() {
                     TurnItem::AgentMessage(AgentMessageItem {
                         moderation: None,
                         id: "agent-1".to_string(),
+                        attribution: None,
+                        input: None,
                         content: vec![AgentMessageContent::Text {
                             text: "Result".to_string(),
                         }],
@@ -3757,6 +3763,8 @@ fn agent_message(id: &str, phase: MessagePhase) -> TurnItem {
     TurnItem::AgentMessage(AgentMessageItem {
         moderation: None,
         id: id.to_string(),
+        attribution: None,
+        input: None,
         content: vec![AgentMessageContent::Text {
             text: id.to_string(),
         }],

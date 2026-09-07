@@ -233,6 +233,8 @@ fn context_compaction_item_emits_context_compacted_event() {
                 id: "message-1".to_string(),
                 text: "final answer".to_string(),
                 inter_agent_source: None,
+                attribution: None,
+                input: None,
                 phase: None,
                 memory_citation: None,
                 delivery: None,
@@ -437,6 +439,8 @@ fn unsupported_items_do_not_consume_synthetic_ids() {
             ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: "message-1".to_string(),
+                attribution: None,
+                input: None,
                 text: "hello".to_string(),
                 inter_agent_source: None,
                 phase: None,
@@ -1206,6 +1210,8 @@ fn agent_message_item_preserves_phase_and_updates_final_message() {
                     text: "hello".to_string(),
                     inter_agent_source: None,
                     phase,
+                    attribution: None,
+                    input: None,
                     memory_citation: None,
                     delivery: None,
                     questions: None,
@@ -1239,6 +1245,8 @@ fn agent_message_item_started_is_ignored() {
             ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: "msg-1".to_string(),
+                attribution: None,
+                input: None,
                 text: "hello".to_string(),
                 inter_agent_source: None,
                 phase: None,
@@ -1618,6 +1626,8 @@ fn turn_completion_recovers_final_message_from_turn_items() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
                     moderation: None,
                     id: "msg-1".to_string(),
+                    attribution: None,
+                    input: None,
                     text: "final answer".to_string(),
                     inter_agent_source: None,
                     phase: None,
@@ -1758,6 +1768,8 @@ fn turn_completion_overwrites_stale_final_message_from_turn_items() {
             ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: "msg-stale".to_string(),
+                attribution: None,
+                input: None,
                 text: "stale answer".to_string(),
                 inter_agent_source: None,
                 phase: None,
@@ -1781,6 +1793,8 @@ fn turn_completion_overwrites_stale_final_message_from_turn_items() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
                     moderation: None,
                     id: "msg-1".to_string(),
+                    attribution: None,
+                    input: None,
                     text: "final answer".to_string(),
                     inter_agent_source: None,
                     phase: None,
@@ -1827,6 +1841,8 @@ fn check_streamed_final_message(items: Vec<ThreadItem>) {
             ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: "msg-streamed".to_string(),
+                attribution: None,
+                input: None,
                 text: "streamed answer".to_string(),
                 inter_agent_source: None,
                 phase: None,
@@ -1880,6 +1896,8 @@ fn failed_turn_clears_stale_final_message() {
             ThreadItemPayload::AgentMessage {
                 moderation: None,
                 id: "msg-1".to_string(),
+                attribution: None,
+                input: None,
                 text: "partial answer".to_string(),
                 inter_agent_source: None,
                 phase: None,

@@ -2227,6 +2227,8 @@ env_key = "TEST_CATALOG_KEY""#
             memory_citation: None,
             delivery: None,
             questions: None,
+            attribution: None,
+            input: None,
         })
     );
 

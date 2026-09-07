@@ -2,6 +2,7 @@
 
 use super::AgentControlHarness;
 use crate::agent::AgentStatus;
+use crate::agent::control::AgentControlInput;
 use crate::agent::control::AgentInputTarget;
 use crate::agent::control::ResumeUserInputAdmission;
 use crate::agent::control::SessionPresentationId;
@@ -116,6 +117,7 @@ async fn cancelled_user_operation_keeps_shutdown_pending_until_lifecycle_release
                     AgentInputTarget::Current(target),
                     Vec::new(),
                     Default::default(),
+                    observer,
                     policy,
                 )
                 .await
@@ -210,16 +212,15 @@ async fn tree_shutdown_cancels_pending_queue_without_waiting_for_target_completi
     let accepted = control
         .queue_input_observing_response(QueuedInputObservationParams {
             target: AgentInputTarget::Exact(child.session.presentation_id()),
-            input: vec![codex_protocol::user_input::UserInput::Text {
+            input: AgentControlInput::User(vec![codex_protocol::user_input::UserInput::Text {
                 text: "pending work must not delay shutdown".to_string(),
                 text_elements: Vec::new(),
-            }],
+            }]),
             start_options: Default::default(),
             observer: root.session.presentation_id(),
             response_observation: ResponseObservationPolicy::from_turn_parts(
                 /*commentary*/ false,
                 FinalResponseObservation::Passive,
-                /*target_messages*/ false,
                 /*queue_input*/ true,
             ),
             task_preview: None,

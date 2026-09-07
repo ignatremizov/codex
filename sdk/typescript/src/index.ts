@@ -16,6 +16,7 @@ export type {
   ThreadItem,
   AgentMessageItem,
   MessagePhase,
+  AgentInputItem,
   ReasoningItem,
   CommandExecutionItem,
   FileChangeItem,
