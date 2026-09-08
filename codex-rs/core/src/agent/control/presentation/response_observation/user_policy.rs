@@ -39,7 +39,6 @@ impl LocalAgentControl {
         Some(ResponseObservationPolicy::from_turn_parts(
             !pending.commentary_admissions.is_empty(),
             pending.final_response,
-            pending.target_messages,
             pending.queue_delivery,
         ))
     }

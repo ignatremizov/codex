@@ -11,6 +11,7 @@ use crate::hook_runtime::run_post_tool_use_hooks;
 use crate::hook_runtime::run_pre_tool_use_hooks;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
+use crate::session::mailbox::MailboxConsumption;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::AbortedToolOutput;
@@ -65,6 +66,10 @@ pub(crate) type ToolTelemetryTags = Vec<(&'static str, String)>;
 pub use codex_tools::ToolExecutor;
 pub use codex_tools::ToolExposure;
 
+/// Tool execution result carrying an optional mailbox effect for the ordered recorder.
+pub(crate) type MailboxToolResult =
+    Result<(Box<dyn ToolOutput>, Option<MailboxConsumption>), FunctionCallError>;
+
 /// Typed runtime contract for locally executed tools.
 ///
 /// Implementers provide the shared `ToolExecutor` behavior plus optional
@@ -78,6 +83,14 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
     /// Marks V2 communication runtimes independently of their exposed namespace.
     fn is_agent_message_tool(&self) -> bool {
         false
+    }
+
+    /// Carries ordered context effects to the direct result recorder, never nested execution.
+    fn handle_with_mailbox_operation(
+        &self,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'_, MailboxToolResult> {
+        Box::pin(async move { self.handle(invocation).await.map(|output| (output, None)) })
     }
 
     /// Whether this built-in control tool needs a structured tool-call event.
@@ -314,9 +327,25 @@ pub(crate) struct AnyToolResult {
     pub(crate) payload: ToolPayload,
     pub(crate) result: Box<dyn ToolOutput>,
     pub(crate) post_tool_use_payload: Option<PostToolUsePayload>,
+    pub(crate) mailbox_operation: Option<MailboxConsumption>,
+}
+
+/// An accepted direct result and the context effect ordered immediately after it.
+#[derive(Debug)]
+pub(crate) struct DirectToolResult {
+    pub(crate) response: ResponseItemEnvelope,
+    pub(crate) mailbox_operation: Option<MailboxConsumption>,
 }
 
 impl AnyToolResult {
+    pub(crate) fn into_direct_result(mut self, file_backed_tool_audio: bool) -> DirectToolResult {
+        let mailbox_operation = self.mailbox_operation.take();
+        DirectToolResult {
+            response: self.into_response(file_backed_tool_audio),
+            mailbox_operation,
+        }
+    }
+
     pub(crate) fn into_response(self, file_backed_tool_audio: bool) -> ResponseItemEnvelope {
         let Self {
             call_id,
@@ -1023,6 +1052,7 @@ impl ToolRegistry {
                     message: format!("aborted before handler start: {reason}"),
                 }),
                 post_tool_use_payload: None,
+                mailbox_operation: None,
             };
             dispatch_trace.record_result(&invocation, &result, ExecutionStatus::Aborted);
             notify_tool_finish_if_unclaimed(
@@ -1221,7 +1251,9 @@ async fn handle_any_tool(
     if let Some(state) = call_state {
         let _ = state.handler_started_at.set(Instant::now());
     }
-    let output = tool.handle(invocation.clone()).await?;
+    let (output, mailbox_operation) = tool
+        .handle_with_mailbox_operation(invocation.clone())
+        .await?;
     let post_tool_use_payload =
         CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
     let result = AnyToolResult {
@@ -1229,6 +1261,7 @@ async fn handle_any_tool(
         payload,
         result: output,
         post_tool_use_payload,
+        mailbox_operation,
     };
     super::user_messaging::capture_delivery(
         &result,

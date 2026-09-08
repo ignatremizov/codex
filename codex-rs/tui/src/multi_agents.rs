@@ -34,6 +34,11 @@ use std::collections::HashSet;
 
 mod background_commentary;
 mod background_completion;
+mod mailbox_send;
+
+#[cfg(test)]
+#[path = "multi_agents/task_path_tests.rs"]
+mod task_path_tests;
 
 pub(crate) use background_commentary::background_commentary_history_cell_from_agent_message;
 pub(crate) use background_completion::background_completion_history_cell_from_agent_message;
@@ -78,12 +83,23 @@ pub(crate) struct SubAgentActivityDisplay {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AgentMetadata {
+    /// Canonical task path supplied by durable agent aliases or lifecycle history.
+    pub(crate) task_path: AgentTaskPath,
     /// Human-friendly nickname shown in rendered tool-call rows.
     pub(crate) agent_nickname: Option<String>,
     /// Agent type shown in brackets when present, for example `worker`.
     pub(crate) agent_role: Option<String>,
     /// Known model settings captured when this agent was spawned.
     pub(crate) spawn_request: Option<SpawnRequestSummary>,
+}
+
+/// Cached task-path knowledge; missing legacy metadata cannot erase an authoritative value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AgentTaskPath {
+    #[default]
+    Unknown,
+    /// `None` is an explicit clear from an alias or lifecycle path mapping.
+    Known(Option<String>),
 }
 
 impl AgentMetadata {
@@ -97,6 +113,7 @@ impl AgentMetadata {
 
 #[derive(Clone, Copy)]
 struct AgentLabel<'a> {
+    task_path: Option<&'a str>,
     thread_id: Option<ThreadId>,
     nickname: Option<&'a str>,
     role: Option<&'a str>,
@@ -264,6 +281,7 @@ fn render_tool_call(
         wake_on_completion,
         target_messages,
         queue_input,
+        mailbox_input,
         receiver_thread_ids,
         prompt,
         agents_states,
@@ -310,6 +328,15 @@ fn render_tool_call(
                 return None;
             }
             first_receiver.map(|receiver_thread_id| {
+                if *mailbox_input == Some(true) {
+                    return mailbox_send::history_cell(
+                        receiver_thread_id,
+                        status.clone(),
+                        prompt,
+                        agent_prompt_preview_lines,
+                        &mut agent_metadata,
+                    );
+                }
                 interaction_end(
                     receiver_thread_id,
                     status.clone(),
@@ -628,6 +655,7 @@ fn title_with_agent(
         .line
         .spans
         .extend(spawn_request_spans(spawn_request.or(agent.spawn_request)));
+    append_task_path(&mut title, agent.task_path);
     title
 }
 
@@ -711,6 +739,10 @@ pub(crate) fn parse_thread_id(thread_id: &str) -> Option<ThreadId> {
 
 fn agent_label(thread_id: ThreadId, metadata: &AgentMetadata) -> AgentLabel<'_> {
     AgentLabel {
+        task_path: match &metadata.task_path {
+            AgentTaskPath::Unknown => None,
+            AgentTaskPath::Known(task_path) => task_path.as_deref(),
+        },
         thread_id: Some(thread_id),
         nickname: metadata.nickname(),
         role: metadata.agent_role.as_deref(),
@@ -724,7 +756,42 @@ fn agent_label_line(agent: AgentLabel<'_>) -> HyperlinkLine {
     line.line
         .spans
         .extend(spawn_request_spans(agent.spawn_request));
+    append_task_path(&mut line, agent.task_path);
     line
+}
+
+fn append_task_path(line: &mut HyperlinkLine, task_path: Option<&str>) {
+    if let Some(task_path) = task_path.map(str::trim).filter(|path| !path.is_empty()) {
+        line.line.push_span(format!(" {task_path}").dim());
+    }
+}
+
+fn agent_label_plain(agent: AgentLabel<'_>) -> String {
+    let nickname = agent
+        .nickname
+        .map(str::trim)
+        .filter(|nickname| !nickname.is_empty());
+    let role = agent.role.map(str::trim).filter(|role| !role.is_empty());
+    let mut label = match (nickname, role, agent.thread_id) {
+        (Some(nickname), Some(role), _) => format!("{nickname} [{role}]"),
+        (Some(nickname), None, _) => nickname.to_string(),
+        (None, Some(role), _) => format!("[{role}]"),
+        (None, None, Some(thread_id)) => thread_id.to_string(),
+        (None, None, None) => "agent".to_string(),
+    };
+    if let Some(settings) = spawn_request_label(agent.spawn_request) {
+        label.push(' ');
+        label.push_str(&settings);
+    }
+    if let Some(task_path) = agent
+        .task_path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        label.push(' ');
+        label.push_str(task_path);
+    }
+    label
 }
 
 fn append_agent(line: &mut HyperlinkLine, agent: AgentLabel<'_>) {
@@ -748,7 +815,7 @@ fn append_agent(line: &mut HyperlinkLine, agent: AgentLabel<'_>) {
 
 fn spawn_request_spans(spawn_request: Option<&SpawnRequestSummary>) -> Vec<Span<'static>> {
     spawn_request_label(spawn_request)
-        .map(|details| vec![Span::from(" ").dim(), Span::from(details).magenta()])
+        .map(|details| vec![Span::from(" ").dim(), details.dim()])
         .unwrap_or_default()
 }
 
@@ -911,7 +978,6 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
-    use ratatui::style::Color;
     use ratatui::style::Modifier;
     use std::collections::HashMap;
 
@@ -1009,6 +1075,7 @@ mod tests {
                 wake_on_completion: Some(true),
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1036,6 +1103,7 @@ mod tests {
                 wake_on_completion: Some(false),
                 target_messages: Some(true),
                 queue_input: Some(true),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1063,6 +1131,7 @@ mod tests {
                 wake_on_completion: None,
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1090,6 +1159,7 @@ mod tests {
                 wake_on_completion: None,
                 target_messages: None,
                 queue_input: None,
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1114,6 +1184,7 @@ mod tests {
                 wake_on_completion: None,
                 target_messages: None,
                 queue_input: None,
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string(), bob_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1154,6 +1225,7 @@ mod tests {
                 wake_on_completion: Some(false),
                 target_messages: Some(false),
                 queue_input: Some(true),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1181,6 +1253,7 @@ mod tests {
                 wake_on_completion: None,
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1216,6 +1289,7 @@ mod tests {
                     wake_on_completion: None,
                     target_messages: None,
                     queue_input: None,
+                    mailbox_input: None,
                     sender_thread_id: sender_thread_id.to_string(),
                     receiver_thread_ids: Vec::new(),
                     receiver_agents: Vec::new(),
@@ -1283,6 +1357,7 @@ mod tests {
             wake_on_completion: None,
             target_messages: None,
             queue_input: None,
+            mailbox_input: None,
             sender_thread_id: sender_thread_id.to_string(),
             receiver_thread_ids: vec![robie_id.to_string()],
             receiver_agents: Vec::new(),
@@ -1351,6 +1426,7 @@ mod tests {
             wake_on_completion: Some(false),
             target_messages: Some(false),
             queue_input: Some(false),
+            mailbox_input: None,
             sender_thread_id: sender_thread_id.to_string(),
             receiver_thread_ids: vec![robie_id.to_string()],
             receiver_agents: Vec::new(),
@@ -1418,6 +1494,7 @@ mod tests {
                 wake_on_completion: Some(false),
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1445,6 +1522,7 @@ mod tests {
                 wake_on_completion: None,
                 target_messages: None,
                 queue_input: None,
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1557,6 +1635,7 @@ mod tests {
                 wake_on_completion: Some(false),
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1578,13 +1657,17 @@ mod tests {
         let lines = cell.display_lines(/*width*/ 200);
         let title = &lines[0];
         assert_eq!(title.spans[2].content.as_ref(), "Robie");
-        assert_eq!(title.spans[2].style.fg, Some(accent_color()));
+        assert_eq!(
+            title.spans[2].style.fg,
+            Some(crate::agent_color::nickname_color("Robie"))
+        );
         assert!(title.spans[2].style.add_modifier.contains(Modifier::BOLD));
         assert_eq!(title.spans[4].content.as_ref(), "[explorer]");
         assert_eq!(title.spans[4].style.fg, None);
-        assert!(!title.spans[4].style.add_modifier.contains(Modifier::DIM));
+        assert!(title.spans[4].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(title.spans[6].content.as_ref(), "(gpt-5 high)");
-        assert_eq!(title.spans[6].style.fg, Some(Color::Magenta));
+        assert_eq!(title.spans[6].style.fg, None);
+        assert!(title.spans[6].style.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -1615,6 +1698,7 @@ mod tests {
                 wake_on_completion: Some(true),
                 target_messages: Some(false),
                 queue_input: Some(false),
+                mailbox_input: None,
                 sender_thread_id: sender_thread_id.to_string(),
                 receiver_thread_ids: vec![robie_id.to_string()],
                 receiver_agents: Vec::new(),
@@ -1651,6 +1735,7 @@ mod tests {
     ) -> AgentMetadata {
         if thread_id == robie_id {
             AgentMetadata {
+                task_path: AgentTaskPath::Unknown,
                 agent_nickname: Some("Robie".to_string()),
                 agent_role: Some("explorer".to_string()),
                 spawn_request: Some(SpawnRequestSummary {
@@ -1660,6 +1745,7 @@ mod tests {
             }
         } else if thread_id == bob_id {
             AgentMetadata {
+                task_path: AgentTaskPath::Unknown,
                 agent_nickname: Some("Bob".to_string()),
                 agent_role: Some("worker".to_string()),
                 spawn_request: Some(SpawnRequestSummary {

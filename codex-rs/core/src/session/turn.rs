@@ -96,7 +96,6 @@ use codex_features::Feature;
 use codex_file_system::EnvironmentAccess;
 use codex_file_system::FindUpErrorPolicy;
 use codex_file_system::find_nearest_ancestor_with_markers;
-use codex_history::ResponseItemEnvelope;
 use codex_hooks::SamplingKind;
 use codex_login::CodexAuth;
 use codex_model_provider::RemoteCompactionSupport;
@@ -1009,7 +1008,6 @@ pub(crate) async fn run_turn(
                         if (foreground_due || candidate.is_some())
                             && let Err(err) = run_auto_compact(
                                 &sess,
-                                Arc::clone(&step_context),
                                 Arc::clone(&step_context),
                                 &mut client_session,
                                 AutoCompactRun {
@@ -3314,32 +3312,45 @@ async fn handle_assistant_item_done_in_plan_mode(
 
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
-    in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
+    in_flight: &mut (impl Stream<Item = CodexResult<crate::tools::registry::DirectToolResult>> + Unpin),
     sess: Arc<Session>,
     step_context: &StepContext,
-) {
+) -> CodexResult<()> {
     let turn_context = &step_context.turn;
     while let Some(res) = in_flight.next().await {
         match res {
-            Ok(envelope) => {
+            Ok(result) => {
+                let envelope = result.response;
                 mark_thread_memory_mode_polluted_if_external_context(
                     sess.as_ref(),
                     turn_context.as_ref(),
                     &envelope.item,
                 )
                 .await;
-                sess.record_annotated_conversation_items(
-                    turn_context,
-                    &step_context.settings.model_info,
-                    vec![envelope],
-                )
-                .await;
+                if let Some(operation) = result.mailbox_operation {
+                    sess.commit_mailbox_consumption(
+                        Arc::clone(turn_context),
+                        &step_context.settings.model_info,
+                        envelope,
+                        operation,
+                    ).await.map_err(|error| CodexErr::Fatal(format!(
+                        "mailbox delivery commit is uncertain; stopping before sampling: {error}"
+                    )))?;
+                } else {
+                    sess.record_annotated_conversation_items(
+                        turn_context,
+                        &step_context.settings.model_info,
+                        vec![envelope],
+                    )
+                    .await;
+                }
             }
             Err(err) => {
                 error_or_panic(format!("in-flight tool future failed during drain: {err}"));
             }
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4267,7 +4278,7 @@ async fn try_run_sampling_request(
             turn.id = %turn_context.sub_id,
         );
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
-        drain_in_flight(&mut outputs, Arc::clone(&sess), &step_context).await;
+        drain_in_flight(&mut outputs, Arc::clone(&sess), &step_context).await?;
     }
 
     if should_emit_token_count {

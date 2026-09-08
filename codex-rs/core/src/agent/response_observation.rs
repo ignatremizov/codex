@@ -46,6 +46,12 @@ impl ResponseObservationPolicy {
         self.final_response
     }
 
+    // Historical observation readers can still carry legacy reply-route metadata.
+    // New response policies never authorize an input route.
+    pub(crate) fn target_messages(self) -> bool {
+        false
+    }
+
     /// Whether input and final delivery use their respective next-turn queues.
     pub(crate) fn queue_input(self) -> bool {
         self.queue_input
