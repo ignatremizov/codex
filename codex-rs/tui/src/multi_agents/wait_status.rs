@@ -45,18 +45,3 @@ pub(crate) fn wait_status_summary(
         details_max_lines,
     }
 }
-
-fn agent_label_plain(agent: AgentLabel<'_>) -> String {
-    let nickname = agent
-        .nickname
-        .map(str::trim)
-        .filter(|nickname| !nickname.is_empty());
-    let role = agent.role.map(str::trim).filter(|role| !role.is_empty());
-    match (nickname, role, agent.thread_id) {
-        (Some(nickname), Some(role), _) => format!("{nickname} [{role}]"),
-        (Some(nickname), None, _) => nickname.to_string(),
-        (None, Some(role), _) => format!("[{role}]"),
-        (None, None, Some(thread_id)) => thread_id.to_string(),
-        (None, None, None) => "agent".to_string(),
-    }
-}

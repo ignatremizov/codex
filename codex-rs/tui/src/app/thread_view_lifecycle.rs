@@ -464,6 +464,9 @@ impl App {
             chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
         } else if same_backend {
             for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
+                if let Some(alias) = self.threads.agent_navigation.alias(thread_id) {
+                    chat_widget.set_collab_agent_task_path(thread_id, alias.task_path.clone());
+                }
                 if self.primary_thread_id == Some(thread_id) {
                     continue;
                 }

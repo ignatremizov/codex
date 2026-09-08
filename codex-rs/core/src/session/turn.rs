@@ -1017,7 +1017,6 @@ pub(crate) async fn run_turn(
                             && let Err(err) = run_auto_compact(
                                 &sess,
                                 Arc::clone(&step_context),
-                                Arc::clone(&step_context),
                                 &mut client_session,
                                 AutoCompactRun {
                                     reason: CompactionReason::ContextLimit,
@@ -3427,29 +3426,42 @@ async fn handle_assistant_item_done_in_plan_mode(
 
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
-    in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
+    in_flight: &mut (impl Stream<Item = CodexResult<crate::tools::registry::DirectToolResult>> + Unpin),
     sess: Arc<Session>,
     step_context: &StepContext,
     tool_cancellation: &CancellationToken,
-) {
+) -> CodexResult<()> {
     let turn_context = &step_context.turn;
     while let Some(res) = in_flight.next().await {
         match res {
-            Ok(envelope) => {
+            Ok(result) => {
+                let envelope = result.response;
                 mark_thread_memory_mode_polluted_if_external_context(
                     sess.as_ref(),
                     turn_context.as_ref(),
                     &envelope.item,
                 )
                 .await;
-                sess.record_step_items(step_context, vec![envelope], tool_cancellation)
-                    .await;
+                if let Some(operation) = result.mailbox_operation {
+                    sess.commit_mailbox_consumption(
+                        Arc::clone(turn_context),
+                        &step_context.settings.model_info,
+                        envelope,
+                        operation,
+                    ).await.map_err(|error| CodexErr::Fatal(format!(
+                        "mailbox delivery commit is uncertain; stopping before sampling: {error}"
+                    )))?;
+                } else {
+                    sess.record_step_items(step_context, vec![envelope], tool_cancellation)
+                        .await;
+                }
             }
             Err(err) => {
                 error_or_panic(format!("in-flight tool future failed during drain: {err}"));
             }
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4408,7 +4420,7 @@ async fn try_run_sampling_request(
             &step_context,
             tool_cancellation,
         )
-        .await;
+        .await?;
     }
 
     if should_emit_token_count {

@@ -4,9 +4,14 @@ use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::AgentInputTarget;
 use crate::agent::control::QueuedInputObservationParams;
 use crate::agent::control::render_client_input_preview;
+use crate::agent::response_observation::FinalResponseObservation;
 use crate::agent::response_observation::ResponseObservationPolicy;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
+use codex_protocol::WakeEventFinalDelivery;
+use codex_protocol::WakeEventFlags;
+use codex_protocol::WakeEventSurface;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_tools::ToolSpec;
 
@@ -23,7 +28,7 @@ impl ToolExecutor<ToolInvocation> for Handler {
 
     fn search_info(&self) -> Option<ToolSearchInfo> {
         multi_agent_tool_search_info(
-            "send_input send message existing agent subagent follow up interrupt redirect queue target",
+            "send_input send message existing agent subagent follow up interrupt redirect queue mailbox target",
             self.spec(),
         )
     }
@@ -48,7 +53,34 @@ impl Handler {
         let arguments = function_arguments(payload)?;
         let args: SendInputArgs = parse_arguments(&arguments)?;
         let input_items = parse_collab_input(args.message, args.items)?;
-        let receiver_thread_id = resolve_controlled_v1_agent_target(&session, &args.target).await?;
+        let mailbox = matches!(args.w, SendInputMode::Mailbox);
+        if mailbox && args.interrupt {
+            return Err(FunctionCallError::RespondToModel(
+                "mailbox input cannot interrupt a receiver; omit interrupt when using w:z"
+                    .to_string(),
+            ));
+        }
+        if mailbox && turn.multi_agent_version != MultiAgentVersion::V1 {
+            return Err(FunctionCallError::RespondToModel(
+                "mailbox input is only supported by V1 send_input".to_string(),
+            ));
+        }
+        let response_observation = match args.w {
+            SendInputMode::Response(policy) => policy,
+            SendInputMode::Mailbox => ResponseObservationPolicy::from_parts(
+                /*commentary*/ false,
+                FinalResponseObservation::None,
+            ),
+        };
+        let receiver_thread_id = if mailbox {
+            // Resolve identity only: mailbox acceptance must not load or adopt a runtime.
+            match ThreadId::from_string(args.target.strip_prefix("id:").unwrap_or(&args.target)) {
+                Ok(receiver) => receiver,
+                Err(_) => resolve_controlled_v1_agent_target(&session, &args.target).await?,
+            }
+        } else {
+            resolve_controlled_v1_agent_target(&session, &args.target).await?
+        };
         if receiver_thread_id == session.thread_id {
             return Err(FunctionCallError::RespondToModel(
                 "an agent cannot send input to itself; continue the current turn directly"
@@ -61,11 +93,14 @@ impl Handler {
             .local_agent_runtime
             .control(session.session_id());
         let receiver_agent = local_agent_control.get_agent_metadata(receiver_thread_id);
-        local_agent_control
-            .ensure_agent_in_session(receiver_thread_id)
-            .await
-            .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-        let residency_pin = if receiver_agent.is_some()
+        if !mailbox {
+            local_agent_control
+                .ensure_agent_in_session(receiver_thread_id)
+                .await
+                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+        }
+        let residency_pin = if !mailbox
+            && receiver_agent.is_some()
             && session.multi_agent_version() == Some(MultiAgentVersion::V2)
         {
             let resume_config = build_agent_resume_config(turn.as_ref())
@@ -77,34 +112,40 @@ impl Handler {
         } else {
             None
         };
-        let thread = local_agent_control
-            .owned_live_thread(receiver_thread_id)
-            .await
-            .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+        let thread = if mailbox {
+            None
+        } else {
+            Some(
+                local_agent_control
+                    .owned_live_thread(receiver_thread_id)
+                    .await
+                    .map_err(|err| collab_agent_error(receiver_thread_id, err))?,
+            )
+        };
         let receiver_agent = local_agent_control
             .get_agent_metadata(receiver_thread_id)
             .unwrap_or_default();
-        let sends_to_descendant = session
-            .services
-            .local_agent_runtime
-            .list_live_agent_subtree_thread_ids(session.thread_id)
-            .await
-            .map_err(|err| collab_agent_error(receiver_thread_id, err))?
-            .contains(&receiver_thread_id);
+        let sends_to_descendant = !mailbox
+            && local_agent_control
+                .is_live_agent_descendant(session.thread_id, receiver_thread_id)
+                .await
+                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
         if args.interrupt && !sends_to_descendant {
             return Err(FunctionCallError::RespondToModel(
                 "an agent reply route authorizes input, not interruption of its parent or peer"
                     .to_string(),
             ));
         }
-        local_agent_control
-            .ensure_scoped_reply_route_supported(&thread, args.w)
-            .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-        if args.interrupt {
+        if let Some(thread) = &thread {
             local_agent_control
-                .interrupt_thread(&thread, Op::Interrupt)
-                .await
+                .ensure_scoped_reply_route_supported(thread, response_observation)
                 .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+            if args.interrupt {
+                local_agent_control
+                    .interrupt_thread(thread, Op::Interrupt)
+                    .await
+                    .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+            }
         }
         session
             .emit_turn_item_started(
@@ -113,10 +154,11 @@ impl Handler {
                     id: call_id.to_string(),
                     tool: CollabAgentTool::SendInput,
                     status: CollabAgentToolCallStatus::InProgress,
-                    observe_commentary: Some(args.w.commentary()),
-                    wake_on_completion: args.w.wake_on_completion_item_value(),
-                    target_messages: Some(args.w.target_messages()),
-                    queue_input: Some(args.w.queue_input()),
+                    observe_commentary: Some(response_observation.commentary()),
+                    wake_on_completion: response_observation.wake_on_completion_item_value(),
+                    target_messages: Some(false),
+                    queue_input: Some(response_observation.queue_input()),
+                    mailbox_input: mailbox.then_some(true),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
@@ -136,8 +178,24 @@ impl Handler {
             cyber_access_program: turn.cyber_access_program,
             ..Default::default()
         };
-        let target = AgentInputTarget::Exact(thread.session.presentation_id());
         let result = async {
+            let Some(thread) = &thread else {
+                // Acceptance may hint a loaded receiver's inventory scheduler; this tool
+                // does not admit a payload-bearing turn or deliver the payload to its model.
+                return local_agent_control
+                    .accept_mailbox_agent_input(
+                        session.presentation_id(),
+                        &turn.sub_id,
+                        &call_id,
+                        receiver_thread_id,
+                        input_items,
+                    )
+                    .await
+                    .map(|accepted| SendInputResult {
+                        submission_id: accepted.id,
+                    });
+            };
+            let target = AgentInputTarget::Exact(thread.session.presentation_id());
             if sends_to_descendant {
                 let input = local_agent_control
                     .attribute_model_input(
@@ -147,14 +205,14 @@ impl Handler {
                         input_items,
                     )
                     .await?;
-                if args.w.queue_input() {
+                if response_observation.queue_input() {
                     local_agent_control
                         .queue_input_observing_response(QueuedInputObservationParams {
                             target,
                             input,
                             start_options,
                             observer: session.presentation_id(),
-                            response_observation: args.w,
+                            response_observation,
                             task_preview: None,
                             authored_selector: None,
                         })
@@ -169,13 +227,13 @@ impl Handler {
                             input,
                             start_options,
                             session.presentation_id(),
-                            args.w,
+                            response_observation,
                         )
                         .await
                         .and_then(|submission| submission.into_strict_result())
                         .map(|submission_id| SendInputResult { submission_id })
                 }
-            } else if args.w.queue_input() {
+            } else if response_observation.queue_input() {
                 local_agent_control
                     .queue_scoped_agent_input_observing_response(
                         session.presentation_id(),
@@ -183,7 +241,7 @@ impl Handler {
                         target,
                         input_items,
                         start_options,
-                        args.w,
+                        response_observation,
                     )
                     .await
                     .map(|submission| SendInputResult {
@@ -197,25 +255,28 @@ impl Handler {
                         target,
                         input_items,
                         start_options,
-                        args.w,
+                        response_observation,
                     )
                     .await
                     .map(|submission_id| SendInputResult { submission_id })
             }
         }
         .await;
-        let status = if result.as_ref().is_err_and(|err| {
-            matches!(
-                err.details(),
-                CodexErrorDetails::ThreadNotFound(_) | CodexErrorDetails::InternalAgentDied
-            )
-        }) {
-            AgentStatus::NotFound
-        } else {
+        let status = if let Some(thread) = &thread
+            && !result.as_ref().is_err_and(|err| {
+                matches!(
+                    err.details(),
+                    CodexErrorDetails::ThreadNotFound(_) | CodexErrorDetails::InternalAgentDied
+                )
+            }) {
             thread.agent_status().await
+        } else {
+            AgentStatus::NotFound
         };
         drop(residency_pin);
-        let tool_call_status = if result.is_ok() {
+        let tool_call_status = if result.is_ok() && mailbox {
+            CollabAgentToolCallStatus::Completed
+        } else if result.is_ok() {
             collab_tool_call_status(&status, Some(receiver_thread_id))
         } else {
             CollabAgentToolCallStatus::Failed
@@ -227,28 +288,39 @@ impl Handler {
                     id: call_id.into(),
                     tool: CollabAgentTool::SendInput,
                     status: tool_call_status,
-                    observe_commentary: Some(args.w.commentary()),
-                    wake_on_completion: args.w.wake_on_completion_item_value(),
-                    target_messages: Some(args.w.target_messages()),
-                    queue_input: Some(args.w.queue_input()),
+                    observe_commentary: Some(response_observation.commentary()),
+                    wake_on_completion: response_observation.wake_on_completion_item_value(),
+                    target_messages: Some(false),
+                    queue_input: Some(response_observation.queue_input()),
+                    mailbox_input: mailbox.then_some(true),
                     deadline_at_ms: None,
                     sender_thread_id: session.thread_id,
                     receiver_thread_ids: vec![receiver_thread_id],
                     receiver_agents: vec![CollabAgentRef {
                         thread_id: receiver_thread_id,
+                        task_path: None,
                         agent_nickname: receiver_agent.agent_nickname,
                         agent_role: receiver_agent.agent_role,
                     }],
                     prompt: Some(prompt),
                     model: None,
                     reasoning_effort: None,
-                    agents_states: [(receiver_thread_id, status)].into_iter().collect(),
+                    agents_states: if mailbox {
+                        // Successful deposit says nothing about execution or model visibility.
+                        Default::default()
+                    } else {
+                        [(receiver_thread_id, status)].into_iter().collect()
+                    },
                     completion_presentation_agent_ids: None,
                 }),
             )
             .await;
         Ok(boxed_tool_output(result.map_err(|err| {
-            collab_agent_error(receiver_thread_id, err)
+            if mailbox && let CodexErrorDetails::UnsupportedOperation(message) = err.details() {
+                FunctionCallError::RespondToModel(message.clone())
+            } else {
+                collab_agent_error(receiver_thread_id, err)
+            }
         })?))
     }
 }
@@ -267,7 +339,45 @@ struct SendInputArgs {
     #[serde(default)]
     interrupt: bool,
     #[serde(default)]
-    w: ResponseObservationPolicy,
+    w: SendInputMode,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SendInputMode {
+    Response(ResponseObservationPolicy),
+    Mailbox,
+}
+
+impl Default for SendInputMode {
+    fn default() -> Self {
+        Self::Response(ResponseObservationPolicy::default())
+    }
+}
+
+impl<'de> Deserialize<'de> for SendInputMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        let flags =
+            WakeEventFlags::parse(&value, WakeEventSurface::AgentMailbox).map_err(|error| {
+                serde::de::Error::custom(format!("invalid wake/event state `{value}`; {error}"))
+            })?;
+        if flags.mailbox_input {
+            return Ok(Self::Mailbox);
+        }
+        let final_response = match flags.final_delivery {
+            WakeEventFinalDelivery::Passive => FinalResponseObservation::Passive,
+            WakeEventFinalDelivery::Wake => FinalResponseObservation::Wake,
+            WakeEventFinalDelivery::PresentationOnly => FinalResponseObservation::PresentationOnly,
+        };
+        Ok(Self::Response(ResponseObservationPolicy::from_turn_parts(
+            flags.commentary,
+            final_response,
+            flags.queue_input,
+        )))
+    }
 }
 
 #[derive(Debug, Serialize)]

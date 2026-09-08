@@ -12302,6 +12302,3 @@ async fn spawn_agent_tool_description_mentions_role_default_settings() -> Result
 }
 #[path = "subagent_v1_attribution.rs"]
 mod attribution;
-
-#[path = "subagent_permission_context.rs"]
-mod subagent_permission_context;
