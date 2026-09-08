@@ -5111,11 +5111,18 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 )),
                                 codex_app_server_protocol::AgentControlAction::Observe {
                                     target,
+                                    observer,
                                     response_handling,
+                                    ..
                                 } => Some(agent_control_success(
                                     serde_json::json!({
                                         "type": "observed",
                                         "targetThreadId": target,
+                                        "observerThreadId": match observer.as_deref() {
+                                            Some("nick:Peirce" | "nick:Charles Peirce" | "146") => "019ff050-d466-73b0-b133-72ecc7c67270",
+                                            Some(observer) => observer,
+                                            None => &params.source_thread_id,
+                                        },
                                         "previousResponseHandling": "wake",
                                         "responseHandling": response_handling,
                                         "binding": if params.authored_selector.as_deref()
@@ -5308,7 +5315,7 @@ fn configure_agent_prompt_model_server(app: &mut App, server: &MockServer) {
     app.config.model_provider.supports_websockets = false;
 }
 
-fn display_test_thread(app: &mut App, thread_id: ThreadId) {
+pub(super) fn display_test_thread(app: &mut App, thread_id: ThreadId) {
     app.bind_thread_view(Some(thread_id));
     app.thread_views
         .current_mut()
@@ -5630,6 +5637,7 @@ async fn explicit_observe_updates_only_the_authoritative_binding(
             kind: AgentSelectorKind::Id(target_thread_id),
             authored: authored.to_string(),
         },
+        /*observer*/ None,
         codex_app_server_protocol::AgentObservationMode::Passive,
     )
     .await;
@@ -5660,6 +5668,8 @@ async fn explicit_observe_updates_only_the_authoritative_binding(
             "action": {
                 "type": "observe",
                 "target": target_thread_id.to_string(),
+                "observer": null,
+                "authoredObserverSelector": null,
                 "responseHandling": "passive",
             },
         }))]
@@ -5884,23 +5894,25 @@ async fn agent_control_admission_preserves_current_and_saved_provider_quarantine
             assert!(app.chat_widget.direct_input_is_blocked());
         }
 
-        app.set_agent_reply_route_from_selector(
+        app.observe_agent_from_selector(
             &mut app_server,
             source,
             AgentSelector {
                 kind: AgentSelectorKind::Id(target),
                 authored: target.to_string(),
             },
-            /*recipient*/ None,
-            codex_app_server_protocol::AgentReplyRouteMode::Enabled,
+            /*observer*/ None,
+            codex_app_server_protocol::AgentObservationMode::Passive,
         )
         .await;
         assert!(recorded_params(&requests, "agent/control").is_empty());
         assert_eq!(
-            app.threads.agent_navigation.reply_route(source, target),
+            app.threads
+                .agent_navigation
+                .response_observation(source, target),
             None
         );
-        app.set_agent_reply_route_from_selector(
+        app.observe_agent_from_selector(
             &mut app_server,
             source,
             AgentSelector {
@@ -5911,29 +5923,16 @@ async fn agent_control_admission_preserves_current_and_saved_provider_quarantine
                 kind: AgentSelectorKind::Id(target),
                 authored: target.to_string(),
             }),
-            codex_app_server_protocol::AgentReplyRouteMode::Enabled,
+            codex_app_server_protocol::AgentObservationMode::Passive,
         )
         .await;
         assert!(recorded_params(&requests, "agent/control").is_empty());
         assert_eq!(
-            app.threads.agent_navigation.reply_route(target, unrelated),
+            app.threads
+                .agent_navigation
+                .response_observation(target, unrelated),
             None
         );
-        if !block_target {
-            app.set_agent_reply_route_from_selector(
-                &mut app_server,
-                source,
-                AgentSelector {
-                    kind: AgentSelectorKind::UnprefixedName("all".to_string()),
-                    authored: "all".to_string(),
-                },
-                /*recipient*/ None,
-                codex_app_server_protocol::AgentReplyRouteMode::Enabled,
-            )
-            .await;
-            assert!(recorded_params(&requests, "agent/control").is_empty());
-            assert_eq!(app.threads.agent_navigation.subtree_messaging(source), None);
-        }
 
         let error = app
             .ensure_agent_control_admission(backend_id, source, Some(target))
