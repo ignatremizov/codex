@@ -73,6 +73,9 @@ mod close_response;
 mod completion;
 mod completion_watcher;
 mod input;
+mod mailbox_input;
+mod mailbox_inventory;
+pub(crate) use aliases::V1WaitStatusAuthority;
 mod message_audit;
 #[cfg(test)]
 pub(crate) mod messaging_test_hooks;
@@ -89,7 +92,6 @@ pub(crate) use input::AgentInputTarget;
 pub(crate) use turn_queue::QueuedInputObservationParams;
 mod user_dispatch;
 mod user_observation;
-mod user_reply_route;
 mod user_resume;
 pub(crate) use user_resume::AgentAdoptionRequest;
 mod user_spawn;

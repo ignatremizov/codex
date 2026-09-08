@@ -907,6 +907,7 @@ impl ChatWidget {
             pending_thread_settings: None,
             initial_user_message: self.initial_user_message.clone(),
             startup_submission: queue.startup_submission,
+            mailbox_retry: self.input_queue.mailbox_retry.clone(),
             composer: composer.has_content().then_some(composer),
             safety_buffering_prompt: prompt,
             safety_buffering_source: self.safety_buffering_source,
@@ -974,6 +975,7 @@ impl ChatWidget {
                     ("esc".into(), "cancel".into()),
                 ]));
             }
+            self.input_queue.mailbox_retry = input_state.mailbox_retry;
             self.input_queue.recovered_queue = input_state.recovered_queue;
             self.input_queue.recovered_answers = input_state.recovered_answers;
             let restored_active_turn_id = if preserve_in_flight_turn {

@@ -258,6 +258,12 @@ impl ThreadView {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
+            AppEvent::SubmitUserMailbox(submission) => {
+                self.chat_widget.finish_mailbox_submission(
+                    submission,
+                    Err("focus changed before sending".into()),
+                );
+            }
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {
                     self.insert_history_cell(&mut output, cell);

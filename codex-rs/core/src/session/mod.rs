@@ -282,9 +282,13 @@ mod extension_interruption;
 pub(crate) mod extension_metrics;
 mod guardian_checkpoint;
 mod handlers;
-pub(crate) use handlers::inter_agent_communication;
 pub(crate) mod inject;
+pub(crate) mod mailbox;
+mod mailbox_activity;
+mod mailbox_inventory;
+mod mailbox_publication;
 mod prepared_history_items;
+pub use mailbox_inventory::MailboxInventoryAdmission;
 mod reasoning_effort;
 pub(crate) mod submission;
 mod world_state_publication;
@@ -351,7 +355,6 @@ mod thread_settings;
 pub(crate) use agent_status_observation::AgentStatusObservationSuppressionGuard;
 pub(crate) use agent_status_observation::AgentStatusObservations;
 pub(crate) use agent_status_observation::AgentStatusRetirement;
-pub(crate) use agent_status_observation::AgentStatusSubscription;
 pub(crate) mod time_reminder;
 mod token_budget;
 mod transcript_publication;
@@ -1436,6 +1439,7 @@ impl SessionIo {
     ///
     /// Once queued, dropping the waiter does not retract the call. If the
     /// session loop exits before replying, the caller gets `InternalAgentDied`.
+    #[cfg(test)]
     pub(crate) async fn submit_turn_input_with_admission(
         &self,
         session: &Session,
@@ -4107,7 +4111,8 @@ impl Session {
                     id.as_str(),
                 ) || codex_protocol::protocol::is_user_agent_task_context_response_item_id(
                     id.as_str(),
-                )
+                ) || codex_protocol::is_mailbox_delivery_response_item_id(id.as_str())
+                    || codex_protocol::is_mailbox_inventory_response_item_id(id.as_str())
             }) {
                 item.set_id(None);
             }

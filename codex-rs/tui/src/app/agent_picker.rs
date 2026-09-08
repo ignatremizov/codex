@@ -243,7 +243,7 @@ impl App {
                                         crate::multi_agents::AgentMetadata {
                                             agent_nickname: thread.agent_nickname,
                                             agent_role: thread.agent_role,
-                                            spawn_request: None,
+                                            ..Default::default()
                                         },
                                     );
                                 }

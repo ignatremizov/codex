@@ -1,6 +1,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::tools::registry::DirectToolResult;
 use codex_extension_api::ExtensionData;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
@@ -226,7 +227,7 @@ async fn record_stage1_output_usage_for_memory_citation(
 }
 
 pub(crate) type InFlightFuture<'f> =
-    Pin<Box<dyn Future<Output = Result<ResponseItemEnvelope>> + Send + 'f>>;
+    Pin<Box<dyn Future<Output = Result<DirectToolResult>> + Send + 'f>>;
 
 /// Text the harness actually accepted, together with the phase of that message.
 #[derive(Clone, Debug)]
@@ -396,7 +397,7 @@ pub(crate) async fn handle_output_item_done(
                 } else {
                     let output = ToolCallRuntime::aborted_before_dispatch(&call);
                     Box::pin(std::future::ready(Ok(
-                        output.into_response(/*file_backed_tool_audio*/ false)
+                        output.into_direct_result(/*file_backed_tool_audio*/ false)
                     )))
                 }
             };
