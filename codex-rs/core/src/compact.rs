@@ -91,7 +91,8 @@ pub struct AutoCompactionDisabled;
 /// context that is deliberately absent from the live history until its lease is consumed.
 pub(crate) struct CompactedHistoryMetadata {
     pub(crate) input_goal_ids: HashSet<ResponseItemId>,
-    /// Exact completion/task payloads included in the successful compaction request.
+    /// Canonical completion/task payloads represented in the successful compaction request,
+    /// captured before disposable receiver-identity projection.
     pub(crate) completion_source_items: Vec<ResponseItem>,
     pub(crate) message: String,
     pub(crate) compaction_summary_tokens: Option<i64>,
@@ -105,8 +106,6 @@ pub(crate) struct CompactedHistoryMetadata {
 pub(crate) fn completion_source_items<'a>(
     items: impl IntoIterator<Item = &'a ResponseItem>,
 ) -> Vec<ResponseItem> {
-    // These are candidates from the actual request, not proof of canonical provenance. Checkpoint
-    // publication matches full payloads against acknowledged completion and task receipts.
     items
         .into_iter()
         .filter(|item| {
@@ -383,6 +382,22 @@ async fn run_compact_task_inner_impl(
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
+    let agent_identities = if turn_context.multi_agent_version
+        == codex_protocol::protocol::MultiAgentVersion::V1
+        && matches!(
+            sess.agent_runtime,
+            crate::agent::host::AgentRuntimeServices::Controller
+        ) {
+        Some(
+            sess.services
+                .local_agent_runtime
+                .control(sess.session_id())
+                .v1_agent_identity_snapshot()
+                .await?,
+        )
+    } else {
+        None
+    };
     let (compaction_response, completion_source_items) = loop {
         sess.await_history_publication().await;
         sess.check_history_publication()?;
@@ -400,16 +415,16 @@ async fn run_compact_task_inner_impl(
         let completion_source_items =
             completion_source_items(turn_input.iter().map(|envelope| &envelope.item));
         sess.project_child_developer_instructions(&turn_context, &mut turn_input);
+        if let Some(identities) = &agent_identities {
+            crate::context::world_state::prepare_v1_agent_model_input_annotated(
+                &mut turn_input,
+                identities,
+            );
+        }
         let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input
             .into_iter()
             .map(|entry| (entry.item, entry.metadata))
             .unzip();
-        sess.services
-            .local_agent_runtime
-            .control(sess.session_id())
-            .messaging_context_snapshot(sess.presentation_id())
-            .await?
-            .reconcile(&mut turn_input);
         sess.services
             .executed_tool_calls
             .attach_to_compaction_prompt(&mut turn_input);
