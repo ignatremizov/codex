@@ -5,6 +5,35 @@ use codex_app_server_protocol::ThreadUsage;
 use codex_app_server_protocol::ThreadUsageBreakdownGroup;
 use codex_utils_path_uri::PathUri;
 
+#[tokio::test]
+async fn status_command_wraps_resolved_local_home_without_rollout() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.config.codex_home =
+        test_path_buf("/configuration/profiles/local-tui/home/with/a/very-long-profile-name").abs();
+    chat.current_rollout_path = Some(PathBuf::from("/server/session/rollout.jsonl"));
+    chat.remote_connection = Some(crate::status::remote_connection::RemoteConnectionStatus {
+        address: "ws://server.example/".to_string(),
+        is_local_daemon: false,
+        is_managed_daemon: false,
+        version: Some("v1".to_string()),
+    });
+    let home = chat.config.codex_home.display().to_string();
+
+    chat.dispatch_command(SlashCommand::Status);
+
+    let report = report(&chat);
+    for width in [12, 24, 80, 120] {
+        let tabs = report.tabs(width);
+        let (_, field) = tabs
+            .iter()
+            .flat_map(|tab| &tab.fields)
+            .find(|(_, field)| field.label == "Codex home (local TUI)")
+            .expect("local home is selectable");
+        assert_eq!(field.value, home, "full local home at width {width}");
+    }
+    assert!(!report.copy_text().contains("/server/session/rollout.jsonl"));
+}
+
 fn report(chat: &ChatWidget) -> Arc<StatusReport> {
     chat.active_status.upgrade().unwrap()
 }
@@ -200,6 +229,8 @@ async fn account_update_rejects_stale_status_rate_limit_snapshots() {
 #[tokio::test]
 async fn reopened_status_gets_pending_thread_usage_without_status_line() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    // The storage row must not make the card width depend on the temporary test home.
+    chat.config.codex_home = test_path_buf("/codex-home").abs();
     set_chatgpt_auth(&mut chat);
     let thread_id =
         ThreadId::from_string("019fc8ab-1fb2-7000-8000-000000000001").expect("valid thread id");
@@ -357,6 +388,7 @@ async fn status_command_stays_visible_and_updates_after_thread_usage_retry() {
 #[tokio::test]
 async fn status_command_renders_credits_and_breakdowns_without_usd_estimate() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.config.codex_home = test_path_buf("/codex-home").abs();
     set_chatgpt_auth(&mut chat);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
@@ -588,6 +620,7 @@ async fn status_modal_selects_and_copies_fields_through_an_active_turn() {
     chat.thread_id = Some(ThreadId::from_string(id).unwrap());
     chat.thread_name = Some("Investigate request status".into());
     chat.config.cwd = test_path_buf("/tmp/project").abs();
+    chat.config.codex_home = test_path_buf("/tmp/codex-home").abs();
     chat.token_info = Some(make_token_info(
         /*total_tokens*/ 172_000, /*context_window*/ 258_000,
     ));
@@ -650,6 +683,7 @@ async fn status_modal_selects_and_copies_fields_through_an_active_turn() {
             if label == "Thread name" && text.as_ref() == "Investigate request status"
     );
     chat.handle_key_event(KeyCode::Char('k').into());
+    chat.handle_key_event(KeyCode::Char('k').into());
     chat.handle_key_event(KeyCode::Enter.into());
     let AppEvent::CopySelection {
         text,
@@ -695,6 +729,7 @@ async fn status_modal_selects_and_copies_fields_through_an_active_turn() {
 async fn status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane() {
     let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
     chat.config.cwd = test_path_buf("/tmp/project").abs();
+    chat.config.codex_home = test_path_buf("/tmp/codex-home").abs();
     chat.thread_name = Some(
         "Investigate why the task queue pauses when a client reconnects and how to resume pending work without starting duplicate jobs".into()
     );
@@ -714,6 +749,8 @@ async fn status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane() {
         .find(|event| matches!(event, AppEvent::CopySelection { .. }));
     assert_matches!(event, Some(AppEvent::CopySelection { text, .. }) if Some(text.as_ref()) == chat.thread_name.as_deref());
     chat.handle_key_event(KeyCode::Down.into());
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("› Collaboration mode"));
+    chat.handle_key_event(KeyCode::Down.into());
     let bottom = short(&chat);
     chat.handle_key_event(KeyCode::Home.into());
     assert_eq!(short(&chat), top);
@@ -724,7 +761,7 @@ async fn status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane() {
         format!("Overview\n{overview}\n\nSession\n{tall}\n\nShort, top\n{top}\n\nPage down\n{middle}\n\nEnd\n{bottom}")
             .replace(crate::version::CODEX_CLI_VERSION, "VERSION")
     );
-    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("› Collaboration mode"));
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("› Codex home"));
     assert_eq!(short(&chat), bottom);
     chat.handle_key_event(KeyCode::PageUp.into());
     chat.handle_key_event(KeyCode::Enter.into());

@@ -208,7 +208,12 @@ impl ChatWidget {
             parsed.command.to_string(),
             parsed.response_handling,
         );
-        self.submit_op(app_command.clone()).then_some(app_command)
+        if self.submit_op(app_command.clone()) {
+            self.dismiss_status_view();
+            Some(app_command)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn reject_user_shell_command(&mut self, message: String) {
@@ -569,6 +574,7 @@ impl ChatWidget {
         if source != UserMessageSource::SafetyRecourse && !self.submit_op(op.clone()) {
             return (false, None);
         }
+        self.dismiss_status_view();
         if source != UserMessageSource::QuestionAnswer {
             self.bottom_pane.clear_pending_questions();
         }
