@@ -1,4 +1,5 @@
 mod additional_context;
+mod agent_identities;
 mod agents_md;
 mod apps_instructions;
 mod collaboration_mode;
@@ -44,6 +45,9 @@ use std::sync::Arc;
 
 pub(crate) use additional_context::ActiveInputContext;
 pub(crate) use additional_context::AdditionalContextState;
+pub(crate) use agent_identities::AgentIdentitiesState;
+pub(crate) use agent_identities::prepare_v1_agent_model_input;
+pub(crate) use agent_identities::prepare_v1_agent_model_input_annotated;
 pub(crate) use agents_md::AgentsMdState;
 pub(crate) use apps_instructions::AppsInstructionsState;
 pub(crate) use collaboration_mode::CollaborationModeState;

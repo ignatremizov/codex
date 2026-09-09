@@ -1658,6 +1658,7 @@ async fn spawn_agent_returns_agent_id_without_task_name() {
     assert!(result["agent_id"].is_string());
     assert!(result.get("task_name").is_none());
     assert!(result.get("nickname").is_some());
+    assert_eq!(result.get("task_path"), Some(&json!(null)));
     assert_eq!(success, Some(true));
 }
 
@@ -3799,8 +3800,10 @@ async fn resume_agent_reports_missing_agent() {
     );
 }
 
+#[test_case::test_case(true; "owned_live_child")]
+#[test_case::test_case(false; "foreign_live_root_is_rejected")]
 #[tokio::test]
-async fn resume_agent_noops_for_active_agent() {
+async fn resume_agent_only_reuses_agents_owned_by_current_root(owned: bool) {
     let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
     let config = turn.config.as_ref().clone();
@@ -3808,9 +3811,16 @@ async fn resume_agent_noops_for_active_agent() {
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
         .expect("start parent thread");
-    let agent_id = spawn_idle_v1_child(&parent.thread, config).await;
-    let thread = manager.get_thread(agent_id).await.expect("owned child");
-    let status_before = manager.agent_control().get_status(agent_id).await;
+    let agent_id = if owned {
+        spawn_idle_v1_child(&parent.thread, config).await
+    } else {
+        manager
+            .start_thread(StartThreadOptions::new(config))
+            .await
+            .expect("independent live root")
+            .thread_id
+    };
+    let thread = manager.get_thread(agent_id).await.expect("live target");
     let invocation = invocation(
         Arc::clone(&parent.thread.session),
         parent.thread.session.new_default_turn().await,
@@ -3818,15 +3828,20 @@ async fn resume_agent_noops_for_active_agent() {
         function_payload(json!({"id": agent_id.to_string()})),
     );
 
-    let output = ResumeAgentHandler
-        .handle(invocation)
-        .await
-        .expect("resume_agent should succeed");
-    let (content, success) = expect_text_output(output);
-    let result: resume_agent::ResumeAgentResult =
-        serde_json::from_str(&content).expect("resume_agent result should be json");
-    assert_eq!(result.status, status_before);
-    assert_eq!(success, Some(true));
+    let output = ResumeAgentHandler.handle(invocation).await;
+    if owned {
+        let (content, success) = expect_text_output(output.expect("owned resume succeeds"));
+        let result: serde_json::Value =
+            serde_json::from_str(&content).expect("resume_agent result should be json");
+        assert_eq!(result["status"], json!("idle"));
+        assert_eq!(success, Some(true));
+    } else {
+        assert_eq!(
+            output.err().expect("a live foreign root cannot be adopted"),
+            FunctionCallError::RespondToModel(format!("agent with id {agent_id} not found"))
+        );
+        assert_eq!(thread.session_source.parent_thread_id(), None);
+    }
 
     let mut thread_ids = manager.list_thread_ids().await;
     thread_ids.sort_by_key(ToString::to_string);
@@ -3834,11 +3849,7 @@ async fn resume_agent_noops_for_active_agent() {
     expected_thread_ids.sort_by_key(ToString::to_string);
     assert_eq!(thread_ids, expected_thread_ids);
 
-    let _ = thread
-        .thread
-        .submit(Op::Shutdown)
-        .await
-        .expect("shutdown should submit");
+    thread.shutdown_and_wait().await.expect("shut down target");
 }
 
 #[tokio::test]
@@ -3944,28 +3955,147 @@ async fn v1_completion_adoption_preserves_terminal_transitions_without_granting_
 }
 
 #[tokio::test]
-async fn resume_agent_live_adoption_prefers_a_new_active_turn_over_historical_completion() {
+async fn resume_agent_observes_owned_live_v1_thread_without_losing_terminal_transitions() {
     let (_session, turn) = make_session_and_context().await;
     let manager = thread_manager();
     let config = turn.config.as_ref().clone();
     let parent = manager
-        .start_thread(StartThreadOptions::new(config))
+        .start_thread(StartThreadOptions::new(config.clone()))
         .await
         .expect("parent thread should start");
-    let child = parent
-        .thread
-        .spawn_agent(
-            /*role*/ None,
-            /*input*/ None,
-            crate::UserAgentForkMode::None,
-            crate::UserAgentResponseHandling::Presentation,
-        )
-        .await
-        .expect("start an owned child");
+    let child_thread_id = spawn_idle_v1_child(&parent.thread, config).await;
     let child = manager
-        .get_thread(child.target_thread_id)
+        .get_thread(child_thread_id)
         .await
-        .expect("live child");
+        .expect("owned idle child should be live");
+    let native_source = child.session_source.clone();
+    let parent_session = parent.thread.session.clone();
+    let child_turn = child.session.new_default_turn().await;
+    publish_agent_turn_started(child.as_ref(), child_turn.as_ref()).await;
+
+    let first_resume = tokio::spawn({
+        let parent_session = Arc::clone(&parent_session);
+        async move {
+            let mut resume_invocation = invocation(
+                Arc::clone(&parent_session),
+                parent_session.new_history_only_turn().await,
+                "resume_agent",
+                function_payload(json!({"id": child_thread_id.to_string()})),
+            );
+            resume_invocation.call_id = "resume-1".to_string();
+            ResumeAgentHandler.handle(resume_invocation).await
+        }
+    });
+    timeout(Duration::from_secs(1), async {
+        loop {
+            let event = parent
+                .thread
+                .next_event()
+                .await
+                .expect("resume start event");
+            if matches!(
+                event.msg,
+                EventMsg::ItemStarted(ref event)
+                    if matches!(
+                        event.item,
+                        TurnItem::CollabAgentToolCall(ref item)
+                            if item.tool == CollabAgentTool::ResumeAgent
+                    )
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("live completion watcher should be installed before resume start is presented");
+    publish_agent_turn_started(child.as_ref(), child_turn.as_ref()).await;
+    child
+        .session
+        .send_event(
+            child_turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: child_turn.turn_metadata_state.root_turn_id(),
+                turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some("child done".to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+    first_resume
+        .await
+        .expect("first resume task should join")
+        .expect("first resume should observe the owned live thread");
+
+    let mut second_resume_invocation = invocation(
+        parent_session.clone(),
+        parent_session.new_history_only_turn().await,
+        "resume_agent",
+        function_payload(json!({"id": child_thread_id.to_string()})),
+    );
+    second_resume_invocation.call_id = "resume-2".to_string();
+    ResumeAgentHandler
+        .handle(second_resume_invocation)
+        .await
+        .expect("resume_agent should idempotently retain the live observation");
+
+    assert_eq!(
+        parent_session
+            .services
+            .local_agent_runtime
+            .control(parent_session.session_id())
+            .get_agent_metadata(child_thread_id)
+            .and_then(|metadata| metadata.agent_id),
+        Some(child_thread_id),
+    );
+    assert_eq!(child.session_source, native_source);
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if subagent_notification_texts(parent_session.as_ref())
+                .await
+                .len()
+                == 1
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("completion should reach the observing parent");
+    assert_eq!(
+        subagent_notification_texts(parent_session.as_ref()).await,
+        vec![format_subagent_notification_message(
+            AgentContextIdentity::V1 {
+                agent_id: child_thread_id,
+                agent_ref: None,
+                task_path: None,
+                nickname: native_source.get_nickname(),
+            },
+            &AgentStatus::Completed(Some("child done".to_string())),
+        )]
+    );
+}
+
+#[tokio::test]
+async fn resume_agent_owned_observation_prefers_a_new_active_turn_over_historical_completion() {
+    let (_session, turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = turn.config.as_ref().clone();
+    let parent = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("parent thread should start");
+    let child_thread_id = spawn_idle_v1_child(&parent.thread, config).await;
+    let child = manager
+        .get_thread(child_thread_id)
+        .await
+        .expect("owned idle child should be live");
     let historical_turn = child
         .session
         .new_turn_with_default_settings("historical-turn".to_string(), Default::default())
@@ -4017,17 +4147,20 @@ async fn resume_agent_live_adoption_prefers_a_new_active_turn_over_historical_co
             parent.thread.session.new_default_turn().await,
             "resume_agent",
             function_payload(json!({
-                "id": child.session.thread_id().to_string(),
+                "id": child_thread_id.to_string(),
                 "w": "f",
             })),
         ))
         .await
-        .expect("resume_agent should adopt the live thread");
+        .expect("resume_agent should observe the owned live thread");
     let (content, success) = expect_text_output(output);
-    let result: resume_agent::ResumeAgentResult =
+    let result: serde_json::Value =
         serde_json::from_str(&content).expect("resume_agent result should be json");
 
-    assert_eq!((result.status, success), (AgentStatus::Running, Some(true)));
+    assert_eq!(
+        (result["status"].clone(), success),
+        (json!("running"), Some(true))
+    );
 }
 
 #[tokio::test]
@@ -4108,9 +4241,9 @@ async fn resume_agent_restores_closed_agent_and_accepts_send_input() {
         .await
         .expect("resume_agent should succeed");
     let (content, success) = expect_text_output(output);
-    let result: resume_agent::ResumeAgentResult =
+    let result: serde_json::Value =
         serde_json::from_str(&content).expect("resume_agent result should be json");
-    assert_ne!(result.status, AgentStatus::NotFound);
+    assert_ne!(result["status"], json!("notFound"));
     assert_eq!(success, Some(true));
 
     let resumed_thread = manager
@@ -4149,11 +4282,7 @@ async fn resume_agent_restores_closed_agent_and_accepts_send_input() {
     let (content, success) = expect_text_output(output);
     let result: serde_json::Value =
         serde_json::from_str(&content).expect("send_input result should be json");
-    let submission_id = result
-        .get("submission_id")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    assert!(!submission_id.is_empty());
+    assert_eq!(result, json!({"status": "submitted"}));
     assert_eq!(success, Some(true));
 
     let admitted_turn_id = timeout(Duration::from_secs(5), async {
@@ -4481,10 +4610,11 @@ async fn resume_agent_x_returns_status_and_persists_audit_without_subscribing() 
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
         .expect("start parent thread");
+    let child_id = spawn_idle_v1_child(&parent.thread, config).await;
     let child = manager
-        .start_thread(StartThreadOptions::new(config))
+        .get_thread(child_id)
         .await
-        .expect("start target thread");
+        .expect("owned idle target");
     let session = Arc::clone(&parent.thread.session);
     let turn = session.new_default_turn().await;
 
@@ -4494,24 +4624,26 @@ async fn resume_agent_x_returns_status_and_persists_audit_without_subscribing() 
             turn,
             "resume_agent",
             function_payload(json!({
-                "id": child.thread_id.to_string(),
+                "id": child_id.to_string(),
                 "w": "x",
             })),
         ))
         .await
         .expect("resume_agent x should return the live target status");
     let (content, success) = expect_text_output(output);
-    let result: resume_agent::ResumeAgentResult =
+    let result: serde_json::Value =
         serde_json::from_str(&content).expect("resume_agent result should be json");
 
-    assert_eq!(result.status, child.thread.agent_status().await);
+    assert_eq!(result["status"], json!("idle"));
     assert_eq!(success, Some(true));
     assert!(
-        manager
-            .agent_control()
+        session
+            .services
+            .local_agent_runtime
+            .control(session.session_id())
             .response_observation_snapshots(
                 session.presentation_id(),
-                child.thread.session.presentation_id(),
+                child.session.presentation_id(),
             )
             .is_empty(),
         "x must not create a runtime response watcher relationship"
@@ -4537,19 +4669,25 @@ async fn resume_agent_x_returns_status_and_persists_audit_without_subscribing() 
         1,
         "the parent has no inherited lineage"
     );
-    let observation = stored
+    let observations = stored
         .segments
         .into_iter()
         .flatten()
-        .find_map(|item| match item {
+        .filter_map(|item| match item {
             RolloutItem::AgentResponseObservation(observation)
-                if observation.target_thread_id == child.thread_id =>
+                if observation.target_thread_id == child_id =>
             {
                 Some(observation)
             }
             _ => None,
         })
-        .expect("resolved x audit observation");
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observations.len(),
+        2,
+        "idle spawn and resume are both audited"
+    );
+    let observation = observations.last().expect("resolved x audit observation");
     assert_eq!(
         (
             observation.observer_thread_id,
@@ -4559,7 +4697,7 @@ async fn resume_agent_x_returns_status_and_persists_audit_without_subscribing() 
         ),
         (
             parent.thread_id,
-            child.thread_id,
+            child_id,
             false,
             codex_protocol::protocol::AgentResponseFinalDelivery::None,
         )
@@ -5241,54 +5379,47 @@ async fn wait_agent_hides_foreign_targets_from_events() {
     let (session, turn, events) = make_session_and_context_with_rx().await;
     let mut session = Arc::into_inner(session).expect("test session");
     let manager = thread_manager();
-    let start = || manager.start_thread(StartThreadOptions::new(turn.config.as_ref().clone()));
-    let owned = start().await.expect("start owned thread");
-    let foreign = start().await.expect("start foreign thread");
-    bind_session_to_thread(&mut session, &owned.thread);
+    let config = turn.config.as_ref().clone();
+    let owner = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await
+        .expect("start owning root");
+    let owned = spawn_idle_v1_child(&owner.thread, config.clone()).await;
+    let foreign = manager
+        .start_thread(StartThreadOptions::new(config))
+        .await
+        .expect("start foreign root");
+    bind_session_to_thread(&mut session, &owner.thread);
     let invocation = invocation(
         Arc::new(session),
         turn,
         "wait_agent",
         function_payload(json!({
-            "targets": [owned.thread_id, foreign.thread_id],
+            "targets": [owned, foreign.thread_id],
             "timeout_ms": 10_000
         })),
     );
-    let output = WaitAgentHandler::default()
+    let error = WaitAgentHandler::default()
         .handle(invocation)
         .await
-        .expect("wait_agent should succeed");
-    let (content, success) = expect_text_output(output);
-    let result: wait::WaitAgentResult =
-        serde_json::from_str(&content).expect("wait_agent result should be json");
+        .err()
+        .expect("a mixed wait cannot observe a foreign UUID");
     assert_eq!(
-        result,
-        wait::WaitAgentResult {
-            status: HashMap::from([(foreign.thread_id.to_string(), AgentStatus::NotFound)]),
-            timed_out: false,
-            return_reason: wait::WaitReturnReason::Completion,
-            mail_only_targets: Vec::new(),
-        }
+        error,
+        FunctionCallError::RespondToModel(format!(
+            "agent {} is not controlled by this root; use resume_agent to adopt it",
+            foreign.thread_id
+        ))
     );
-    assert_eq!(success, None);
-    let mut items =
-        std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event.msg {
-            EventMsg::ItemStarted(event) => Some(event.item),
-            EventMsg::ItemCompleted(event) => Some(event.item),
-            _ => None,
-        });
-    let (Some(TurnItem::CollabAgentToolCall(start)), Some(TurnItem::CollabAgentToolCall(end))) =
-        (items.next(), items.next())
-    else {
-        panic!("expected wait start and completion");
-    };
-    assert_eq!(start.receiver_thread_ids, vec![owned.thread_id]);
-    let owned_id = owned.thread_id;
-    assert!(matches!(start.receiver_agents.as_slice(), [agent] if agent.thread_id == owned_id));
-    assert_eq!(end.status, CollabAgentToolCallStatus::Failed);
-    assert!(end.receiver_thread_ids.is_empty());
-    assert!(end.receiver_agents.is_empty());
-    assert!(end.agents_states.is_empty());
+    assert!(
+        !std::iter::from_fn(|| events.try_recv().ok()).any(|event| match event.msg {
+            EventMsg::ItemStarted(event) => matches!(event.item, TurnItem::CollabAgentToolCall(_)),
+            EventMsg::ItemCompleted(event) =>
+                matches!(event.item, TurnItem::CollabAgentToolCall(_)),
+            _ => false,
+        }),
+        "a denied wait must not publish target state"
+    );
 }
 
 #[tokio::test]
@@ -6453,13 +6584,20 @@ async fn close_agent_submits_shutdown_and_returns_previous_status() {
     let parent = manager
         .start_thread(StartThreadOptions::new(config.clone()))
         .await
-        .expect("start owning parent");
+        .expect("start parent");
     let agent_id = spawn_idle_v1_child(&parent.thread, config).await;
-    let status_before = manager.agent_control().get_status(agent_id).await;
+    let session = Arc::clone(&parent.thread.session);
+    let turn = session.new_default_turn().await;
+    let status_before = session
+        .services
+        .local_agent_runtime
+        .control(session.session_id())
+        .get_status(agent_id)
+        .await;
 
     let invocation = invocation(
-        Arc::clone(&parent.thread.session),
-        parent.thread.session.new_default_turn().await,
+        session,
+        turn,
         "close_agent",
         function_payload(json!({"target": agent_id.to_string()})),
     );
@@ -6640,9 +6778,9 @@ async fn tool_handlers_cascade_close_and_resume_and_keep_explicitly_closed_subtr
         .await
         .expect("resume_agent should reopen the child subtree");
     let (child_resume_content, child_resume_success) = expect_text_output(child_resume_output);
-    let child_resume_result: resume_agent::ResumeAgentResult =
+    let child_resume_result: serde_json::Value =
         serde_json::from_str(&child_resume_content).expect("resume result should be json");
-    assert_ne!(child_resume_result.status, AgentStatus::NotFound);
+    assert_ne!(child_resume_result["status"], json!("notFound"));
     assert_eq!(child_resume_success, Some(true));
     assert_ne!(
         manager.agent_control().get_status(child_thread_id).await,
@@ -6693,6 +6831,8 @@ async fn tool_handlers_cascade_close_and_resume_and_keep_explicitly_closed_subtr
         AgentStatus::NotFound
     );
 
+    parent.thread.ensure_rollout_materialized().await;
+    let parent_rollout = parent.thread.rollout_path().expect("persisted parent");
     let _ = manager
         .agent_control()
         .shutdown_live_agent(parent_thread_id)
@@ -6703,20 +6843,17 @@ async fn tool_handlers_cascade_close_and_resume_and_keep_explicitly_closed_subtr
         AgentStatus::NotFound
     );
 
-    let parent_resume_output = ResumeAgentHandler
-        .handle(invocation(
-            parent_session.clone(),
-            parent_session.new_default_turn().await,
-            "resume_agent",
-            function_payload(json!({"id": parent_thread_id.to_string()})),
-        ))
+    let resumed_parent = manager
+        .resume_legacy_thread_from_rollout(
+            config,
+            parent_rollout,
+            auth_manager,
+            /*parent_trace*/ None,
+            ClientMcpExtensions::default(),
+        )
         .await
-        .expect("resume_agent should reopen the parent thread");
-    let (parent_resume_content, parent_resume_success) = expect_text_output(parent_resume_output);
-    let parent_resume_result: resume_agent::ResumeAgentResult =
-        serde_json::from_str(&parent_resume_content).expect("parent resume result should be json");
-    assert_ne!(parent_resume_result.status, AgentStatus::NotFound);
-    assert_eq!(parent_resume_success, Some(true));
+        .expect("user resume should reopen the parent thread");
+    assert_eq!(resumed_parent.thread_id, parent_thread_id);
     assert_ne!(
         manager.agent_control().get_status(parent_thread_id).await,
         AgentStatus::NotFound

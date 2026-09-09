@@ -72,6 +72,8 @@ pub(crate) use aliases::AgentResumeOwnership;
 mod close_response;
 mod completion;
 mod completion_watcher;
+mod identity_snapshot;
+pub(crate) use identity_snapshot::V1AgentIdentitySnapshot;
 mod input;
 mod mailbox_input;
 mod mailbox_inventory;
@@ -80,6 +82,7 @@ mod message_audit;
 #[cfg(test)]
 pub(crate) mod messaging_test_hooks;
 mod presentation;
+mod presentation_ref;
 mod response_delivery;
 mod response_observer;
 mod scoped_messages;
@@ -126,6 +129,10 @@ pub(crate) use presentation::TerminalPresentationOutcome;
 pub(crate) use presentation::WaitAgentPresentationCommit;
 mod delivery;
 mod directory;
+#[cfg(test)]
+pub(crate) use directory::AgentDirectoryEntry;
+#[cfg(test)]
+pub(crate) use directory::AgentDirectoryEntryStatus;
 pub(crate) use directory::AgentDirectoryPage;
 pub(crate) use directory::AgentDirectoryStatus;
 mod execution;
