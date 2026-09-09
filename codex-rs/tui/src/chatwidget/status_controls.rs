@@ -280,6 +280,7 @@ impl ChatWidget {
             self.thread_id
                 .map(|_| self.config.model_provider_id.as_str()),
             self.remote_connection.as_ref(),
+            Some(self.config.codex_home.display().to_string()),
             self.status_account_display.as_ref(),
             token_info,
             total_usage,

@@ -141,6 +141,7 @@ impl StatusReport {
 #[derive(Debug)]
 pub(crate) struct StatusReport {
     model_id: String,
+    local_codex_home: Option<String>,
     model_name: String,
     model_details: Vec<String>,
     directory: PathBuf,
@@ -226,6 +227,7 @@ pub(crate) fn new_status_output_with_rate_limits(
         config.model_provider.requires_openai_auth,
         /*model_provider_id*/ None,
         /*remote_connection*/ None,
+        /*storage*/ None,
         account_display,
         token_info,
         total_usage,
@@ -252,6 +254,7 @@ impl StatusReport {
         requires_openai_auth: bool,
         model_provider_id: Option<&str>,
         remote_connection: Option<&RemoteConnectionStatus>,
+        local_codex_home: Option<String>,
         account_display: Option<&StatusAccountDisplay>,
         token_info: Option<&TokenUsageInfo>,
         total_usage: &TokenUsage,
@@ -365,6 +368,7 @@ impl StatusReport {
 
         Self {
             model_id,
+            local_codex_home,
             model_name,
             model_details,
             directory: config.cwd.to_path_buf(),
@@ -879,6 +883,16 @@ impl StatusReport {
             && let Some(forked_from) = self.forked_from.as_ref()
         {
             session.push(formatter.row("Forked from", vec![Span::from(forked_from.clone())]));
+        }
+        if let Some(home) = self.local_codex_home.as_ref() {
+            const LOCAL_HOME_LABEL: &str = "Codex home (local TUI)";
+            let home_formatter =
+                FieldFormatter::from_labels([LOCAL_HOME_LABEL], max_label_width, field_indent);
+            session.push(home_formatter.wrapped_row(
+                LOCAL_HOME_LABEL,
+                Line::from(home.clone()),
+                home_formatter.value_width(available_width),
+            ));
         }
 
         // Hide token usage only for ChatGPT subscribers
