@@ -3,11 +3,11 @@ source: tui/src/chatwidget/tests/status_command_tests.rs
 expression: "format!(\"Overview\\n{overview}\\n\\nSession\\n{tall}\\n\\nShort, top\\n{top}\\n\\nPage down\\n{middle}\\n\\nEnd\\n{bottom}\").replace(crate::version::CODEX_CLI_VERSION,\n\"VERSION\")"
 ---
 Overview
-  >_ Session status     vVERSION
+  >_ Session status   vVERSION
 
    Overview   Configuration  ›
 
-  Model:      GPT-5.5
+  Model:      gpt-5.5
               (reasoning
               medium,
               summaries auto)
@@ -18,10 +18,12 @@ Overview
               available yet
 
 
+
+
   ←→ ↑/↓/j/k c all u usage esc
 
 Session
-  >_ Session status     vVERSION
+  >_ Session status   vVERSION
 
   ‹  Configuration   Session
 
@@ -35,11 +37,13 @@ Session
               without starting
               duplicate jobs
   Collaboration mode:  Default
+  Codex home (local TUI):  /
+              tmp/codex-home
 
   ←→ ↑/↓/j/k c all u usage esc
 
 Short, top
-  >_ Session status     vVERSION
+  >_ Session status   vVERSION
 
   ‹  Configuration   Session
 › Thread name:  Investigate
@@ -49,7 +53,7 @@ Short, top
   ←→ ↑/↓/j/k enter c all u esc
 
 Page down
-  >_ Session status     vVERSION
+  >_ Session status   vVERSION
 
   ‹  Configuration   Session
 ›             reconnects and  ↑
@@ -59,11 +63,11 @@ Page down
   ←→ ↑/↓/j/k enter c all u esc
 
 End
-  >_ Session status     vVERSION
+  >_ Session status   vVERSION
 
   ‹  Configuration   Session
-              pending work    ↑
-              without starting
-              duplicate jobs
-› Collaboration mode:  Default
+              duplicate jobs  ↑
+  Collaboration mode:  Default
+› Codex home (local TUI):  /
+              tmp/codex-home
   ←→ ↑/↓/j/k enter c all u esc
