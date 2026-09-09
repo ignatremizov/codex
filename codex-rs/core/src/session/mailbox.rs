@@ -326,7 +326,10 @@ impl Session {
                                     "mailbox user input could not be resolved: {error}"
                                 ),
                             })?;
-                        let response = session.response_item_from_user_input(&input);
+                        let mut response = session.response_item_from_user_input(&input);
+                        if matches!(&member.message.payload, MailboxPayload::Agent { .. }) {
+                            AttributedAgentMessage::mark_model_input(&mut response);
+                        }
                         let (prepared, preparations) = session
                             .prepare_conversation_items_for_history(
                                 &turn,
