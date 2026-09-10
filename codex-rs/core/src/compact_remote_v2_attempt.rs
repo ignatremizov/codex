@@ -219,7 +219,19 @@ pub(super) async fn run_remote_compact_v2_attempt(
         .into_iter()
         .map(|envelope| (envelope.item, envelope.metadata))
         .unzip();
-    // The replacement input stays canonical and has yet to see any file rejections.
+    // These projections take slices: item count and metadata pairing remain unchanged.
+    if let Some(identities) = &step_context.agent_identities {
+        crate::context::project_check_mail_results(
+            &mut input,
+            sess.thread_id,
+            sess.services.thread_store.as_ref(),
+            &identities.refs,
+        )
+        .await?;
+        crate::context::project_mailbox_inventories(&mut input, sess.thread_id, &identities.refs);
+    }
+    // Canonical replacement input precedes prompt projection. Immutable rejection facts
+    // therefore have to reach it explicitly, including facts already applied to this prompt.
     let mut unavailable = sess
         .clone_history()
         .await

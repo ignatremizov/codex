@@ -257,7 +257,7 @@ async fn unarchived_child_writer_conflict_preserves_retry_notice_and_draft() -> 
     let writer = std::sync::Arc::new(codex_rollout::WriterLockCoordinator::new(
         app.config.codex_home.as_path(),
     ));
-    let _lock = writer.acquire(child)?;
+    let lock = writer.acquire(child)?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     Box::pin(app.handle_event(
         &mut tui,
@@ -287,6 +287,27 @@ async fn unarchived_child_writer_conflict_preserves_retry_notice_and_draft() -> 
 
        r retry   f fork   ←/esc command center   ⌃c/q exit   ⌃t transcript
     ");
+    drop(lock);
+    Box::pin(app.handle_key_event(
+        &mut tui,
+        &mut app_server,
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+    ))
+    .await;
+    assert_eq!(
+        (
+            app.current_displayed_thread_id(),
+            app.threads.thread_event_channels[&child].attachment(),
+            app.chat_widget.is_read_only_view(),
+            app.chat_widget.composer_text_with_pending(),
+        ),
+        (
+            Some(child),
+            ThreadEventAttachment::Live,
+            false,
+            "Retained child draft".to_string(),
+        ),
+    );
     app_server.shutdown().await?;
     Ok(())
 }

@@ -4,8 +4,7 @@ expression: "format!(\"{composer}\\n\\n{exit}\")"
 ---
 › Ask Codex to do anything
 
-  gpt-6.2-sol default · /tmp/project · child-0 [worker]
-  ← for agents · ? for shortcuts
+  ← for agents · ? for shortcuts                               child-0 [worker]
 
 To continue this session, run:
   codex resume ROOT_ID
