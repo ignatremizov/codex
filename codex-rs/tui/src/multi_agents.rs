@@ -34,6 +34,7 @@ use std::collections::HashSet;
 
 mod background_commentary;
 mod background_completion;
+mod identity_header;
 mod mailbox_send;
 
 #[cfg(test)]
@@ -45,6 +46,7 @@ mod task_path_tests;
 
 pub(crate) use background_commentary::background_commentary_history_cell_from_agent_message;
 pub(crate) use background_completion::background_completion_history_cell_from_agent_message;
+pub(crate) use identity_header::IdentityHeader;
 
 const COLLAB_AGENT_ERROR_PREVIEW_GRAPHEMES: usize = 160;
 const COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES: usize = 240;
@@ -86,6 +88,8 @@ pub(crate) struct SubAgentActivityDisplay {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AgentMetadata {
+    /// Trusted compact ref supplied by aliases or lifecycle history.
+    pub(crate) agent_ref: Option<String>,
     /// Canonical task path supplied by durable agent aliases or lifecycle history.
     pub(crate) task_path: AgentTaskPath,
     /// Human-friendly nickname shown in rendered tool-call rows.
@@ -116,6 +120,7 @@ impl AgentMetadata {
 
 #[derive(Clone, Copy)]
 struct AgentLabel<'a> {
+    agent_ref: Option<&'a str>,
     task_path: Option<&'a str>,
     thread_id: Option<ThreadId>,
     nickname: Option<&'a str>,
@@ -661,12 +666,13 @@ fn title_with_agent(
     spawn_request: Option<&SpawnRequestSummary>,
 ) -> HyperlinkLine {
     let mut title = title_text(format!("{prefix} "));
-    append_agent(&mut title, agent);
-    title
-        .line
-        .spans
-        .extend(spawn_request_spans(spawn_request.or(agent.spawn_request)));
-    append_task_path(&mut title, agent.task_path);
+    append_agent(
+        &mut title,
+        AgentLabel {
+            spawn_request: spawn_request.or(agent.spawn_request),
+            ..agent
+        },
+    );
     title
 }
 
@@ -750,6 +756,7 @@ pub(crate) fn parse_thread_id(thread_id: &str) -> Option<ThreadId> {
 
 fn agent_label(thread_id: ThreadId, metadata: &AgentMetadata) -> AgentLabel<'_> {
     AgentLabel {
+        agent_ref: metadata.agent_ref.as_deref(),
         task_path: match &metadata.task_path {
             AgentTaskPath::Unknown => None,
             AgentTaskPath::Known(task_path) => task_path.as_deref(),
@@ -764,85 +771,41 @@ fn agent_label(thread_id: ThreadId, metadata: &AgentMetadata) -> AgentLabel<'_> 
 fn agent_label_line(agent: AgentLabel<'_>) -> HyperlinkLine {
     let mut line = HyperlinkLine::new(Line::default());
     append_agent(&mut line, agent);
-    line.line
-        .spans
-        .extend(spawn_request_spans(agent.spawn_request));
-    append_task_path(&mut line, agent.task_path);
     line
 }
 
-fn append_task_path(line: &mut HyperlinkLine, task_path: Option<&str>) {
-    if let Some(task_path) = task_path.map(str::trim).filter(|path| !path.is_empty()) {
-        line.line.push_span(format!(" {task_path}").dim());
-    }
-}
-
 fn agent_label_plain(agent: AgentLabel<'_>) -> String {
-    let nickname = agent
-        .nickname
-        .map(str::trim)
-        .filter(|nickname| !nickname.is_empty());
-    let role = agent.role.map(str::trim).filter(|role| !role.is_empty());
-    let mut label = match (nickname, role, agent.thread_id) {
-        (Some(nickname), Some(role), _) => format!("{nickname} [{role}]"),
-        (Some(nickname), None, _) => nickname.to_string(),
-        (None, Some(role), _) => format!("[{role}]"),
-        (None, None, Some(thread_id)) => thread_id.to_string(),
-        (None, None, None) => "agent".to_string(),
-    };
-    if let Some(settings) = spawn_request_label(agent.spawn_request) {
-        label.push(' ');
-        label.push_str(&settings);
-    }
-    if let Some(task_path) = agent
-        .task_path
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    {
-        label.push(' ');
-        label.push_str(task_path);
-    }
-    label
+    Line::from(agent_label_spans(agent)).to_string()
 }
 
 fn append_agent(line: &mut HyperlinkLine, agent: AgentLabel<'_>) {
-    let name = if let Some(nickname) = agent
-        .nickname
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        nickname.to_string().bold()
-    } else if let Some(id) = agent.thread_id {
-        Span::from(id.to_string())
-    } else {
-        Span::from("agent")
-    };
-    push_agent_label(line, name.fg(accent_color()), agent.thread_id);
-    if let Some(role) = agent.role.map(str::trim).filter(|r| !r.is_empty()) {
-        line.line.push_span(" ".dim());
-        line.line.push_span(format!("[{role}]"));
+    let mut spans = agent_label_spans(agent).into_iter();
+    if let Some(identity) = spans.next() {
+        push_agent_label(line, identity, agent.thread_id);
     }
+    line.line.spans.extend(spans);
 }
 
-fn spawn_request_spans(spawn_request: Option<&SpawnRequestSummary>) -> Vec<Span<'static>> {
-    spawn_request_label(spawn_request)
-        .map(|details| vec![Span::from(" ").dim(), details.dim()])
-        .unwrap_or_default()
-}
-
-fn spawn_request_label(spawn_request: Option<&SpawnRequestSummary>) -> Option<String> {
-    let spawn_request = spawn_request?;
-    let model = spawn_request
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|model| !model.is_empty());
-    match (model, spawn_request.reasoning_effort.as_ref()) {
-        (Some(model), Some(reasoning_effort)) => Some(format!("({model} {reasoning_effort})")),
-        (Some(model), None) => Some(format!("({model})")),
-        (None, Some(reasoning_effort)) => Some(format!("({reasoning_effort})")),
-        (None, None) => None,
+fn agent_label_spans(agent: AgentLabel<'_>) -> Vec<Span<'static>> {
+    let fallback = agent
+        .thread_id
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "agent".to_string());
+    IdentityHeader {
+        fallback: &fallback,
+        nickname: agent.nickname,
+        role: agent.role,
+        task_path: agent.task_path,
+        agent_ref: agent.agent_ref,
+        model: agent
+            .spawn_request
+            .and_then(|settings| settings.model.as_deref()),
+        reasoning_effort: agent
+            .spawn_request
+            .and_then(|settings| settings.reasoning_effort.as_ref()),
     }
+    .render()
+    .spans
 }
 
 fn prompt_lines(prompt: &str, agent_prompt_preview_lines: usize) -> Vec<CollabDetail> {
@@ -1047,24 +1010,6 @@ mod tests {
                 agent_path: "/root/child".to_string(),
                 is_running_hint: false,
             })
-        );
-    }
-
-    #[test]
-    fn spawn_request_labels_preserve_partial_model_settings() {
-        assert_eq!(
-            spawn_request_label(Some(&SpawnRequestSummary {
-                model: Some("gpt-5.6-luna".to_string()),
-                reasoning_effort: None,
-            })),
-            Some("(gpt-5.6-luna)".to_string())
-        );
-        assert_eq!(
-            spawn_request_label(Some(&SpawnRequestSummary {
-                model: None,
-                reasoning_effort: Some(ReasoningEffortConfig::Max),
-            })),
-            Some("(max)".to_string())
         );
     }
 
@@ -1673,12 +1618,9 @@ mod tests {
             Some(crate::agent_color::nickname_color("Robie"))
         );
         assert!(title.spans[2].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(title.spans[4].content.as_ref(), "[explorer]");
-        assert_eq!(title.spans[4].style.fg, None);
-        assert!(title.spans[4].style.add_modifier.contains(Modifier::DIM));
-        assert_eq!(title.spans[6].content.as_ref(), "(gpt-5 high)");
-        assert_eq!(title.spans[6].style.fg, None);
-        assert!(title.spans[6].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(title.spans[3], Span::from(" [explorer]"));
+        assert_eq!(title.spans[4], "".dim());
+        assert_eq!(title.spans[5], " (gpt-5 high)".magenta());
     }
 
     #[test]
@@ -1746,6 +1688,7 @@ mod tests {
     ) -> AgentMetadata {
         if thread_id == robie_id {
             AgentMetadata {
+                agent_ref: None,
                 task_path: AgentTaskPath::Unknown,
                 agent_nickname: Some("Robie".to_string()),
                 agent_role: Some("explorer".to_string()),
@@ -1756,6 +1699,7 @@ mod tests {
             }
         } else if thread_id == bob_id {
             AgentMetadata {
+                agent_ref: None,
                 task_path: AgentTaskPath::Unknown,
                 agent_nickname: Some("Bob".to_string()),
                 agent_role: Some("worker".to_string()),
