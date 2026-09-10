@@ -1675,10 +1675,16 @@ impl App {
                 .iter()
                 .find(|agent| agent.thread_id == *receiver_thread_id);
             if self.threads.agent_navigation.alias(thread_id).is_none()
-                && let Some(task_path) = metadata.and_then(|agent| agent.task_path.clone())
+                && let Some(metadata) = metadata
             {
-                self.chat_widget
-                    .set_collab_agent_task_path(thread_id, Some(task_path));
+                if let Some(task_path) = &metadata.task_path {
+                    self.chat_widget
+                        .set_collab_agent_task_path(thread_id, Some(task_path.clone()));
+                }
+                if let Some(agent_ref) = &metadata.agent_ref {
+                    self.chat_widget
+                        .set_collab_agent_ref(thread_id, agent_ref.clone());
+                }
             }
             if self.threads.agent_navigation.get(&thread_id).is_some() {
                 continue;
