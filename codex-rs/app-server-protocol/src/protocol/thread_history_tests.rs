@@ -96,12 +96,14 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
         receiver_thread_ids: vec![owner, other],
         receiver_agents: vec![
             codex_protocol::protocol::CollabAgentRef {
+                agent_ref: None,
                 task_path: None,
                 thread_id: owner,
                 agent_nickname: Some("Worker".into()),
                 agent_role: None,
             },
             codex_protocol::protocol::CollabAgentRef {
+                agent_ref: None,
                 task_path: None,
                 thread_id: other,
                 agent_nickname: Some("Other".into()),
@@ -3314,6 +3316,7 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
             sender_thread_id: "00000000-0000-0000-0000-000000000001".into(),
             receiver_thread_ids: vec!["00000000-0000-0000-0000-000000000002".into()],
             receiver_agents: vec![CollabAgentRef {
+                agent_ref: None,
                 task_path: None,
                 thread_id: spawned_thread_id.to_string(),
                 agent_nickname: Some("Scout".into()),

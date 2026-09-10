@@ -465,6 +465,7 @@ impl App {
         } else if same_backend {
             for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
                 if let Some(alias) = self.threads.agent_navigation.alias(thread_id) {
+                    chat_widget.set_collab_agent_ref(thread_id, alias.agent_ref.to_string());
                     chat_widget.set_collab_agent_task_path(thread_id, alias.task_path.clone());
                 }
                 if self.primary_thread_id == Some(thread_id) {
