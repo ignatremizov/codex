@@ -761,25 +761,55 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<()> {
+        // Selection rebuilds the widget and can also attach a saved runtime. Keep
+        // that state machine out of callers such as /side and its cleanup paths.
+        Box::pin(self.select_agent_thread_with_mode(
+            tui,
+            app_server,
+            thread_id,
+            super::agent_cycling::AgentThreadSelectionMode::Inspect,
+        ))
+        .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn select_agent_thread_with_mode(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        selection_mode: super::agent_cycling::AgentThreadSelectionMode,
+    ) -> Result<bool> {
+        use super::agent_cycling::AgentThreadSelectionMode;
+
+        let available_only = selection_mode == AgentThreadSelectionMode::AvailableOnly;
         if self
             .agents_overview
             .pending_archives
             .contains_key(&thread_id)
         {
-            return Ok(());
+            return Ok(false);
         }
         if self
             .side_threads
             .get(&thread_id)
             .is_some_and(|side| side.close_request.is_some())
         {
-            self.chat_widget.add_info_message(
-                "Side chat is still closing. Try again in a moment.".to_string(),
-                /*hint*/ None,
-            );
-            return Ok(());
+            if !available_only {
+                self.chat_widget.add_info_message(
+                    "Side chat is still closing. Try again in a moment.".to_string(),
+                    /*hint*/ None,
+                );
+            }
+            return Ok(false);
         }
-
+        if available_only
+            && !self
+                .refresh_available_agent_for_cycle(app_server, thread_id)
+                .await
+        {
+            return Ok(false);
+        }
         let pending_profile_on_unavailable_thread = self.thread_unavailable(thread_id)
             && self.pending_server_profiles.contains_key(&thread_id);
         let cached_session = if self.thread_unavailable(thread_id) {
@@ -796,10 +826,10 @@ impl App {
             && !self.thread_unavailable(thread_id)
             && !self.chat_widget.is_read_only_view()
         {
-            return Ok(());
+            return Ok(true);
         }
         if !self.can_select_thread() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(pane) = self.sidebars.get_mut(&self.sidebar_parent()) {
             pane.agents.pending_link = None;
@@ -813,24 +843,29 @@ impl App {
             && self.primary_thread_id == Some(thread_id)
             && self.active_side_parent_thread_id() == Some(thread_id)
             && !self.should_attach_live_thread_for_selection(thread_id);
-        if !(known_side
+        if !(available_only
+            || known_side
             || live_parent
             || self
                 .refresh_agent_picker_thread_liveness(app_server, thread_id)
                 .await)
         {
-            self.add_agents_overview_error(format!(
-                "Agent thread {thread_id} is no longer available."
-            ));
-            return Ok(());
+            if !available_only {
+                self.add_agents_overview_error(format!(
+                    "Agent thread {thread_id} is no longer available."
+                ));
+            }
+            return Ok(false);
         }
         let mode = if self.should_attach_live_thread_for_selection(thread_id) {
             match self
                 .attach_live_thread_for_selection(app_server, thread_id)
                 .await
             {
+                Ok(false) if available_only => return Ok(false),
                 Ok(true) => SelectionMode::Live,
                 Ok(false) => SelectionMode::ReplayOnly,
+                Err(_) if available_only => return Ok(false),
                 Err(_) if self.thread_event_channels.contains_key(&thread_id) => {
                     SelectionMode::ReplayOnly
                 }
@@ -838,7 +873,7 @@ impl App {
                     self.add_agents_overview_error(format!(
                         "Failed to attach to agent thread {thread_id}: {err}"
                     ));
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         } else if self
@@ -855,6 +890,7 @@ impl App {
             app_server,
             thread_id,
             Selection {
+                navigation: selection_mode,
                 mode,
                 cached_session,
                 pending_profile_on_unavailable_thread,
@@ -883,13 +919,16 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
         selection: Selection,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         app_server.task_search.cancel();
         let Selection {
+            navigation,
             mode,
             cached_session,
             pending_profile_on_unavailable_thread,
         } = selection;
+        let available_only =
+            navigation == super::agent_cycling::AgentThreadSelectionMode::AvailableOnly;
         let mut is_replay_only = mode != SelectionMode::Live;
         let mut attached_replay_only = mode == SelectionMode::ReplayOnly;
         let previous_thread_id = self.active_thread_id;
@@ -904,13 +943,15 @@ impl App {
         self.save_active_thread_state().await;
         self.active_thread_id = None;
         let Some(mut snapshot) = self.activate_thread_for_replay(thread_id).await else {
-            self.add_agents_overview_error(format!(
-                "Agent thread {thread_id} is no longer available."
-            ));
+            if !available_only {
+                self.add_agents_overview_error(format!(
+                    "Agent thread {thread_id} is no longer available."
+                ));
+            }
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;
             }
-            return Ok(());
+            return Ok(false);
         };
 
         let session_verified = self
@@ -934,16 +975,32 @@ impl App {
             is_replay_only = true;
             attached_replay_only = true;
         }
+        if available_only
+            && (!session_verified || is_replay_only || !self.cycle_attachment_available(thread_id))
+        {
+            // Hydration may fail after the liveness read. Restore the previous active
+            // channel before trying the next keyboard candidate.
+            self.set_thread_active(thread_id, /*active*/ false).await;
+            if let Some(previous_thread_id) = previous_thread_id {
+                self.activate_thread_channel(previous_thread_id).await;
+            }
+            return Ok(false);
+        }
         if pending_profile_on_unavailable_thread && !is_replay_only && session_verified {
             self.pending_server_profiles.remove(&thread_id);
         }
         // Refreshing can merge restored turns into the store, so recap progress must be read only
         // after the refresh while the activated thread channel is still retained.
         let Some(channel) = self.thread_event_channels.get(&thread_id) else {
-            self.add_agents_overview_error(format!(
-                "Agent thread {thread_id} is no longer available."
-            ));
-            return Ok(());
+            if !available_only {
+                self.add_agents_overview_error(format!(
+                    "Agent thread {thread_id} is no longer available."
+                ));
+            }
+            if let Some(previous_thread_id) = previous_thread_id {
+                self.activate_thread_channel(previous_thread_id).await;
+            }
+            return Ok(false);
         };
         let recap_progress = {
             let mut store = channel.store.lock().await;
@@ -1069,7 +1126,7 @@ impl App {
         }
         self.refresh_pending_thread_approvals().await;
 
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn render_thread_snapshot(
@@ -2128,8 +2185,8 @@ impl App {
         }
     }
 
-    /// Returns the adjacent thread id for keyboard navigation, backfilling from the server if the
-    /// local cache has no neighbor.
+    /// Returns an eligible neighbor for keyboard navigation, backfilling loaded descendants if
+    /// the local cache has no available, unattempted member of the current root.
     ///
     /// Tries the fast path first: ask `AgentNavigationState` directly. If it returns `None` (no
     /// adjacent entry exists, typically because the cache was never populated with remote
@@ -2140,12 +2197,16 @@ impl App {
         &mut self,
         app_server: &mut AppServerSession,
         direction: AgentNavigationDirection,
+        attempted: &HashSet<ThreadId>,
     ) -> Option<ThreadId> {
         let current_thread = self.current_displayed_thread_id();
-        if let Some(thread_id) = self
-            .agent_navigation
-            .adjacent_thread_id(current_thread, direction)
-        {
+        let root = self.agent_root_thread_id()?;
+        if let Some(thread_id) = self.agent_navigation.adjacent_available_thread_id(
+            root,
+            current_thread,
+            direction,
+            |id| !attempted.contains(&id) && self.cycle_attachment_available(id),
+        ) {
             return Some(thread_id);
         }
 
@@ -2161,8 +2222,12 @@ impl App {
         {
             self.last_subagent_backfill_attempt = Some(primary_thread_id);
         }
-        self.agent_navigation
-            .adjacent_thread_id(self.current_displayed_thread_id(), direction)
+        self.agent_navigation.adjacent_available_thread_id(
+            self.agent_root_thread_id()?,
+            self.current_displayed_thread_id(),
+            direction,
+            |id| !attempted.contains(&id) && self.cycle_attachment_available(id),
+        )
     }
 
     pub(super) async fn resume_target_session(

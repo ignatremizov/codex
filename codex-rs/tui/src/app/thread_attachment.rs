@@ -39,6 +39,7 @@ pub(super) enum SelectionMode {
 }
 
 pub(super) struct Selection {
+    pub(super) navigation: super::agent_cycling::AgentThreadSelectionMode,
     pub(super) mode: SelectionMode,
     pub(super) cached_session: Option<ThreadSessionState>,
     pub(super) pending_profile_on_unavailable_thread: bool,
@@ -219,6 +220,14 @@ pub(super) async fn prepare(
         // Once subscribed, a second unanchored read could overlap live events.
         Err(err) if app_server.attachment_subscribed == Some(true) => Err(err),
         Err(resume_err) => {
+            let read_only =
+                if crate::session_start::is_archived_session_error(&resume_err, thread_id) {
+                    Some(ReadOnlyThread::Archived)
+                } else if crate::app_server_session::is_active_writer_error(&resume_err) {
+                    Some(ReadOnlyThread::ExternalWriter)
+                } else {
+                    None
+                };
             tracing::warn!(
                 thread_id = %thread_id,
                 error = %resume_err,
@@ -247,7 +256,7 @@ pub(super) async fn prepare(
                 Err(err) if App::can_fallback_from_include_turns_error(&err) => {}
                 Err(err) => return Err(err),
             }
-            if thread.turns.is_empty() {
+            if thread.turns.is_empty() && read_only.is_none() {
                 // A `thread/read` fallback without turns would create a blank local replay
                 // channel with no live listener attached, which blocks later real re-attach.
                 return Err(color_eyre::eyre::eyre!(
@@ -266,16 +275,7 @@ pub(super) async fn prepare(
             Ok(PreparedAttachment::ReplayOnly {
                 thread: Box::new(thread),
                 cwd,
-                read_only: if crate::session_start::is_archived_session_error(
-                    &resume_err,
-                    thread_id,
-                ) {
-                    Some(ReadOnlyThread::Archived)
-                } else if crate::app_server_session::is_active_writer_error(&resume_err) {
-                    Some(ReadOnlyThread::ExternalWriter)
-                } else {
-                    None
-                },
+                read_only,
             })
         }
     }
@@ -320,6 +320,7 @@ impl App {
             server,
             child,
             Selection {
+                navigation: super::agent_cycling::AgentThreadSelectionMode::Inspect,
                 mode: if live {
                     SelectionMode::Live
                 } else {
@@ -330,5 +331,6 @@ impl App {
             },
         )
         .await
+        .map(|_| ())
     }
 }

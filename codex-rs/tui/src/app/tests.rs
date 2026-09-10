@@ -21,6 +21,10 @@ mod thread_switch_replay_tests;
 
 #[path = "tests/advanced_reasoning_tests.rs"]
 mod advanced_reasoning_tests;
+#[path = "tests/agent_cycling_tests.rs"]
+mod agent_cycling_tests;
+#[path = "tests/agent_picker_refresh_tests.rs"]
+mod agent_picker_refresh_tests;
 #[path = "tests/agents_navigation_tests.rs"]
 mod agents_navigation_tests;
 #[path = "tests/approvals_reviewer_error_tests.rs"]
@@ -1909,7 +1913,7 @@ async fn stored_active_thread_uses_the_focused_widgets_exact_turn_origin() {
         .await
         .set_active_turn_id("turn-1".to_string());
 
-    app.store_active_thread_receiver().await;
+    app.save_active_thread_state().await;
 
     let snapshot = app.thread_event_channels[&thread_id]
         .store
@@ -4844,6 +4848,11 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     assert_eq!(app.current_displayed_thread_id(), Some(parent));
     // The name notification still updates the tab after focus returns to the parent.
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert_eq!(
+        app.thread_event_channels[&child].attachment(),
+        ThreadEventAttachment::Live
+    );
+    assert!(app.side_companions.contains_key(&child));
     loop {
         let event = time::timeout(Duration::from_secs(/*secs*/ 5), server.next_event())
             .await?
@@ -6951,7 +6960,8 @@ async fn closed_agent_return_shortcut_selects_immediate_parent() -> Result<()> {
 
     for key in ['c', 'd'] {
         if key == 'd' {
-            app.store_active_thread_receiver().await;
+            app.save_active_thread_state().await;
+            app.clear_active_thread().await;
             app.activate_thread_channel(child_thread_id).await;
             app.chat_widget
                 .handle_thread_session_quiet(test_thread_session(
