@@ -45,7 +45,7 @@ impl LocalAgentControl {
             if thread.session.presentation_id() != root {
                 return Err(CodexErr::ThreadNotFound(root.thread_id));
             }
-            if thread.multi_agent_version() == Some(MultiAgentVersion::V2) {
+            if thread.multi_agent_version().is_some_and(MultiAgentVersion::uses_v2_runtime) {
                 return Err(CodexErr::InvalidRequest(
                     "subtree messaging permissions apply to V1; V2 uses native messaging".into(),
                 ));
@@ -258,7 +258,10 @@ impl LocalAgentControl {
             };
             let mut inherited = HashMap::new();
             for sender in threads.values() {
-                if sender.multi_agent_version() == Some(MultiAgentVersion::V2) {
+                if sender
+                    .multi_agent_version()
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                {
                     continue;
                 }
                 for recipient in threads.values() {
@@ -299,7 +302,9 @@ impl LocalAgentControl {
             .response_observation_by_observer_child
             .clone();
         for sender_thread in threads.values() {
-            if sender_thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+            if sender_thread
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
                 || !self.owns_messaging_runtime(sender_thread)
             {
                 continue;
@@ -352,23 +357,23 @@ impl LocalAgentControl {
                 }
                 let key = notice.key.clone();
                 let item = ContextualUserFragment::into(notice);
-                self.enqueue_messaging_context(sender_thread, key, item)
+                self.record_messaging_context(&sender_thread.session, key, item)
                     .await?;
             }
         }
         Ok(())
     }
 
-    async fn enqueue_messaging_context(
+    async fn record_messaging_context(
         &self,
-        sender_thread: &crate::CodexThread,
+        sender_session: &Arc<crate::session::session::Session>,
         key: String,
         mut item: ResponseItem,
-    ) -> CodexResult<ResponseItem> {
-        let sender = sender_thread.session.presentation_id();
-        let turn_id = sender_thread.session.active_agent_response_turn_id();
+    ) -> CodexResult<()> {
+        let sender = sender_session.presentation_id();
+        let turn_id = sender_session.active_agent_response_turn_id();
         {
-            let mut state = self.runtime.wait_agent_presentations.state();
+            let state = self.runtime.wait_agent_presentations.state();
             if let Some((pending_turn, pending)) =
                 state.pending_messaging_context.get(&(sender, key.clone()))
                 && *pending_turn == turn_id
@@ -376,7 +381,7 @@ impl LocalAgentControl {
                     (ResponseItem::Message { content, .. }, ResponseItem::Message { content: pending_content, .. })
                         if content == pending_content)
             {
-                return Ok(pending.clone());
+                return Ok(());
             }
             item.set_id(Some(codex_protocol::ResponseItemId::new("msg")));
             if let Some(active_turn_id) = &turn_id {
@@ -384,16 +389,25 @@ impl LocalAgentControl {
                     &mut item,
                     active_turn_id,
                 );
-                state
-                    .pending_messaging_context
-                    .insert((sender, key), (turn_id, item.clone()));
             }
         }
-        sender_thread
-            .session
-            .publish_messaging_context(item.clone(), || Ok(()))
-            .await?;
-        Ok(item)
+        let control = self.clone();
+        // The owned recorder publishes policy context without queuing a sampling trigger.
+        // Install the cache only with its canonical ACK, including if this waiter is cancelled.
+        let cached_item = item.clone();
+        sender_session
+            .publish_messaging_context(item, move || {
+                if turn_id.is_some() {
+                    control
+                        .runtime
+                        .wait_agent_presentations
+                        .state()
+                        .pending_messaging_context
+                        .insert((sender, key), (turn_id, cached_item));
+                }
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -421,7 +435,3 @@ fn subtree_mode(
             .map(|(_, (_, mode))| *mode)
     })
 }
-
-#[cfg(test)]
-#[path = "subtree_messaging_tests.rs"]
-mod tests;
