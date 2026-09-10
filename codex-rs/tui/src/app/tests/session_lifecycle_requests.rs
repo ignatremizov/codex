@@ -4425,6 +4425,7 @@ pub(super) enum HistoryCapabilities {
     LegacyDynamicToolsAndHistory,
     ForkHydrationFails,
     ReadAfterResumeFails,
+    ThreadResumeFails,
     ItemsListFails,
     ItemsAndSummaryTurnsFail,
     ThreadListFails,
@@ -4762,6 +4763,8 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 .expect("request recorder lock")
                                 .iter()
                                 .any(|recorded| recorded.method == "thread/resume"))
+                        || (history_capabilities == HistoryCapabilities::ThreadResumeFails
+                            && request.method == "thread/resume")
                     {
                         JSONRPCMessage::Error(JSONRPCError {
                             id: request_id,
@@ -12232,6 +12235,55 @@ async fn closed_child_selection_restores_model_and_effort_from_rollout() -> Resu
         .collect::<Vec<_>>()
         .join(" ");
     assert_eq!(session_model_line, "model: gpt-5.6-sol low");
+
+    assert_eq!(
+        app_server
+            .thread_read(child_thread_id, /*include_turns*/ false)
+            .await?
+            .status,
+        ThreadStatus::NotLoaded,
+        "inspecting saved history must not load a writer",
+    );
+    app_server.thread_archive(child_thread_id).await?;
+    app.enqueue_thread_notification(
+        child_thread_id,
+        ServerNotification::ThreadArchived(codex_app_server_protocol::ThreadArchivedNotification {
+            thread_id: child_thread_id.to_string(),
+        }),
+    )
+    .await?;
+    assert!(app.chat_widget.is_archived_view());
+
+    // Unarchiving from another client is an explicit recovery, not another history inspection.
+    app_server.thread_unarchive(child_thread_id).await?;
+    app.enqueue_thread_notification(
+        child_thread_id,
+        ServerNotification::ThreadUnarchived(
+            codex_app_server_protocol::ThreadUnarchivedNotification {
+                thread_id: child_thread_id.to_string(),
+            },
+        ),
+    )
+    .await?;
+    let recover = std::iter::from_fn(|| app_event_rx.try_recv().ok())
+        .find(
+            |event| matches!(event, AppEvent::ResumeUnarchivedThread(id) if *id == child_thread_id),
+        )
+        .expect("automatic child recovery event");
+    Box::pin(app.handle_event(&mut tui, &mut app_server, recover)).await?;
+    let resumes = recorded_params(&requests, "thread/resume");
+    let [resume] = resumes.as_slice() else {
+        panic!("one explicit live recovery expected, got {resumes:?}");
+    };
+    assert_eq!(resume["threadId"], child_thread_id.to_string());
+    assert_eq!(
+        (
+            app.chat_widget.thread_id(),
+            app.chat_widget.is_read_only_view(),
+            app.threads.thread_event_channels[&child_thread_id].attachment(),
+        ),
+        (Some(child_thread_id), false, ThreadEventAttachment::Live),
+    );
 
     app_server.shutdown().await?;
     proxy.await??;

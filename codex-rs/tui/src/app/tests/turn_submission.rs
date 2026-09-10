@@ -1,3 +1,6 @@
+use super::session_lifecycle_requests::display_test_thread;
+use super::session_lifecycle_requests::recorded_params;
+use super::session_lifecycle_requests::start_recording_app_server;
 use super::*;
 use crate::chatwidget::UserMessage;
 use codex_app_server_protocol::CodexErrorInfo;
@@ -431,6 +434,92 @@ async fn replay_only_thread_resume_failure_is_shown_without_exiting() -> Result<
     assert!(!app.chat_widget.maybe_send_next_queued_input());
 
     app_server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_only_first_submission_quarantines_an_external_writer() -> Result<()> {
+    let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
+    let thread_id = ThreadId::from_string(
+        &app_test_support::create_fake_rollout(
+            app.config.codex_home.as_path(),
+            "2026-01-02T00-00-00",
+            "2026-01-02T00:00:00Z",
+            "Saved conversation",
+            Some(app.config.model_provider_id.as_str()),
+            /*git_info*/ None,
+        )
+        .map_err(|error| color_eyre::eyre::eyre!("failed to create history rollout: {error}"))?,
+    )?;
+    let writer = Arc::new(codex_rollout::WriterLockCoordinator::new(
+        app.config.codex_home.as_path(),
+    ));
+    let lock = writer.acquire(thread_id)?;
+    let (mut app_server, requests, proxy) = start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.ensure_thread_channel(thread_id).mark_replay_only();
+    display_test_thread(&mut app, thread_id);
+    assert!(!app.chat_widget.is_read_only_view());
+    let revision = "observed-revision".to_string();
+    app_server
+        .unread_revisions
+        .insert(thread_id, revision.clone());
+    while app_event_rx.try_recv().is_ok() {}
+    app.chat_widget
+        .restore_user_message_to_composer(UserMessage::from("Continue after the other writer"));
+    app.chat_widget
+        .handle_key_event(KeyEvent::from(KeyCode::Enter));
+    let op = next_user_turn_op(&mut op_rx);
+    Box::pin(app.handle_event(&mut tui, &mut app_server, AppEvent::CodexOp(op))).await?;
+
+    let resumes = recorded_params(&requests, "thread/resume");
+    let [resume] = resumes.as_slice() else {
+        panic!("one lazy resume expected, got {resumes:?}");
+    };
+    assert_eq!(resume["threadId"], thread_id.to_string());
+    assert!(recorded_params(&requests, "turn/start").is_empty());
+    assert_eq!(
+        (
+            app.threads.thread_event_channels[&thread_id].attachment(),
+            app.chat_widget.queued_user_message_texts(),
+        ),
+        (
+            ThreadEventAttachment::ExternalWriter,
+            vec!["Continue after the other writer".to_string()],
+        ),
+    );
+    assert!(app.chat_widget.is_external_writer_view());
+    assert!(!app.chat_widget.maybe_send_next_queued_input());
+    let frozen_receipt = Some((thread_id, revision));
+    assert_eq!(app_server.frozen_receipt, frozen_receipt);
+    assert!(!app_server.unread_revisions.contains_key(&thread_id));
+    insta::assert_snapshot!(render_bottom_popup(&app.chat_widget, /*width*/ 100), @"
+      🔒   This conversation is open in another app                                          r to retry
+          Close it there and press R to continue here.
+
+       r retry   f fork   ←/esc command center   ⌃c/q exit   ⌃t transcript
+    ");
+
+    // Retry while the other writer still holds the lease. A failed retry must not
+    // erase the unread revision already associated with the frozen transcript.
+    Box::pin(app.handle_key_event(
+        &mut tui,
+        &mut app_server,
+        KeyEvent::from(KeyCode::Char('r')),
+    ))
+    .await;
+    assert_eq!(recorded_params(&requests, "thread/resume").len(), 2);
+    assert!(app.chat_widget.is_external_writer_view());
+    assert_eq!(app_server.frozen_receipt, frozen_receipt);
+
+    drop(lock);
+    app_server.shutdown().await?;
+    proxy.await??;
     Ok(())
 }
 

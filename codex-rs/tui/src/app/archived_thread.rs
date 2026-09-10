@@ -2,6 +2,7 @@
 //! Archive metadata is separate from attachment; archived channels only replay cached events.
 
 use super::*;
+use crate::app::agent_cycling::AgentThreadSelectionMode;
 use crate::chatwidget::ReadOnlyThread;
 
 pub(super) fn read_only_reason(
@@ -78,7 +79,14 @@ pub(super) async fn resume_displayed_thread(
         if let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id) {
             channel.archived = false;
         }
-        if let Err(error) = app.select_agent_thread(tui, app_server, thread_id).await {
+        if let Err(error) = Box::pin(app.select_agent_thread_with_mode(
+            tui,
+            app_server,
+            thread_id,
+            AgentThreadSelectionMode::Resume,
+        ))
+        .await
+        {
             app.chat_widget
                 .add_error_message(format!("Failed to reopen agent: {error}"));
         }
