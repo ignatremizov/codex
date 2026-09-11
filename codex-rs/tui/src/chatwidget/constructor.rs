@@ -265,6 +265,7 @@ impl ChatWidget {
             adaptive_chunking: AdaptiveChunkingPolicy::default(),
             stream_controller: None,
             plan_stream_controller: None,
+            active_streaming_phase: None,
             pending_stream_consolidations: 0,
             pending_clipboard: None,
             pending_image_paste: None,
