@@ -9,10 +9,13 @@ use crate::agent::response_observation::ResponseObservationPolicy;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
 use codex_protocol::WakeEventFinalDelivery;
 use codex_protocol::WakeEventFlags;
+use codex_protocol::WakeEventMailboxSubscription;
 use codex_protocol::WakeEventSurface;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
+use codex_thread_store::MailboxFinalSubscriptionRequest;
 use codex_tools::ToolSpec;
 
 pub(crate) struct Handler;
@@ -53,7 +56,16 @@ impl Handler {
         let arguments = function_arguments(payload)?;
         let args: SendInputArgs = parse_arguments(&arguments)?;
         let input_items = parse_collab_input(args.message, args.items)?;
-        let mailbox = matches!(args.w, SendInputMode::Mailbox);
+        let mailbox = matches!(args.w, SendInputMode::Mailbox(_));
+        let mailbox_final_subscription = match args.w {
+            SendInputMode::Mailbox(WakeEventMailboxSubscription::Wake) => {
+                MailboxFinalSubscriptionRequest::Wake
+            }
+            SendInputMode::Response(_)
+            | SendInputMode::Mailbox(WakeEventMailboxSubscription::None) => {
+                MailboxFinalSubscriptionRequest::None
+            }
+        };
         if mailbox && args.interrupt {
             return Err(FunctionCallError::RespondToModel(
                 "mailbox input cannot interrupt a receiver; omit interrupt when using w:z"
@@ -67,7 +79,7 @@ impl Handler {
         }
         let response_observation = match args.w {
             SendInputMode::Response(policy) => policy,
-            SendInputMode::Mailbox => ResponseObservationPolicy::from_parts(
+            SendInputMode::Mailbox(_) => ResponseObservationPolicy::from_parts(
                 /*commentary*/ false,
                 FinalResponseObservation::None,
             ),
@@ -126,27 +138,22 @@ impl Handler {
             .get_agent_presentation_ref(receiver_thread_id)
             .await
             .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-        let sends_to_descendant = !mailbox
-            && local_agent_control
+        if args.interrupt
+            && let Some(thread) = &thread
+        {
+            if !local_agent_control
                 .is_live_agent_descendant(session.thread_id, receiver_thread_id)
                 .await
-                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-        if args.interrupt && !sends_to_descendant {
-            return Err(FunctionCallError::RespondToModel(
-                "an agent reply route authorizes input, not interruption of its parent or peer"
-                    .to_string(),
-            ));
-        }
-        if let Some(thread) = &thread {
-            local_agent_control
-                .ensure_scoped_reply_route_supported(thread, response_observation)
-                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
-            if args.interrupt {
-                local_agent_control
-                    .interrupt_thread(thread, Op::Interrupt)
-                    .await
-                    .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+                .map_err(|err| collab_agent_error(receiver_thread_id, err))?
+            {
+                return Err(FunctionCallError::RespondToModel(
+                    "an agent can only interrupt its descendants".to_string(),
+                ));
             }
+            local_agent_control
+                .interrupt_thread(thread, Op::Interrupt)
+                .await
+                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
         }
         session
             .emit_turn_item_started(
@@ -179,7 +186,7 @@ impl Handler {
             cyber_access_program: turn.cyber_access_program,
             ..Default::default()
         };
-        let result = async {
+        let mut result = async {
             let Some(thread) = &thread else {
                 // Acceptance may hint a loaded receiver's inventory scheduler; this tool
                 // does not admit a payload-bearing turn or deliver the payload to its model.
@@ -190,84 +197,52 @@ impl Handler {
                         &call_id,
                         receiver_thread_id,
                         input_items,
+                        mailbox_final_subscription,
                     )
                     .await
                     .map(|accepted| SendInputResult {
                         submission_id: accepted.id,
                         status: SendInputAdmissionStatus::MailboxAccepted,
+                        hint: None,
                     });
             };
             let target = AgentInputTarget::Exact(thread.session.presentation_id());
-            if sends_to_descendant {
-                let input = local_agent_control
-                    .attribute_model_input(
-                        session.presentation_id(),
-                        receiver_thread_id,
-                        &turn.sub_id,
-                        input_items,
-                    )
-                    .await?;
-                if response_observation.queue_input() {
-                    local_agent_control
-                        .queue_input_observing_response(QueuedInputObservationParams {
-                            target,
-                            input,
-                            start_options,
-                            observer: session.presentation_id(),
-                            response_observation,
-                            task_preview: None,
-                            authored_selector: None,
-                        })
-                        .await
-                        .map(|submission| SendInputResult {
-                            submission_id: submission.queue_id.to_string(),
-                            status: SendInputAdmissionStatus::Queued,
-                        })
-                } else {
-                    local_agent_control
-                        .send_agent_input_observing_response(
-                            target,
-                            input,
-                            start_options,
-                            session.presentation_id(),
-                            response_observation,
-                        )
-                        .await
-                        .and_then(|submission| submission.into_strict_result())
-                        .map(|submission_id| SendInputResult {
-                            submission_id,
-                            status: SendInputAdmissionStatus::Submitted,
-                        })
-                }
-            } else if response_observation.queue_input() {
+            let observer = session.presentation_id();
+            let input = local_agent_control
+                .attribute_model_input(observer, receiver_thread_id, &turn.sub_id, input_items)
+                .await?;
+            if response_observation.queue_input() {
                 local_agent_control
-                    .queue_scoped_agent_input_observing_response(
-                        session.presentation_id(),
-                        &turn.sub_id,
+                    .queue_input_observing_response(QueuedInputObservationParams {
                         target,
-                        input_items,
+                        input,
                         start_options,
+                        observer,
                         response_observation,
-                    )
+                        task_preview: None,
+                        authored_selector: None,
+                    })
                     .await
                     .map(|submission| SendInputResult {
                         submission_id: submission.queue_id.to_string(),
                         status: SendInputAdmissionStatus::Queued,
+                        hint: None,
                     })
             } else {
                 local_agent_control
-                    .send_scoped_agent_input_observing_response(
-                        session.presentation_id(),
-                        &turn.sub_id,
+                    .send_agent_input_observing_response(
                         target,
-                        input_items,
+                        input,
                         start_options,
+                        observer,
                         response_observation,
                     )
                     .await
+                    .and_then(|submission| submission.into_strict_result())
                     .map(|submission_id| SendInputResult {
                         submission_id,
                         status: SendInputAdmissionStatus::Submitted,
+                        hint: None,
                     })
             }
         }
@@ -284,6 +259,16 @@ impl Handler {
             AgentStatus::NotFound
         };
         drop(residency_pin);
+        if mailbox
+            && let Ok(result) = &mut result
+            && matches!(
+                local_agent_control.get_status(receiver_thread_id).await,
+                AgentStatus::NotFound
+            )
+        {
+            result.hint =
+                Some("Mail saved; receiver not loaded. Use resume_agent first.".to_string());
+        }
         let tool_call_status = if result.is_ok() && mailbox {
             CollabAgentToolCallStatus::Completed
         } else if result.is_ok() {
@@ -350,7 +335,7 @@ struct SendInputArgs {
 #[derive(Clone, Copy, Debug)]
 enum SendInputMode {
     Response(ResponseObservationPolicy),
-    Mailbox,
+    Mailbox(WakeEventMailboxSubscription),
 }
 
 impl Default for SendInputMode {
@@ -370,7 +355,7 @@ impl<'de> Deserialize<'de> for SendInputMode {
                 serde::de::Error::custom(format!("invalid wake/event state `{value}`; {error}"))
             })?;
         if flags.mailbox_input {
-            return Ok(Self::Mailbox);
+            return Ok(Self::Mailbox(flags.mailbox_subscription));
         }
         let final_response = match flags.final_delivery {
             WakeEventFinalDelivery::Passive => FinalResponseObservation::Passive,
@@ -389,6 +374,8 @@ impl<'de> Deserialize<'de> for SendInputMode {
 pub(crate) struct SendInputResult {
     submission_id: String,
     status: SendInputAdmissionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -402,6 +389,8 @@ enum SendInputAdmissionStatus {
 #[derive(Serialize)]
 struct SendInputModelResult<'a> {
     status: &'a SendInputAdmissionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'a str>,
 }
 
 #[cfg(test)]
@@ -423,6 +412,7 @@ impl ToolOutput for SendInputResult {
             payload,
             &SendInputModelResult {
                 status: &self.status,
+                hint: self.hint.as_deref(),
             },
             Some(true),
             "send_input",
@@ -433,6 +423,7 @@ impl ToolOutput for SendInputResult {
         tool_output_code_mode_result(
             &SendInputModelResult {
                 status: &self.status,
+                hint: self.hint.as_deref(),
             },
             "send_input",
         )

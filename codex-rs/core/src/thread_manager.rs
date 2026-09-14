@@ -1769,7 +1769,6 @@ impl ThreadManager {
                 .resume_thread_with_options_and_current_owner(
                     options,
                     Arc::clone(&self.state.auth_manager),
-                    /*live_revert_messaging*/ None,
                     startup,
                     forked_from_thread_id,
                 )
@@ -1889,7 +1888,6 @@ impl ThreadManager {
             auth_manager,
             parent_trace,
             client_mcp_extensions,
-            /*live_revert_messaging*/ None,
         )
         .await
     }
@@ -2502,6 +2500,16 @@ impl ThreadManagerState {
                     "failed to load model context for thread {thread_id}: {err}"
                 )),
             })
+    }
+
+    /// Revoke durable mailbox tokens after committed graph authority changes.
+    pub(crate) async fn supersede_mailbox_final_subscriptions_for_threads(
+        &self,
+        thread_ids: Vec<ThreadId>,
+    ) -> Result<(), ThreadStoreError> {
+        self.thread_store
+            .supersede_mailbox_final_subscriptions_for_threads(thread_ids)
+            .await
     }
 
     pub(crate) async fn send_pinned_op(
@@ -3709,21 +3717,6 @@ impl ThreadManagerState {
             .config_layer_stack
             .mcp_ema_cancellation()
             .clone();
-        if registration == ThreadRegistrationMode::Immediate
-            && self.agent_control_factory.is_none()
-            && let Err(error) = session
-                .services
-                .local_agent_runtime
-                .control(session.session_id())
-                .restore_agent_send_settings(session.presentation_id())
-                .await
-        {
-            if let Err(shutdown_error) = io.shutdown_and_wait().await {
-                warn!(%shutdown_error, "settings restoration shutdown failed");
-                io.session_loop_termination.clone().await;
-            }
-            return Err(error);
-        }
         let policy_changed = "Guardian policy changed during startup; retry starting the thread";
         let check_guardian = !session_source.is_internal();
         let mut reload_policy = false;
@@ -3799,6 +3792,16 @@ impl ThreadManagerState {
                     // All registration checks passed; publish the receipt with this insertion.
                     registered.store(true, Ordering::Release);
                     entry.insert(Arc::clone(&thread));
+                    if self.agent_control_factory.is_none() {
+                        thread
+                            .session
+                            .services
+                            .local_agent_runtime
+                            .control(thread.session.session_id())
+                            .schedule_mailbox_final_subscription_recovery(
+                                thread.session.presentation_id(),
+                            );
+                    }
                 }
                 let tier_acceptance = pending_service_tier.and_then(|(mut state, update)| {
                     state.service_tier_acceptance =

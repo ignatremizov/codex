@@ -57,7 +57,6 @@ use crate::unified_exec::TerminalSession;
 use crate::unified_exec::UnifiedExecContext;
 use crate::unified_exec::UnifiedExecError;
 use crate::unified_exec::UnifiedExecProcessManager;
-use crate::unified_exec::WriteStdinInteractionEvent;
 use crate::unified_exec::WriteStdinRequest;
 use crate::unified_exec::async_watcher::emit_exec_end_for_unified_exec;
 use crate::unified_exec::async_watcher::emit_failed_exec_end_for_unified_exec;
@@ -65,6 +64,9 @@ use crate::unified_exec::async_watcher::exit_watcher;
 use crate::unified_exec::async_watcher::start_streaming_output;
 use crate::unified_exec::clamp_yield_time;
 use crate::unified_exec::generate_chunk_id;
+use crate::unified_exec::output_collection::OutputCollectionInterrupts;
+use crate::unified_exec::output_collection::TerminalWaitReporter;
+use crate::unified_exec::output_collection::collect_output_until_deadline;
 use crate::unified_exec::process::OutputBuffers;
 use crate::unified_exec::process::OutputHandles;
 use crate::unified_exec::process::UnifiedExecProcess;
@@ -81,9 +83,9 @@ use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::SandboxErr;
-use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecCommandSource;
-use codex_protocol::protocol::TerminalInteractionEvent;
+use codex_protocol::protocol::TerminalWaitCompletionReason;
+use codex_protocol::protocol::TerminalWaitMode;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
 use codex_tools::ToolName;
 use codex_utils_head_tail_buffer::HeadTailBuffer;
@@ -117,12 +119,6 @@ fn advisory_deadline_at_ms(now_ms: i64, wait: Duration) -> Option<i64> {
     i64::try_from(wait.as_millis())
         .ok()
         .and_then(|wait_ms| now_ms.checked_add(wait_ms))
-}
-
-fn extend_deadline(deadline: &mut Option<Instant>, extension: Duration) {
-    if let Some(current_deadline) = *deadline {
-        *deadline = current_deadline.checked_add(extension);
-    }
 }
 
 /// Test-only override for deterministic unified exec process IDs.
@@ -792,10 +788,11 @@ impl UnifiedExecProcessManager {
             .checked_add(wait)
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
-        let collect = Self::collect_output_until_deadline(
+        let collect = collect_output_until_deadline(
             process.output_handles(),
             (!attribution_interrupted).then(|| elicitations.tool_results.subscribe()),
             Some(deadline),
+            None,
         );
         let collected_output = if let Some(completion) = completion.as_mut() {
             // Keep the collector and terminal registered while result delivery is
@@ -815,15 +812,15 @@ impl UnifiedExecProcessManager {
                 }
             }
             match output {
-                Some(output) => output,
-                None => collect.await,
+                Some(output) => output.collected,
+                None => collect.await.collected,
             }
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
             output = collect => Some(output),
         } {
-            output
+            output.collected
         } else if process_stored {
             return Err(UnifiedExecError::Cancelled);
         } else {
@@ -1085,18 +1082,47 @@ impl UnifiedExecProcessManager {
         if let Some(call_id) = trace_id(&request.terminal.call_id) {
             tracing::Span::current().record("original_exec_call_id", call_id);
         }
-        // Serialize writes and polls on the original terminal.
-        let _interaction_guard = locked_process.interaction_lock().lock_owned().await;
+
+        // Different terminal sessions can be polled concurrently, but reads and
+        // writes against one terminal must not overlap because they share a
+        // draining output buffer and process lifecycle.
+        if context.cancellation_token.is_cancelled() {
+            return Err(UnifiedExecError::process_failed(
+                "write_stdin cancelled".to_string(),
+            ));
+        }
+        let _interaction_guard = tokio::select! {
+            biased;
+            _ = context.cancellation_token.cancelled() => {
+                return Err(UnifiedExecError::process_failed(
+                    "write_stdin cancelled".to_string(),
+                ));
+            }
+            guard = locked_process.interaction_lock().lock_owned() => guard,
+        };
+        if context.cancellation_token.is_cancelled() {
+            return Err(UnifiedExecError::process_failed(
+                "write_stdin cancelled".to_string(),
+            ));
+        }
         // A queued write must observe strict review enabled while it was waiting.
         let strict_auto_review = context.step_context.turn.strict_auto_review_enabled();
-        let approval = {
-            let store = self.process_store.lock().await;
-            let entry = store
-                .processes
-                .get(&process_id)
-                .filter(|entry| Arc::ptr_eq(&entry.process, locked_process))
-                .ok_or(UnifiedExecError::UnknownProcessId { process_id })?;
-            entry.stdin_approval(context, request.input, strict_auto_review)?
+        let approval = tokio::select! {
+            biased;
+            _ = context.cancellation_token.cancelled() => {
+                return Err(UnifiedExecError::process_failed(
+                    "write_stdin cancelled".to_string(),
+                ));
+            }
+            result = async {
+                let store = self.process_store.lock().await;
+                let entry = store
+                    .processes
+                    .get(&process_id)
+                    .filter(|entry| Arc::ptr_eq(&entry.process, locked_process))
+                    .ok_or(UnifiedExecError::UnknownProcessId { process_id })?;
+                entry.stdin_approval(context, request.input, strict_auto_review)
+            } => result?,
         };
         if let Some((approval, approval_reason)) = approval {
             let unreviewable_input_error = || {
@@ -1152,15 +1178,28 @@ impl UnifiedExecProcessManager {
                 retry_reason: None,
                 network_approval_context: None,
             };
-            context
-                .session
-                .request_approval(approval, approval_context, /*command_approval*/ None)
-                .await
+            let approval_result = tokio::select! {
+                biased;
+                _ = context.cancellation_token.cancelled() => {
+                    return Err(UnifiedExecError::Cancelled);
+                }
+                result = context.session.request_approval(approval, approval_context, /*command_approval*/ None) => result,
+            };
+            approval_result
                 .result
                 .map_err(UnifiedExecError::StdinApproval)?;
         }
 
         // Revalidate the identity after approval: a removed process ID can be reused.
+        let prepared_process_handles = tokio::select! {
+            biased;
+            _ = context.cancellation_token.cancelled() => {
+                return Err(UnifiedExecError::process_failed(
+                    "write_stdin cancelled".to_string(),
+                ));
+            }
+            result = self.prepare_process_handles(process_id, locked_process) => result?,
+        };
         let PreparedProcessHandles {
             process,
             output,
@@ -1172,9 +1211,7 @@ impl UnifiedExecProcessManager {
             process_id,
             tty,
             ..
-        } = self
-            .prepare_process_handles(process_id, locked_process)
-            .await?;
+        } = prepared_process_handles;
         context
             .session
             .services
@@ -1184,189 +1221,230 @@ impl UnifiedExecProcessManager {
                 &context.call_id,
                 &call_id,
             );
-        let yield_time_ms =
-            self.effective_write_stdin_yield_time_ms(request.input, request.yield_time_ms);
-        // Emit only after acquiring and revalidating the exact process. The original
-        // exec call ID identifies a process, not an individual poll.
-        let empty_poll_event = request
-            .interaction_event
-            .as_ref()
-            .filter(|_| request.input.is_empty());
-        let poll_call_id = call_id.clone();
-        if let Some(event) = empty_poll_event {
-            let deadline_at_ms = advisory_deadline_at_ms(
-                now_unix_timestamp_ms(),
-                Duration::from_millis(yield_time_ms),
-            );
-            event
-                .session
-                .send_event(
-                    event.turn,
-                    EventMsg::TerminalInteraction(TerminalInteractionEvent {
-                        call_id: poll_call_id.clone(),
-                        process_id: process_id.to_string(),
-                        stdin: String::new(),
-                        deadline_at_ms,
-                    }),
-                )
-                .await;
+        if context.cancellation_token.is_cancelled() {
+            return Err(UnifiedExecError::process_failed(
+                "write_stdin cancelled".to_string(),
+            ));
         }
-        let result = async {
-            // A Code Mode callback can outlive its turn while approval is pending.
-            // Cancel before a write can consume the final output of an exited remote process.
-            let has_input = !request.input.is_empty();
-            if has_input
-                && (context.cancellation_token.is_cancelled()
-                    || context.step_context.turn_cancellation.is_cancelled())
-            {
-                return Err(UnifiedExecError::Cancelled);
-            }
-
-            let remote_exited = process.has_exited()
-                && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
-            if has_input && !remote_exited {
-                if !tty {
-                    if request.input == INTERRUPT {
-                        process.interrupt().await?;
-                    } else {
-                        return Err(UnifiedExecError::StdinClosed);
+        if !request.input.is_empty() && context.step_context.turn_cancellation.is_cancelled() {
+            return Err(UnifiedExecError::Cancelled);
+        }
+        let remote_exited =
+            process.has_exited() && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
+        // A write racing with remote exit still collects the remaining output.
+        if !request.input.is_empty() && !remote_exited {
+            if !tty {
+                if request.input == INTERRUPT {
+                    tokio::select! {
+                        biased;
+                        _ = context.cancellation_token.cancelled() => {
+                            return Err(UnifiedExecError::process_failed(
+                                "write_stdin cancelled".to_string(),
+                            ));
+                        }
+                        _ = context.step_context.turn_cancellation.cancelled() => {
+                            return Err(UnifiedExecError::Cancelled);
+                        }
+                        result = process.interrupt() => result?,
                     }
-                } else if let Err(err) = process.write(request.input.as_bytes()).await
-                    && !process.has_exited()
-                {
-                    if matches!(err, UnifiedExecError::ProcessFailed { .. }) {
-                        process.terminate();
-                        self.release_process(process_id, Some(locked_process)).await;
+                } else {
+                    return Err(UnifiedExecError::StdinClosed);
+                }
+            } else {
+                // A remote process may accept the write before cancellation. Losing
+                // the caller must leave a live process available to the next poll.
+                let write_result = tokio::select! {
+                    biased;
+                    _ = context.cancellation_token.cancelled() => {
+                        return Err(UnifiedExecError::Cancelled);
                     }
-                    return Err(err);
+                    _ = context.step_context.turn_cancellation.cancelled() => {
+                        return Err(UnifiedExecError::Cancelled);
+                    }
+                    result = process.write(request.input.as_bytes()) => result,
+                };
+                match write_result {
+                    Ok(())
+                        if context.cancellation_token.is_cancelled()
+                            || context.step_context.turn_cancellation.is_cancelled() =>
+                    {
+                        return Err(UnifiedExecError::Cancelled);
+                    }
+                    Ok(()) => {}
+                    Err(_) if process.has_exited() => {
+                        // An exit racing the write can still have pending output.
+                    }
+                    Err(err) => {
+                        if context.cancellation_token.is_cancelled()
+                            || context.step_context.turn_cancellation.is_cancelled()
+                        {
+                            return Err(UnifiedExecError::Cancelled);
+                        }
+                        if matches!(err, UnifiedExecError::ProcessFailed { .. }) {
+                            process.terminate();
+                            self.release_process(process_id, Some(locked_process)).await;
+                        }
+                        return Err(err);
+                    }
                 }
             }
+        }
 
-            let start = Instant::now();
+        let start = Instant::now();
+        let (deadline, deadline_at_ms, wait_mode) = if request.wait_until_exit {
+            (None, None, TerminalWaitMode::UntilExit)
+        } else {
+            let yield_time_ms =
+                self.effective_write_stdin_yield_time_ms(request.input, request.yield_time_ms);
             let deadline = deadline_after(start, yield_time_ms);
-            let collected_output =
-                Self::collect_output_until_deadline(&output, pause_state, deadline).await;
-            let mut collected_output = Self::finish_output_collection_after_exit(
+            let deadline_at_ms = i64::try_from(yield_time_ms)
+                .ok()
+                .and_then(|yield_time_ms| now_unix_timestamp_ms().checked_add(yield_time_ms));
+            (deadline, deadline_at_ms, TerminalWaitMode::Timed)
+        };
+        let wait_reporter = request.interaction_event.as_ref().map(|interaction_event| {
+            TerminalWaitReporter::new(
+                interaction_event,
+                call_id.clone(),
+                process_id,
+                request.input,
+                wait_mode,
+                deadline_at_ms,
+            )
+        });
+        if let Some(wait_reporter) = wait_reporter.as_ref() {
+            wait_reporter.started().await;
+        }
+        let collected_output = collect_output_until_deadline(
+            &output,
+            pause_state,
+            deadline,
+            Some(OutputCollectionInterrupts {
+                cancellation_token: context.cancellation_token.clone(),
+                user_input_wait: request.user_input_wait,
+            }),
+        )
+        .await;
+        let mut completion_reason = collected_output.completion_reason;
+        let collected_output = collected_output.collected;
+        let mut collected_output = Self::finish_output_collection_after_exit(
+            process.as_ref(),
+            &output.output_buffer,
+            &output.cancellation_token,
+            collected_output,
+        )
+        .await;
+        if network_approval
+            .as_ref()
+            .is_some_and(DeferredNetworkApproval::is_cancelled)
+        {
+            let message = network_denial_message(network_approval.clone());
+            if let Some(wait_reporter) = wait_reporter.as_ref() {
+                wait_reporter
+                    .finished(TerminalWaitCompletionReason::Failed)
+                    .await;
+            }
+            self.release_process(process_id, Some(locked_process)).await;
+            return Err(fail_process_with_message(process.as_ref(), message));
+        }
+        if let Some(message) = process.failure_message() {
+            let finish_result = finish_network_approval(network_approval.clone());
+            self.release_process(process_id, Some(locked_process)).await;
+            if let Err(message) = finish_result {
+                if let Some(wait_reporter) = wait_reporter.as_ref() {
+                    wait_reporter
+                        .finished(TerminalWaitCompletionReason::Failed)
+                        .await;
+                }
+                return Err(fail_process_with_message(process.as_ref(), message));
+            }
+            if let Some(wait_reporter) = wait_reporter.as_ref() {
+                wait_reporter
+                    .finished(TerminalWaitCompletionReason::Failed)
+                    .await;
+            }
+            return Err(UnifiedExecError::process_failed(message));
+        }
+
+        // After polling, refresh_process_state tells us whether the PTY is
+        // still alive or has exited and been removed from the store; we thread
+        // that through so the handler can tag or suppress TerminalInteraction
+        // with an appropriate process_id and exit_code.
+        let status = self
+            .refresh_process_state(process_id, locked_process, OutputRetention::UntilCollected)
+            .await;
+        if matches!(&status, ProcessStatus::Exited { .. })
+            || (matches!(&status, ProcessStatus::Unknown) && process.has_exited())
+        {
+            completion_reason = TerminalWaitCompletionReason::Exited;
+            collected_output = Self::finish_output_collection_after_exit(
                 process.as_ref(),
                 &output.output_buffer,
                 &output.cancellation_token,
                 collected_output,
             )
             .await;
-            if network_approval
-                .as_ref()
-                .is_some_and(DeferredNetworkApproval::is_cancelled)
-            {
-                let message = network_denial_message(network_approval.clone());
-                self.release_process(process_id, Some(locked_process)).await;
-                return Err(fail_process_with_message(process.as_ref(), message));
-            }
-            if let Some(message) = process.failure_message() {
-                let finish_result = finish_network_approval(network_approval.clone());
-                self.release_process(process_id, Some(locked_process)).await;
-                if let Err(message) = finish_result {
-                    return Err(fail_process_with_message(process.as_ref(), message));
-                }
-                return Err(UnifiedExecError::process_failed(message));
-            }
-            // Only finalize remote sessions after both process exit and output collection.
-            let status = self
-                .refresh_process_state(process_id, locked_process, OutputRetention::UntilCollected)
-                .await;
-            if matches!(&status, ProcessStatus::Exited { .. })
-                || (matches!(&status, ProcessStatus::Unknown) && process.has_exited())
-            {
-                collected_output = Self::finish_output_collection_after_exit(
-                    process.as_ref(),
-                    &output.output_buffer,
-                    &output.cancellation_token,
-                    collected_output,
-                )
-                .await;
-            }
-            let (process_id, exit_code, event_call_id) = match status {
-                ProcessStatus::Alive {
-                    call_id,
-                    process_id,
-                } => (Some(process_id), None, call_id),
-                ProcessStatus::Exited { exit_code, entry } => {
-                    entry.process.cancellation_token().cancel();
-                    let call_id = entry.call_id.clone();
-                    if let Err(message) =
-                        finish_network_approval_after_process_exit_for_entry(&entry).await
-                    {
-                        return Err(fail_process_with_message(entry.process.as_ref(), message));
-                    }
-                    (None, exit_code, call_id)
-                }
-                ProcessStatus::Unknown => {
-                    if process.has_exited() {
-                        process.wait_for_graceful_termination().await;
-                        (None, process.exit_code(), call_id)
-                    } else {
-                        return Err(UnifiedExecError::UnknownProcessId { process_id });
-                    }
-                }
-            };
-
-            let original_token_count = usize::try_from(approx_tokens_from_byte_count(
-                collected_output.total_bytes(),
-            ))
-            .unwrap_or(usize::MAX);
-            let response = ExecCommandToolOutput {
-                event_call_id,
-                chunk_id: generate_chunk_id(),
-                wall_time: Instant::now().saturating_duration_since(start),
-                raw_output: CapturedStream::from(&collected_output),
-                truncation_policy: request.truncation_policy,
-                max_output_tokens: request.max_output_tokens,
+        }
+        let (process_id, exit_code, event_call_id) = match status {
+            ProcessStatus::Alive {
+                call_id,
                 process_id,
-                exit_code,
-                original_token_count: Some(original_token_count),
-                hook_command: Some(hook_command),
-                tool_cwd,
-            };
-
-            if !request.input.is_empty()
-                && let Some(WriteStdinInteractionEvent { session, turn }) =
-                    request.interaction_event.as_ref()
-            {
-                let interaction = TerminalInteractionEvent {
-                    call_id: response.event_call_id.clone(),
-                    process_id: response
-                        .process_id
-                        .unwrap_or(request.terminal.process_id)
-                        .to_string(),
-                    stdin: request.input.to_string(),
-                    deadline_at_ms: None,
-                };
-                session
-                    .send_event(turn.as_ref(), EventMsg::TerminalInteraction(interaction))
-                    .await;
+            } => (Some(process_id), None, call_id),
+            ProcessStatus::Exited { exit_code, entry } => {
+                entry.process.cancellation_token().cancel();
+                let call_id = entry.call_id.clone();
+                if let Err(message) =
+                    finish_network_approval_after_process_exit_for_entry(&entry).await
+                {
+                    if let Some(wait_reporter) = wait_reporter.as_ref() {
+                        wait_reporter
+                            .finished(TerminalWaitCompletionReason::Failed)
+                            .await;
+                    }
+                    return Err(fail_process_with_message(entry.process.as_ref(), message));
+                }
+                (None, exit_code, call_id)
             }
+            ProcessStatus::Unknown => {
+                if process.has_exited() {
+                    process.wait_for_graceful_termination().await;
+                    (None, process.exit_code(), call_id)
+                } else {
+                    if let Some(wait_reporter) = wait_reporter.as_ref() {
+                        wait_reporter
+                            .finished(TerminalWaitCompletionReason::Failed)
+                            .await;
+                    }
+                    return Err(UnifiedExecError::UnknownProcessId {
+                        process_id: request.terminal.process_id,
+                    });
+                }
+            }
+        };
 
-            Ok(response)
+        let original_token_count = usize::try_from(approx_tokens_from_byte_count(
+            collected_output.total_bytes(),
+        ))
+        .unwrap_or(usize::MAX);
+        let wall_time = Instant::now().saturating_duration_since(start);
+        let response = ExecCommandToolOutput {
+            event_call_id,
+            chunk_id: generate_chunk_id(),
+            wall_time,
+            raw_output: CapturedStream::from(&collected_output),
+            truncation_policy: request.truncation_policy,
+            max_output_tokens: request.max_output_tokens,
+            process_id,
+            exit_code,
+            original_token_count: Some(original_token_count),
+            hook_command: Some(hook_command),
+            tool_cwd,
+        };
+
+        if let Some(wait_reporter) = wait_reporter.as_ref() {
+            wait_reporter.finished(completion_reason).await;
         }
-        .await;
-        // Ordinary completion and errors clear before unlocking. Cancellation drops
-        // this future and the lock immediately; UI turn/status lifecycle backstops
-        // clear its advisory estimate. Never enqueue a delayed clear from Drop:
-        // it could erase a newer poll's estimate for this same process.
-        if let Some(event) = empty_poll_event {
-            event
-                .session
-                .send_event(
-                    event.turn,
-                    EventMsg::TerminalInteraction(TerminalInteractionEvent {
-                        call_id: poll_call_id,
-                        process_id: process_id.to_string(),
-                        stdin: String::new(),
-                        deadline_at_ms: None,
-                    }),
-                )
-                .await;
-        }
-        result
+        Ok(response)
     }
 
     async fn refresh_process_state(
@@ -1437,7 +1515,7 @@ impl UnifiedExecProcessManager {
         let pause_state = entry
             .session
             .upgrade()
-            .map(|session| session.subscribe_elicitation_pause_state());
+            .map(|session| session.services.elicitations.tool_results.subscribe());
         Ok(PreparedProcessHandles {
             process: Arc::clone(&entry.process),
             output,
@@ -1817,127 +1895,6 @@ impl UnifiedExecProcessManager {
         result
     }
 
-    #[tracing::instrument(
-        name = "unified_exec.collect_output",
-        level = "info",
-        skip_all,
-        fields(
-            outcome = tracing::field::Empty,
-            stop_reason = tracing::field::Empty,
-            exit_signaled = tracing::field::Empty,
-            output_closed = tracing::field::Empty,
-        )
-    )]
-    pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
-        output: &OutputHandles<MAX_BYTES>,
-        mut pause_state: Option<watch::Receiver<bool>>,
-        mut deadline: Option<Instant>,
-    ) -> HeadTailBuffer<MAX_BYTES> {
-        const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_secs(1);
-
-        enum StopReason {
-            OutputClosed,
-            Deadline,
-            PostExitDeadline,
-        }
-
-        let OutputHandles {
-            output_buffer,
-            output_notify,
-            output_closed,
-            cancellation_token,
-            ..
-        } = output;
-        let mut collected = HeadTailBuffer::default();
-        let mut post_exit_deadline: Option<Instant> = None;
-        let stop_reason = loop {
-            Self::extend_deadlines_while_paused(
-                &mut pause_state,
-                &mut deadline,
-                &mut post_exit_deadline,
-            )
-            .await;
-            // Subscribe before draining. If closure races the drain, wake and
-            // drain again so the last chunk cannot land between an empty read and exit.
-            let notified = output_notify.notified();
-            let closed = output_closed.is_cancelled();
-            let drained_output = output_buffer.lock().await.pending.drain();
-            let has_drained_output = drained_output.total_bytes() != 0;
-            collected.push_buffer(drained_output);
-
-            if cancellation_token.is_cancelled() {
-                if closed {
-                    break StopReason::OutputClosed;
-                }
-
-                let now = Instant::now();
-                let close_wait_deadline = *post_exit_deadline.get_or_insert_with(|| {
-                    let remaining = deadline
-                        .map(|deadline| deadline.saturating_duration_since(now))
-                        .unwrap_or(POST_EXIT_CLOSE_WAIT_CAP);
-                    now + if remaining == Duration::ZERO {
-                        POST_EXIT_CLOSE_WAIT_CAP
-                    } else {
-                        remaining.min(POST_EXIT_CLOSE_WAIT_CAP)
-                    }
-                });
-                let close_wait_remaining = close_wait_deadline.saturating_duration_since(now);
-                if close_wait_remaining == Duration::ZERO {
-                    break StopReason::PostExitDeadline;
-                }
-                if has_drained_output {
-                    continue;
-                }
-                tokio::select! {
-                    _ = notified => {}
-                    _ = output_closed.cancelled() => {}
-                    _ = tokio::time::sleep(close_wait_remaining) => break StopReason::PostExitDeadline,
-                    _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
-                }
-                continue;
-            }
-
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                break StopReason::Deadline;
-            }
-            if has_drained_output {
-                continue;
-            }
-
-            tokio::select! {
-                _ = notified => {}
-                _ = cancellation_token.cancelled() => {}
-                _ = async {
-                    match deadline {
-                        Some(deadline) => tokio::time::sleep_until(deadline).await,
-                        None => std::future::pending().await,
-                    }
-                } => break StopReason::Deadline,
-                _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
-            }
-        };
-
-        {
-            let mut guard = output_buffer.lock().await;
-            // Polling drains only pending bytes; the streaming transcript keeps its own copy.
-            collected.push_buffer(guard.pending.drain());
-        }
-
-        let span = tracing::Span::current();
-        span.record(
-            "stop_reason",
-            match stop_reason {
-                StopReason::OutputClosed => "output_closed",
-                StopReason::Deadline => "deadline",
-                StopReason::PostExitDeadline => "post_exit_deadline",
-            },
-        );
-        span.record("exit_signaled", cancellation_token.is_cancelled());
-        span.record("output_closed", output_closed.is_cancelled());
-        span.record("outcome", "completed");
-        collected
-    }
-
     async fn running_at_deadline(
         process: &UnifiedExecProcess,
         mut pause: watch::Receiver<bool>,
@@ -1979,21 +1936,6 @@ impl UnifiedExecProcessManager {
         collected
     }
 
-    async fn extend_deadlines_while_paused(
-        pause: &mut Option<watch::Receiver<bool>>,
-        deadline: &mut Option<Instant>,
-        post_exit_deadline: &mut Option<Instant>,
-    ) {
-        let Some(pause) = pause.as_mut() else {
-            return;
-        };
-        let paused_for = Self::wait_while_paused(pause).await;
-        extend_deadline(deadline, paused_for);
-        if let Some(post_exit) = post_exit_deadline.as_mut() {
-            *post_exit = post_exit.checked_add(paused_for).unwrap_or(*post_exit);
-        }
-    }
-
     async fn wait_while_paused(receiver: &mut watch::Receiver<bool>) -> Duration {
         if !*receiver.borrow_and_update() {
             return Duration::ZERO;
@@ -2001,16 +1943,6 @@ impl UnifiedExecProcessManager {
         let paused_at = Instant::now();
         let _ = receiver.wait_for(|paused| !*paused).await;
         paused_at.elapsed()
-    }
-
-    async fn wait_for_pause_change(pause_state: Option<&watch::Receiver<bool>>) {
-        match pause_state {
-            Some(pause_state) => {
-                let mut receiver = pause_state.clone();
-                let _ = receiver.changed().await;
-            }
-            None => std::future::pending::<()>().await,
-        }
     }
 
     fn prune_processes_if_needed(store: &mut ProcessStore) -> Option<ProcessEntry> {

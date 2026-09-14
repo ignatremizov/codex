@@ -2461,12 +2461,6 @@ async fn run_sampling_request(
             ..step_context.as_ref().clone()
         });
         tool_runtime.step_context = Arc::clone(&sampling_step_context);
-        sess.services
-            .local_agent_runtime
-            .control(sess.session_id())
-            .messaging_context_snapshot(sess.presentation_id())
-            .await?
-            .reconcile(&mut prompt_input);
         if let Some(identities) = &step_context.agent_identities {
             crate::context::world_state::prepare_v1_agent_model_input(
                 &mut prompt_input,

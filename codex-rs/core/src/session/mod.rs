@@ -287,6 +287,8 @@ pub(crate) mod mailbox;
 mod mailbox_activity;
 mod mailbox_inventory;
 mod mailbox_publication;
+mod mailbox_read;
+mod mailbox_subscription;
 mod prepared_history_items;
 pub use mailbox_inventory::MailboxInventoryAdmission;
 mod reasoning_effort;
@@ -304,7 +306,6 @@ mod observed_input;
 mod response_observation;
 pub(crate) use observed_input::ObservedTurnInputSubmission;
 mod agent_identity;
-mod messaging_context_publication;
 mod user_agent_publication;
 pub(crate) use agent_identity::AgentSessionOwnershipOverride;
 pub(crate) use response_observation::AgentResponseEvent;
@@ -1867,6 +1868,7 @@ impl Session {
         state.session_configuration.codex_home().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn subscribe_elicitation_pause_state(&self) -> watch::Receiver<bool> {
         self.services.elicitations.tool_results.subscribe()
     }

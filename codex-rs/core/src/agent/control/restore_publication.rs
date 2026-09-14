@@ -15,8 +15,6 @@ impl LocalAgentControl {
     ) -> CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
         let state = self.runtime.upgrade()?;
         let thread_id = thread.session.thread_id();
-        self.restore_agent_send_settings(thread.session.presentation_id())
-            .await?;
         let disarm = thread.session.disarm_terminal_presentation();
         // A lifecycle/configuration parent does not turn a specialized session (for
         // example a reviewer) into a ThreadSpawn with ordinary completion delivery.
@@ -43,7 +41,9 @@ impl LocalAgentControl {
         }
         let graph = state.agent_graph_store();
         let parent_id = thread.session_source.parent_thread_id();
-        let checked_graph = if (thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+        let checked_graph = if (thread
+            .multi_agent_version()
+            .is_some_and(MultiAgentVersion::uses_v2_runtime)
             || graph
                 .as_ref()
                 .is_some_and(|graph| graph.supports_agent_aliases()))
@@ -79,18 +79,19 @@ impl LocalAgentControl {
             {
                 return Err(CodexErr::ThreadNotFound(thread_id));
             }
-            Some((graph, previous, alias.is_some()))
+            Some((graph, previous, alias.map(|alias| alias.session_id)))
         } else {
             None
         };
         let update_edge = async |status| {
-            let Some((graph, _, has_alias)) = &checked_graph else {
+            let Some((graph, _, owner_session_id)) = &checked_graph else {
                 return Ok(());
             };
-            if *has_alias {
-                if !self
-                    .set_persisted_agent_lifecycle_state(thread_id, status)
-                    .await?
+            if let Some(owner_session_id) = owner_session_id {
+                if !graph
+                    .set_agent_lifecycle_state(*owner_session_id, thread_id, status)
+                    .await
+                    .map_err(|error| CodexErr::Fatal(error.to_string()))?
                 {
                     return Err(CodexErr::ThreadNotFound(thread_id));
                 }
@@ -130,20 +131,87 @@ impl LocalAgentControl {
         }
         .await;
         if let Err(error) = publication {
-            if let Some((_, previous, _)) = &checked_graph
-                && let Err(rollback) = update_edge(*previous).await
-            {
-                if let Some(parent_thread_id) = parent_id {
+            if let Some((graph, previous, owner_session_id)) = checked_graph {
+                let rollback: CodexResult<()> = async {
+                    let parent_thread_id = parent_id.ok_or_else(|| {
+                        CodexErr::InvalidRequest("missing restored parent".to_string())
+                    })?;
+                    match previous {
+                        ThreadSpawnEdgeStatus::Closed => {
+                            let revoked = graph
+                                .close_thread_spawn_edge_if_current(
+                                    codex_agent_graph_store::ThreadSpawnEdgeAuthority {
+                                        thread_id,
+                                        parent_thread_id,
+                                        owner_session_id,
+                                    },
+                                    vec![thread_id],
+                                )
+                                .await
+                                .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+                            if revoked
+                                && let Err(cleanup) = state
+                                    .supersede_mailbox_final_subscriptions_for_threads(vec![
+                                        thread_id,
+                                    ])
+                                    .await
+                            {
+                                warn!(
+                                    %cleanup,
+                                    %thread_id,
+                                    "mailbox cleanup after restoration rollback failed; graph epochs fence old intents"
+                                );
+                            }
+                        }
+                        ThreadSpawnEdgeStatus::Open => {
+                            // Publication only writes Open. Do not reopen an edge that
+                            // another owner closed while the failed publication unwound.
+                            let open = graph
+                                .list_thread_spawn_children(
+                                    parent_thread_id,
+                                    Some(ThreadSpawnEdgeStatus::Open),
+                                )
+                                .await
+                                .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+                            if !open.contains(&thread_id) {
+                                return Err(CodexErr::InvalidRequest(
+                                    "restored spawn edge changed during publication".to_string(),
+                                ));
+                            }
+                            if graph.supports_agent_aliases() {
+                                let current = graph
+                                    .find_current_agent_alias_by_thread(thread_id)
+                                    .await
+                                    .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+                                if current.as_ref().map(|alias| alias.session_id)
+                                    != owner_session_id
+                                {
+                                    return Err(CodexErr::InvalidRequest(
+                                        "restored spawn edge owner changed during publication"
+                                            .to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(rollback) = rollback {
+                    let parent_thread_id = parent_id.ok_or_else(|| {
+                        CodexErr::InvalidRequest("missing restored parent".to_string())
+                    })?;
                     state.fence_restoration(crate::thread_manager::RestorationFence {
                         runtime: thread.session.presentation_id(),
                         parent_thread_id,
-                        previous_edge: *previous,
+                        owner_session_id,
+                        previous_edge: previous,
                         reason: rollback.to_string(),
                     });
+                    return Err(CodexErr::Fatal(format!(
+                        "{error}; spawn-edge rollback failed: {rollback}; restoration is quarantined for this manager; explicitly close the child, then resume it through its live owner"
+                    )));
                 }
-                return Err(CodexErr::Fatal(format!(
-                    "{error}; spawn-edge rollback failed: {rollback}; restoration is quarantined for this manager; explicitly close the child, then resume it through its live owner"
-                )));
             }
             return Err(error);
         }
