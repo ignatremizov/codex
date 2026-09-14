@@ -2,7 +2,7 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[test]
-fn all_five_flag_sequences_obey_presence_and_pairwise_cancellation() {
+fn agent_flag_sequences_obey_presence_and_pairwise_cancellation() {
     let alphabet = ['c', 'f', 'q', 'x'];
     // Exhaustive length-five inputs include every permutation, repeated presence flag,
     // and balanced/unbalanced f/x count representable in five characters.
@@ -26,9 +26,9 @@ fn all_five_flag_sequences_obey_presence_and_pairwise_cancellation() {
             WakeEventFlags {
                 commentary: input.contains('c'),
                 final_delivery,
-                target_messages: false,
                 queue_input: input.contains('q'),
                 mailbox_input: false,
+                mailbox_subscription: WakeEventMailboxSubscription::None,
             },
             "{input}"
         );
@@ -82,9 +82,9 @@ fn mailbox_flags_normalize_order_repetition_and_cancelled_wakes() {
     let expected = WakeEventFlags {
         commentary: false,
         final_delivery: WakeEventFinalDelivery::Passive,
-        target_messages: false,
         queue_input: false,
         mailbox_input: true,
+        mailbox_subscription: WakeEventMailboxSubscription::None,
     };
     for input in [
         "z", "zz", "zx", "xz", "zfx", "fxz", "xzf", "zfxx", "xxfz", "zzxxff", "zxxx",
@@ -115,15 +115,10 @@ fn mailbox_surface_preserves_agent_flags_and_checks_normalized_compatibility() {
                 WakeEventFlags::parse(&input, WakeEventSurface::Agent),
                 "{input}"
             );
-        } else if input.contains(['c', 'q'])
-            || input.matches('f').count() > input.matches('x').count()
-        {
+        } else if input.contains(['c', 'q']) {
             assert_eq!(
                 actual,
-                Err(
-                    "mailbox flag `z` cannot be combined with c, q, or effective wake delivery"
-                        .to_string()
-                ),
+                Err("mailbox flag `z` cannot be combined with c or q".to_string()),
                 "{input}"
             );
         } else {
@@ -132,9 +127,14 @@ fn mailbox_surface_preserves_agent_flags_and_checks_normalized_compatibility() {
                 Ok(WakeEventFlags {
                     commentary: false,
                     final_delivery: WakeEventFinalDelivery::Passive,
-                    target_messages: false,
                     queue_input: false,
                     mailbox_input: true,
+                    mailbox_subscription: if input.matches('f').count() > input.matches('x').count()
+                    {
+                        WakeEventMailboxSubscription::Wake
+                    } else {
+                        WakeEventMailboxSubscription::None
+                    },
                 }),
                 "{input}"
             );
@@ -144,13 +144,32 @@ fn mailbox_surface_preserves_agent_flags_and_checks_normalized_compatibility() {
 
 #[test]
 fn mailbox_incompatible_flags_are_rejected_even_after_cancellation() {
-    for input in ["zf", "fz", "zffx", "xffz", "zc", "zq", "zfxc", "qzfx"] {
+    for input in ["zc", "zq", "zfxc", "qzfx"] {
         assert_eq!(
             WakeEventFlags::parse(input, WakeEventSurface::AgentMailbox),
-            Err(
-                "mailbox flag `z` cannot be combined with c, q, or effective wake delivery"
-                    .to_string()
-            ),
+            Err("mailbox flag `z` cannot be combined with c or q".to_string()),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn mailbox_final_subscriptions_follow_normalized_wake_counts() {
+    for input in ["zf", "fz", "zzf", "zffx", "xffz", "zfffx"] {
+        assert_eq!(
+            WakeEventFlags::parse(input, WakeEventSurface::AgentMailbox)
+                .expect("effective wake should request a conditional mailbox subscription")
+                .mailbox_subscription,
+            WakeEventMailboxSubscription::Wake,
+            "{input}"
+        );
+    }
+    for input in ["z", "zz", "zfx", "fxz", "zfxx", "xxfz", "zffxx"] {
+        assert_eq!(
+            WakeEventFlags::parse(input, WakeEventSurface::AgentMailbox)
+                .expect("cancelled or hidden mailbox final policy should be accepted")
+                .mailbox_subscription,
+            WakeEventMailboxSubscription::None,
             "{input}"
         );
     }
@@ -173,12 +192,12 @@ fn mailbox_syntax_requires_explicit_surface_opt_in() {
     for (input, flag) in [("zX", 'X'), ("z?", '?'), ("z ", ' '), ("zé", 'é')] {
         assert_eq!(
             WakeEventFlags::parse(input, WakeEventSurface::AgentMailbox),
-            Err(format!("unknown flag `{flag}`; use c, f, m, q, x, or z")),
+            Err(format!("unknown flag `{flag}`; use c, f, q, x, or z")),
             "{input}"
         );
     }
     assert_eq!(
         WakeEventFlags::parse("", WakeEventSurface::AgentMailbox),
-        Err("empty flags; omit w for default handling or use c, f, m, q, x, or z".to_string())
+        Err("empty flags; omit w for default handling or use c, f, q, x, or z".to_string())
     );
 }

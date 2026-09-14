@@ -214,6 +214,8 @@ impl App {
                     | AppEvent::RecapStarted { .. }
                     | AppEvent::RecapGenerated { .. }
                     | AppEvent::FatalExitRequest(_)
+                    | AppEvent::LoadAgentMailboxInventory { .. }
+                    | AppEvent::AgentMailboxInventoryLoaded { .. }
             )
         {
             return Ok(AppRunControl::Continue);
@@ -3847,6 +3849,49 @@ impl App {
                     && self.sidebar_agent_link_root(tui, link.source) == Some(primary_thread_id)
                 {
                     self.open_sidebar_agent(tui, app_server, link.agent).await?;
+                }
+            }
+            AppEvent::LoadAgentMailboxInventory {
+                backend_id,
+                receiver_thread_id,
+                request_id,
+                preview,
+            } => {
+                if backend_id != app_server.backend_id() {
+                    return Ok(AppRunControl::Continue);
+                }
+                if self.reconnect.offline && self.app_server_backend_id == Some(backend_id) {
+                    self.apply_agent_mailbox_inventory(
+                        receiver_thread_id,
+                        request_id,
+                        preview,
+                        Err("app server is offline".to_string()),
+                        tui.frame_requester(),
+                    );
+                } else {
+                    self.request_agent_mailbox_inventory(
+                        app_server,
+                        receiver_thread_id,
+                        request_id,
+                        preview,
+                    );
+                }
+            }
+            AppEvent::AgentMailboxInventoryLoaded {
+                backend_id,
+                receiver_thread_id,
+                request_id,
+                preview,
+                result,
+            } => {
+                if backend_id == self.thread_views.selected_backend_id() {
+                    self.apply_agent_mailbox_inventory(
+                        receiver_thread_id,
+                        request_id,
+                        preview,
+                        result,
+                        tui.frame_requester(),
+                    );
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {

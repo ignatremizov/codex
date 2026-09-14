@@ -171,7 +171,6 @@ struct ThreadRevertRuntimeSnapshot {
     config: Config,
     settings: CodexThreadSettingsOverrides,
     client_mcp_extensions: ClientMcpExtensions,
-    agent_messaging: Option<codex_core::LiveRevertMessagingSnapshot>,
 }
 
 fn native_runtime_workspace_roots(
@@ -2445,15 +2444,6 @@ impl ThreadRequestProcessor {
                 ))
             })?;
 
-        let agent_messaging =
-            thread
-                .snapshot_agent_messaging_for_revert()
-                .await
-                .map_err(|err| {
-                    internal_error(format!(
-                        "failed to snapshot live agent messaging before revert: {err}"
-                    ))
-                })?;
         match wait_for_thread_shutdown(&thread).await {
             ThreadShutdownResult::Complete => {}
             ThreadShutdownResult::SubmitFailed => {
@@ -2492,7 +2482,6 @@ impl ThreadRequestProcessor {
             config,
             settings: thread.restorable_thread_settings().await,
             client_mcp_extensions: thread.client_mcp_extensions(),
-            agent_messaging,
         };
 
         // The listener is drained: even an interrupted turn is durable now. Inspect only the
@@ -2619,7 +2608,6 @@ impl ThreadRequestProcessor {
             mut config,
             mut settings,
             client_mcp_extensions,
-            agent_messaging,
         } = runtime_snapshot;
         // Resolve the saved reviewer request against the replacement's Guardian policy at startup.
         config.requested_approvals_reviewer = settings
@@ -2656,13 +2644,12 @@ impl ThreadRequestProcessor {
             ..
         } = self
             .thread_manager
-            .resume_thread_after_live_revert(
+            .resume_thread_with_history(
                 config,
                 thread_history,
                 self.auth_manager.clone(),
                 self.request_trace_context(request_id).await,
                 client_mcp_extensions,
-                agent_messaging,
             )
             .await
             .map_err(|err| internal_error(format!("error reloading thread after revert: {err}")))?;

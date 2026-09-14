@@ -78,6 +78,7 @@ pub(crate) struct StatusIndicatorWidget {
     /// Hook activity may move below the status row when it cannot fit in full.
     hook_status_message: Option<String>,
     show_interrupt_hint: bool,
+    show_global_timer: bool,
     interrupt_binding: Option<ShortcutHint>,
 
     app_event_tx: AppEventSender,
@@ -120,6 +121,7 @@ impl StatusIndicatorWidget {
             inline_message: None,
             hook_status_message: None,
             show_interrupt_hint: true,
+            show_global_timer: true,
             interrupt_binding: Some(key_hint::plain(KeyCode::Esc).into()),
             app_event_tx,
             frame_requester,
@@ -246,6 +248,14 @@ impl StatusIndicatorWidget {
         self.show_interrupt_hint = visible;
     }
 
+    pub(crate) fn set_global_timer_visible(&mut self, visible: bool) -> bool {
+        if self.show_global_timer == visible {
+            return false;
+        }
+        self.show_global_timer = visible;
+        true
+    }
+
     pub(crate) fn set_interrupt_binding(&mut self, binding: Option<ShortcutHint>) {
         self.interrupt_binding = binding;
     }
@@ -330,24 +340,26 @@ impl StatusIndicator<'_> {
         if !spans.is_empty() {
             spans.push(" ".into());
         }
-        if let Some(pretty_remaining) = pretty_remaining.as_deref() {
-            if self.show_interrupt_hint
-                && let Some(interrupt_binding) = row.interrupt_binding
-            {
-                spans.push(format!("({pretty_remaining} left • ").dim());
-                spans.extend(interrupt_binding.spans());
+        let timer_prefix = row.show_global_timer.then(|| {
+            pretty_remaining.as_deref().map_or_else(
+                || format!("({pretty_elapsed}"),
+                |remaining| format!("({remaining} left"),
+            )
+        });
+        let interrupt_binding = row.interrupt_binding.filter(|_| self.show_interrupt_hint);
+        match (timer_prefix, interrupt_binding) {
+            (Some(prefix), Some(binding)) => {
+                spans.push(format!("{prefix} • ").dim());
+                spans.extend(binding.spans());
                 spans.push(" to interrupt)".dim());
-            } else {
-                spans.push(format!("({pretty_remaining} left)").dim());
             }
-        } else if self.show_interrupt_hint
-            && let Some(interrupt_binding) = row.interrupt_binding
-        {
-            spans.push(format!("({pretty_elapsed} • ").dim());
-            spans.extend(interrupt_binding.spans());
-            spans.push(" to interrupt)".dim());
-        } else {
-            spans.push(format!("({pretty_elapsed})").dim());
+            (Some(prefix), None) => spans.push(format!("{prefix})").dim()),
+            (None, Some(binding)) => {
+                spans.push("(".dim());
+                spans.extend(binding.spans());
+                spans.push(" to interrupt)".dim());
+            }
+            (None, None) => {}
         }
         if let Some(message) = &row.inline_message {
             // Keep optional context after elapsed/interrupt text so that core
@@ -395,8 +407,10 @@ impl Renderable for StatusIndicator<'_> {
                 || (self.row.effects.shimmer && !contains_rtl_or_arabic_number(self.row.header())));
         let delay = if animated {
             Some(Duration::from_millis(32))
-        } else {
+        } else if self.row.show_global_timer {
             self.timer.next_tick_delay(Instant::now())
+        } else {
+            None
         };
         if let Some(delay) = delay {
             self.row.frame_requester.schedule_frame_in(delay);

@@ -1129,7 +1129,3 @@ mod regression_tests {
 #[cfg(test)]
 #[path = "agent_navigation_tests.rs"]
 mod alias_tests;
-
-#[cfg(test)]
-#[path = "agent_subtree_policy_tests.rs"]
-mod subtree_policy_tests;

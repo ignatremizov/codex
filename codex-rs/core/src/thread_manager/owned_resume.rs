@@ -339,44 +339,6 @@ impl ThreadManager {
         })
     }
 
-    /// Reload an explicit live revert, restoring only its send policy before V1 publication.
-    ///
-    /// Ordinary resume and history fork never take a live permission handoff.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn resume_thread_after_live_revert(
-        &self,
-        config: Config,
-        initial_history: InitialHistory,
-        auth_manager: Arc<AuthManager>,
-        parent_trace: Option<W3cTraceContext>,
-        client_mcp_extensions: ClientMcpExtensions,
-        messaging: Option<crate::LiveRevertMessagingSnapshot>,
-    ) -> CodexResult<NewThread> {
-        match messaging {
-            Some(messaging) => {
-                self.resume_thread_with_current_owner(
-                    config,
-                    initial_history,
-                    auth_manager,
-                    parent_trace,
-                    client_mcp_extensions,
-                    Some(messaging),
-                )
-                .await
-            }
-            None => {
-                self.resume_thread_with_history(
-                    config,
-                    initial_history,
-                    auth_manager,
-                    parent_trace,
-                    client_mcp_extensions,
-                )
-                .await
-            }
-        }
-    }
-
     pub(super) async fn resume_thread_with_current_owner(
         &self,
         config: Config,
@@ -384,7 +346,6 @@ impl ThreadManager {
         auth_manager: Arc<AuthManager>,
         parent_trace: Option<W3cTraceContext>,
         client_mcp_extensions: ClientMcpExtensions,
-        live_revert_messaging: Option<crate::LiveRevertMessagingSnapshot>,
     ) -> CodexResult<NewThread> {
         self.resume_thread_with_options_and_current_owner(
             StartThreadOptions {
@@ -394,7 +355,6 @@ impl ThreadManager {
                 ..StartThreadOptions::new(config)
             },
             auth_manager,
-            live_revert_messaging,
             /*startup*/ None,
             /*forked_from_thread_id*/ None,
         )
@@ -406,7 +366,6 @@ impl ThreadManager {
         &self,
         options: StartThreadOptions,
         auth_manager: Arc<AuthManager>,
-        live_revert_messaging: Option<crate::LiveRevertMessagingSnapshot>,
         startup: Option<Arc<crate::session::startup::SessionStartup>>,
         forked_from_thread_id: Option<ThreadId>,
     ) -> CodexResult<NewThread> {
@@ -416,13 +375,7 @@ impl ThreadManager {
         };
         tokio::spawn(async move {
             manager
-                .resume_owned_thread(
-                    options,
-                    auth_manager,
-                    live_revert_messaging,
-                    startup,
-                    forked_from_thread_id,
-                )
+                .resume_owned_thread(options, auth_manager, startup, forked_from_thread_id)
                 .await
         })
         .await
@@ -433,7 +386,6 @@ impl ThreadManager {
         &self,
         mut options: StartThreadOptions,
         auth_manager: Arc<AuthManager>,
-        live_revert_messaging: Option<crate::LiveRevertMessagingSnapshot>,
         startup: Option<Arc<crate::session::startup::SessionStartup>>,
         forked_from_thread_id: Option<ThreadId>,
     ) -> CodexResult<NewThread> {
@@ -442,11 +394,6 @@ impl ThreadManager {
         if self.state.agent_control_factory.is_some()
             || initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V3)
         {
-            if live_revert_messaging.is_some() {
-                return Err(CodexErr::UnsupportedOperation(
-                    "a native messaging handoff cannot replace the selected host controller".into(),
-                ));
-            }
             // The selected host owns generic resume. Alias recovery is not permission to
             // bind that request to a concrete local controller or mutate its local graph.
             let _lifecycle = match &initial_history {
@@ -554,18 +501,7 @@ impl ThreadManager {
             ),
             None => None,
         };
-        let control = if let Some(messaging) = &live_revert_messaging {
-            let control = messaging.control_for_resume(thread_id.ok_or_else(|| {
-                CodexErr::InvalidRequest("live revert requires resumed history".into())
-            })?)?;
-            if alias
-                .as_ref()
-                .is_some_and(|alias| alias.session_id != control.session_id())
-            {
-                return Err(CodexErr::InvalidRequest("live revert owner changed".into()));
-            }
-            control
-        } else if let Some(alias) = &alias {
+        let control = if let Some(alias) = &alias {
             self.retained_native_control_for_session(alias.session_id)
                 .await?
                 .unwrap_or_else(|| {
@@ -644,11 +580,6 @@ impl ThreadManager {
         };
         if let Some(thread) = loaded_thread {
             let id = thread.session.thread_id();
-            if live_revert_messaging.is_some() {
-                return Err(CodexErr::InvalidRequest(
-                    "live revert cannot adopt an already published runtime".into(),
-                ));
-            }
             if thread.is_running() {
                 if alias
                     .as_ref()
@@ -718,19 +649,6 @@ impl ThreadManager {
             ));
         }
         let setup = async {
-            let messaging_publication = match live_revert_messaging {
-                Some(messaging) => Some(
-                    messaging
-                        .restore_before_publication(&resumed.thread)
-                        .await?,
-                ),
-                None => {
-                    control
-                        .restore_agent_send_settings(resumed.thread.session.presentation_id())
-                        .await?;
-                    None
-                }
-            };
             if controlled_child {
                 control
                     .publish_restored_agent(
@@ -754,9 +672,6 @@ impl ThreadManager {
                 if is_resumed_thread {
                     resumed.thread.emit_thread_resume_lifecycle().await;
                 }
-            }
-            if let Some(messaging) = messaging_publication {
-                messaging.published();
             }
             Ok::<(), CodexErr>(())
         }
