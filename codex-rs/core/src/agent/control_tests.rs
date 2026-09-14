@@ -166,12 +166,12 @@ impl LocalAgentControl {
 mod directory_tests;
 #[path = "control/mailbox_input_tests.rs"]
 mod mailbox_input_tests;
-#[path = "control/scoped_admission_tests.rs"]
-mod scoped_admission_tests;
 #[path = "control/task_path_control_tests.rs"]
 mod task_path_control_tests;
 #[path = "control/turn_queue_permission_tests.rs"]
 mod turn_queue_permission_tests;
+#[path = "control/unsupported_mailbox_subscription_tests.rs"]
+mod unsupported_mailbox_subscription_tests;
 
 async fn test_config_with_cli_overrides(
     mut cli_overrides: Vec<(String, TomlValue)>,

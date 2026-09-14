@@ -1,3 +1,6 @@
+use super::super::output_collection::collect_output_until_deadline;
+use super::super::output_collection::extend_deadline;
+use super::super::output_collection::wait_for_interrupt_while_paused;
 use super::*;
 use crate::sandboxing::ExecOptions;
 use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
@@ -412,10 +415,12 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
         collection_finished: CancellationToken::new(),
         drain_policy: OutputDrainPolicy::BoundedAfterExit,
     };
-    let collect = UnifiedExecProcessManager::collect_output_until_deadline(
+
+    let collect = collect_output_until_deadline(
         &output,
         /*pause_state*/ None,
         Some(Instant::now() + Duration::from_secs(5)),
+        None,
     );
     tokio::pin!(collect);
 
@@ -443,7 +448,7 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
 
     let mut expected = HeadTailBuffer::<10>::default();
     expected.push_chunk(b"0123456789ABCDEFghijklmnopqrs");
-    assert_eq!(collect.await, expected);
+    assert_eq!(collect.await.collected, expected);
     assert_eq!(output.output_buffer.lock().await.transcript, expected);
 }
 
@@ -468,12 +473,14 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
 
     output.output_closed.cancel();
     output.cancellation_token.cancel();
-    let collected = UnifiedExecProcessManager::collect_output_until_deadline(
+    let collected = collect_output_until_deadline(
         &output,
         /*pause_state*/ None,
         Some(Instant::now() + Duration::from_secs(1)),
+        None,
     )
-    .await;
+    .await
+    .collected;
 
     assert_eq!(collected, expected);
 }
@@ -673,9 +680,11 @@ async fn cancelled_write_after_remote_exit_preserves_output_and_normal_cleanup()
         terminal: &terminal,
         input,
         yield_time_ms: MIN_YIELD_TIME_MS,
+        wait_until_exit: false,
         max_output_tokens: None,
         truncation_policy: turn.model_info().truncation_policy.into(),
         interaction_event: None,
+        user_input_wait: None,
     };
     context.step_context.turn_cancellation.cancel();
     let write = manager.write_stdin(&context, request("stale")).await;
@@ -726,10 +735,11 @@ async fn collect_output_waits_for_close_after_expired_deadline_when_exit_seen() 
 
     let collected = tokio::time::timeout(
         Duration::from_secs(2),
-        UnifiedExecProcessManager::collect_output_until_deadline(
+        collect_output_until_deadline(
             &output,
             /*pause_state*/ None,
             Some(Instant::now()),
+            /*interrupts*/ None,
         ),
     )
     .await
@@ -737,7 +747,7 @@ async fn collect_output_waits_for_close_after_expired_deadline_when_exit_seen() 
 
     let mut expected = HeadTailBuffer::default();
     expected.push_chunk(b"late output");
-    assert_eq!(collected, expected);
+    assert_eq!(collected.collected, expected);
     assert_eq!(output_buffer.lock().await.transcript, expected);
 }
 
@@ -775,8 +785,8 @@ async fn collect_output_without_deadline_waits_until_output_closes() {
 
     let collected = tokio::time::timeout(
         Duration::from_secs(2),
-        UnifiedExecProcessManager::collect_output_until_deadline(
-            &output, /*pause_state*/ None, /*deadline*/ None,
+        collect_output_until_deadline(
+            &output, /*pause_state*/ None, /*deadline*/ None, /*interrupts*/ None,
         ),
     )
     .await
@@ -784,7 +794,7 @@ async fn collect_output_without_deadline_waits_until_output_closes() {
 
     let mut expected = HeadTailBuffer::default();
     expected.push_chunk(b"unbounded output");
-    assert_eq!(collected, expected);
+    assert_eq!(collected.collected, expected);
     assert_eq!(output_buffer.lock().await.transcript, expected);
 }
 
@@ -840,11 +850,13 @@ async fn paused_polling_extends_only_finite_deadlines() {
         let mut pause_state = Some(receiver);
         let mut deadline = initial;
         let mut post_exit_deadline = Some(start);
+        let mut interrupts = None;
         {
-            let paused = UnifiedExecProcessManager::extend_deadlines_while_paused(
+            let paused = wait_for_interrupt_while_paused(
                 &mut pause_state,
                 &mut deadline,
                 &mut post_exit_deadline,
+                &mut interrupts,
             );
             tokio::pin!(paused);
             assert!(futures::poll!(&mut paused).is_pending());
@@ -853,9 +865,10 @@ async fn paused_polling_extends_only_finite_deadlines() {
             sender
                 .send(/*value*/ false)
                 .expect("pause receiver remains alive");
-            tokio::time::timeout(Duration::from_secs(1), paused)
+            let interrupted = tokio::time::timeout(Duration::from_secs(1), paused)
                 .await
                 .expect("resuming should release the paused collector");
+            assert_eq!(interrupted, None);
         }
         let extended = post_exit_deadline.expect("post-exit deadline stays finite");
         assert!(extended > start);
@@ -875,8 +888,8 @@ async fn unbounded_poll_still_caps_the_post_exit_drain() {
         collection_finished: CancellationToken::new(),
         drain_policy: OutputDrainPolicy::BoundedAfterExit,
     };
-    let collect = UnifiedExecProcessManager::collect_output_until_deadline(
-        &output, /*pause_state*/ None, /*deadline*/ None,
+    let collect = collect_output_until_deadline(
+        &output, /*pause_state*/ None, /*deadline*/ None, /*interrupts*/ None,
     );
     tokio::pin!(collect);
     assert!(futures::poll!(&mut collect).is_pending());
@@ -891,7 +904,7 @@ async fn unbounded_poll_still_caps_the_post_exit_drain() {
         .expect("exit must bound collection even when the output stream never closes");
     let mut expected = HeadTailBuffer::<10>::default();
     expected.push_chunk(b"late bytes");
-    assert_eq!(collected, expected);
+    assert_eq!(collected.collected, expected);
 }
 
 #[tokio::test]

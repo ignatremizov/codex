@@ -36,7 +36,7 @@ async fn direct_dispatch_carries_selection_without_consuming_and_nested_dispatch
         turn,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
-        call_id: "direct-mailbox".to_string(),
+        call_id: "direct-mailbox".into(),
         tool_name: tool_name.clone(),
         source: ToolCallSource::Direct,
         payload: ToolPayload::Function {
@@ -55,17 +55,22 @@ async fn direct_dispatch_carries_selection_without_consuming_and_nested_dispatch
         .mailbox_operation
         .expect("accepted result carries selection");
     assert_eq!(
-        (operation.tool_call_id, operation.selection),
+        (
+            operation.tool_call_id,
+            operation.selection,
+            operation.presentation
+        ),
         (
             "direct-mailbox".to_string(),
-            MailboxSelection::Senders(vec![MailboxSender::User])
+            MailboxSelection::Senders(vec![MailboxSender::User]),
+            MailboxConsumptionPresentation::CheckMail
         ),
     );
     let ResponseItem::FunctionCallOutput { output, .. } = direct.response.item else {
         anyhow::bail!("direct mailbox response must be a tool result");
     };
     assert_eq!(
-        serde_json::from_str::<JsonValue>(output.text_content().expect("metadata text"))?,
+        serde_json::from_str::<serde_json::Value>(output.text_content().expect("metadata text"))?,
         serde_json::json!({"status": "delivery_requested", "from": "user"}),
     );
     let error = registry

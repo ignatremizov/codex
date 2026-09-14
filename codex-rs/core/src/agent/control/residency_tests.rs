@@ -10,6 +10,7 @@ use crate::thread_manager::ThreadManagerState;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::AgentPath;
+use codex_protocol::ResponseItemId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::EventMsg;
@@ -96,7 +97,6 @@ async fn exact_eviction_waits_for_queue_admission_and_pending_work(pin: QueuePin
                 response_observation: ResponseObservationPolicy::default(),
                 task_preview: None,
                 authored_selector: None,
-                target_message_wake: None,
             });
             None
         }
@@ -182,6 +182,7 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
     let injected = (0..=SUBMISSION_CHANNEL_CAPACITY)
         .map(|index| {
             let mut message = communication.clone();
+            message.id = Some(ResponseItemId::with_suffix("amsg", index));
             message.content = format!("injected notice {index}");
             message
         })
@@ -423,6 +424,7 @@ async fn interrupted_v2_residency_eviction_does_not_notify_parent() {
             control.clone(),
             Some(root.thread_id),
             /*inherited_exec_policy*/ None,
+            /*request_country*/ None,
         )
         .await
         .expect("spawn v2 child");

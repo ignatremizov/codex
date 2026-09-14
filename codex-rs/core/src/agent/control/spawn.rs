@@ -714,13 +714,6 @@ impl LocalAgentControl {
             }
             initial_input => (None, initial_input),
         };
-        if options.response_observation.target_messages()
-            && config.multi_agent_version_from_features() == MultiAgentVersion::V2
-        {
-            return Err(CodexErr::UnsupportedOperation(
-                "this target does not support scoped reply routes; omit m".into(),
-            ));
-        }
         let spawn_started_at = Instant::now();
         let state = self.runtime.upgrade()?;
         let parent_thread_id = session_source
@@ -1107,7 +1100,6 @@ impl LocalAgentControl {
                     .unwrap_or(MultiAgentVersion::V1),
             )?;
         }
-        self.restore_agent_send_settings(new_thread.thread.session.presentation_id()).await?;
         state.publish_restored_thread(&new_thread.thread, parent.as_ref(), || {
             if !reservation.commit_if_absent(agent_metadata.clone()) {
                 return Err(CodexErr::InvalidRequest("spawn registration changed during setup".into()));
@@ -1176,7 +1168,6 @@ impl LocalAgentControl {
                     Some(input) => self.dispatch_user_input_locked(
                         &new_thread.thread,
                         super::user_dispatch::ObservedUserInputRequest {
-                            target_message_wake: None,
                             input: super::AgentControlInput::User(input), start_options, observer: observer.session.presentation_id(),
                             observation: super::user_dispatch::UserObservation::Install(options.response_observation),
                             dispatch: super::user_dispatch::UserDispatch::Prompt(codex_protocol::turn_input::TurnInputMode::StartOrSteer),
@@ -1212,7 +1203,6 @@ impl LocalAgentControl {
                     self.dispatch_user_input_locked(
                         &new_thread.thread,
                         super::user_dispatch::ObservedUserInputRequest {
-                            target_message_wake: None,
                             input, start_options,
                             observer: observer.session.presentation_id(),
                             observation: super::user_dispatch::UserObservation::Install(options.response_observation),

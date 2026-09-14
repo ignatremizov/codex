@@ -404,12 +404,6 @@ async fn run_compact_task_inner_impl(
             )
             .await;
         sess.services
-            .local_agent_runtime
-            .control(sess.session_id())
-            .messaging_context_snapshot(sess.presentation_id())
-            .await?
-            .reconcile(&mut turn_input);
-        sess.services
             .executed_tool_calls
             .attach_to_compaction_prompt(&mut turn_input);
         // Checkpoint publication compares exact canonical payloads, never projected refs.

@@ -35,6 +35,12 @@ macro_rules! forward_store {
 }
 
 impl ThreadStore for CancellationGateStore {
+    fn model_ids(
+        &self,
+    ) -> codex_thread_store::ThreadStoreResult<Arc<dyn codex_state::SessionModelIdStore>> {
+        self.inner.model_ids()
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -118,6 +124,7 @@ async fn arrival_after_obsolete_check_before_placeholder_cleanup_is_not_lost() -
                 history_mode: ThreadHistoryMode::Legacy,
                 subagent_history_start_ordinal: None,
                 history_base: None,
+                inherited_history_visibility: Default::default(),
                 initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
                 runtime_workspace_roots: None,
                 metadata: ThreadPersistenceMetadata {
@@ -140,6 +147,7 @@ async fn arrival_after_obsolete_check_before_placeholder_cleanup_is_not_lost() -
             }],
             client_id: None,
         },
+        final_subscription: Default::default(),
     };
     let old = store.accept_mailbox_input(accept("old")).await?;
     let notification = store
