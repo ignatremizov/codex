@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use codex_utils_sleep_inhibitor::SleepInhibitor;
 
+use super::sleep::ActiveSleep;
+
 /// State of the interrupt-and-send hint in the last terminal frame.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SteerHint {
@@ -35,6 +37,7 @@ pub(super) struct TurnLifecycleState {
     pub(super) rendered_completion_turn_ids: HashMap<String, bool>,
     pub(super) generated_images: crate::history_cell::PendingGeneratedImages,
     pub(super) goal_status_active_turn_started_at: Option<Instant>,
+    pub(super) active_sleep: Option<ActiveSleep>,
     /// Recent completed sleep identities prevent late duplicate notifications from rendering twice.
     recently_handled_sleep_item_ids: VecDeque<(String, String)>,
 }
@@ -55,6 +58,7 @@ impl TurnLifecycleState {
             rendered_completion_turn_ids: HashMap::new(),
             generated_images: Default::default(),
             goal_status_active_turn_started_at: None,
+            active_sleep: None,
             recently_handled_sleep_item_ids: VecDeque::new(),
         }
     }
@@ -116,6 +120,7 @@ impl TurnLifecycleState {
         self.rendered_completion_turn_ids.clear();
         self.generated_images = Default::default();
         self.recently_handled_sleep_item_ids.clear();
+        self.active_sleep = None;
     }
 
     pub(super) fn set_prevent_idle_sleep(&mut self, enabled: bool) {
