@@ -2,7 +2,9 @@ use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
+use codex_app_server_protocol::SleepOutcome;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::TurnStartParams;
@@ -88,6 +90,29 @@ async fn clock_tools_emit_control_tool_analytics() -> Result<()> {
             },
         })
         .await?;
+    let started = wait_for_sleep_started(&mut app_server, "call-1").await?;
+    let completed = loop {
+        let completed: ItemCompletedNotification = timeout(
+            DEFAULT_READ_TIMEOUT,
+            app_server.read_notification("item/completed"),
+        )
+        .await??;
+        if matches!(&completed.item.payload, ThreadItemPayload::Sleep(item) if item.id == "call-1")
+        {
+            break completed;
+        }
+    };
+    assert!(matches!(
+        &started.item.payload,
+        ThreadItemPayload::Sleep(item) if item.duration_ms == 1
+            && item.outcome.is_none() && item.elapsed_ms.is_none()
+    ));
+    assert!(matches!(
+        &completed.item.payload,
+        ThreadItemPayload::Sleep(item) if item.duration_ms == 1
+            && item.outcome == Some(SleepOutcome::Completed) && item.elapsed_ms.is_some()
+    ));
+    assert_eq!(completed.item.started_at_ms, Some(started.started_at_ms));
     wait_for_sleep_started(&mut app_server, "call-3").await?;
     app_server
         .interrupt_turn_and_wait_for_aborted(

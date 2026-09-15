@@ -302,6 +302,8 @@ fn indexed_sleep_item(id: &str, duration_ms: u64) -> ThreadItemPayload {
     ThreadItemPayload::Sleep(CoreSleepItem {
         id: id.to_string(),
         duration_ms,
+        outcome: None,
+        elapsed_ms: None,
     })
 }
 
@@ -1218,6 +1220,8 @@ fn rebuilds_sleep_item_from_persisted_completion() {
     let sleep_item = CoreTurnItem::Extension(CoreExtensionItem::Sleep(CoreSleepItem {
         id: "sleep-1".to_string(),
         duration_ms: 1_000,
+        outcome: Some(codex_extension_items::sleep::SleepOutcome::Interrupted),
+        elapsed_ms: Some(250),
     }));
     let events = vec![
         turn_started(turn_id),
@@ -1244,6 +1248,8 @@ fn rebuilds_sleep_item_from_persisted_completion() {
         [&ThreadItemPayload::Sleep(CoreSleepItem {
             id: "sleep-1".to_string(),
             duration_ms: 1_000,
+            outcome: Some(codex_extension_items::sleep::SleepOutcome::Interrupted),
+            elapsed_ms: Some(250),
         })]
     );
     assert_eq!(
