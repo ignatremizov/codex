@@ -23,6 +23,7 @@ enum UserOperation {
     Observe,
     ReplaceObservation,
     Close,
+    AttributedInput,
 }
 
 #[test_case(UserOperation::Prompt; "prompt")]
@@ -31,6 +32,7 @@ enum UserOperation {
 #[test_case(UserOperation::Observe; "observe")]
 #[test_case(UserOperation::ReplaceObservation; "replace_observation")]
 #[test_case(UserOperation::Close; "close")]
+#[test_case(UserOperation::AttributedInput; "attributed_input")]
 #[tokio::test]
 async fn cancelled_user_operation_keeps_shutdown_pending_until_lifecycle_release(
     operation: UserOperation,
@@ -105,6 +107,42 @@ async fn cancelled_user_operation_keeps_shutdown_pending_until_lifecycle_release
             UserOperation::Close => harness
                 .control
                 .close_agent_with_status(target)
+                .await
+                .map(drop),
+            UserOperation::AttributedInput => harness
+                .control
+                .send_agent_input_observing_response(
+                    AgentInputTarget::Current(target),
+                    AgentControlInput::AttributedAgentInput {
+                        content: Vec::new(),
+                        attribution: Box::new(codex_protocol::AgentInputAttribution {
+                            sender: codex_protocol::AgentInputIdentity {
+                                thread_id: observer.thread_id,
+                                nickname: None,
+                                agent_ref: None,
+                                task_path: None,
+                                role: None,
+                                model: None,
+                                reasoning_effort: None,
+                            },
+                            recipient: codex_protocol::AgentInputIdentity {
+                                thread_id: target,
+                                nickname: None,
+                                agent_ref: None,
+                                task_path: None,
+                                role: None,
+                                model: None,
+                                reasoning_effort: None,
+                            },
+                            sender_turn_id: "source-turn".to_string(),
+                            batch_id: None,
+                        }),
+                        presentation: Vec::new(),
+                    },
+                    Default::default(),
+                    observer,
+                    policy,
+                )
                 .await
                 .map(drop),
         }

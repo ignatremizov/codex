@@ -13,7 +13,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
 use codex_protocol::models::FunctionCallOutputPayload;
-use codex_protocol::models::LocalImagePreparation;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
@@ -30,6 +29,8 @@ use codex_thread_store::MailboxMessageState;
 use codex_thread_store::MailboxPayload;
 use codex_thread_store::MailboxSelection;
 use codex_thread_store::MailboxSender;
+use codex_user_input::LocalImagePreparation;
+use codex_user_input::ResolvedUserInput;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -47,8 +48,8 @@ use tokio::sync::oneshot;
 
 #[path = "input_mailbox_inventory_projection.rs"]
 mod inventory_projection;
-#[path = "input_mailbox_permission_tests.rs"]
-mod permission_tests;
+#[path = "input_mailbox_ownership_tests.rs"]
+mod ownership_tests;
 
 #[path = "input_mailbox_authority_tests.rs"]
 mod authority_tests;
@@ -167,6 +168,7 @@ async fn direct_check_mail_recovers_fixed_user_batch_without_consuming_other_mai
                     sender: identity(foreign),
                     recipient: identity(receiver),
                     sender_turn_id: "stored-sender-turn".to_string(),
+                    batch_id: None,
                 }),
             },
             final_subscription: Default::default(),
@@ -202,11 +204,13 @@ async fn direct_check_mail_recovers_fixed_user_batch_without_consuming_other_mai
         assert_eq!(claim.messages.len(), 1);
         let id = codex_protocol::mailbox_delivery_response_item_id(&claim.messages[0].delivery_id)
             .expect("reserved delivery ID");
-        let mut context = ResponseItem::from(ResponseInputItem::from_user_input(
-            input.clone(),
-            LocalImagePreparation::Defer,
-            &mut Default::default(),
-        ));
+        let resolved = input
+            .iter()
+            .cloned()
+            .map(ResolvedUserInput::from_client)
+            .collect::<Vec<_>>();
+        let (message, _) = ResolvedUserInput::into_message(&resolved, LocalImagePreparation::Defer);
+        let mut context = ResponseItem::from(message);
         context.set_id(Some(id.clone()));
         context.set_turn_id_if_missing(&turn_id);
         // Distinct metadata makes an accidental re-preparation visible in deep equality.
