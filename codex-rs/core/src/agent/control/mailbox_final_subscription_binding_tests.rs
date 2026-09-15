@@ -73,6 +73,7 @@ async fn retrying_binding_releases_a_closing_observer_without_retiring_durable_i
         .expect("manager")
         .resume_thread_with_history_with_source(ResumeThreadWithHistoryOptions {
             prompt_cache_key: None,
+            request_country: Default::default(),
             registration: ThreadRegistrationMode::Immediate,
             ownership_override: None,
             config,
@@ -117,6 +118,7 @@ async fn retrying_binding_releases_a_closing_observer_without_retiring_durable_i
                         sender: identity(root.thread_id),
                         recipient: identity(target.thread_id),
                         sender_turn_id: "sender-turn".into(),
+                        batch_id: None,
                     }),
                 },
                 final_subscription: MailboxFinalSubscriptionRequest::Wake,

@@ -6,7 +6,6 @@ use super::user_dispatch::UserObservation;
 use super::*;
 use crate::agent::turn_queue::QueuedAgentTurn;
 use crate::agent::turn_queue::QueuedAgentTurnView;
-use crate::agent::turn_queue::QueuedTargetMessageWake;
 use codex_protocol::turn_input::NotSubmittedReason;
 
 pub(crate) struct QueuedResponseObservationSubmission {
@@ -266,7 +265,7 @@ impl LocalAgentControl {
                             .finish_front(target_thread_id, entry.id);
                         drop(source_guard);
                         drop(lifecycle);
-                        publish_queued_turn_warning(&state, &entry, "permission", reason).await;
+                        publish_queued_turn_warning(&state, &entry, "admission", reason).await;
                     }
                     Ok(ObservedInputResult::NotSubmitted(NotSubmittedReason::NotIdle)) => {
                         state

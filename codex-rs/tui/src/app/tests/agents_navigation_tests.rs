@@ -622,6 +622,7 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
         target_messages: None,
         queue_input: None,
         mailbox_input: None,
+        input_batch: None,
         sender_thread_id: root.to_string(),
         receiver_thread_ids: vec![receiver_thread_id.to_string()],
         receiver_agents: Vec::new(),

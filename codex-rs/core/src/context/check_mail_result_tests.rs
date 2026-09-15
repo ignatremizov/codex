@@ -60,6 +60,13 @@ macro_rules! forward_store {
 }
 
 impl ThreadStore for FixedClaimStore {
+    fn model_ids(
+        &self,
+    ) -> codex_thread_store::ThreadStoreResult<std::sync::Arc<dyn codex_state::SessionModelIdStore>>
+    {
+        self.inner.model_ids()
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -445,6 +452,7 @@ async fn nonterminal_acceptance_keeps_current_receiver_refs_and_never_reports_ok
                     sender: identity(sender),
                     recipient: identity(receiver),
                     sender_turn_id: "sender-turn".to_string(),
+                    batch_id: None,
                 }),
             },
             final_subscription: Default::default(),
