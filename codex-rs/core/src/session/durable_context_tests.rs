@@ -15,6 +15,13 @@ use tokio::sync::oneshot;
 #[path = "publication_integration_tests.rs"]
 mod integration_tests;
 
+fn empty_inventory(server: &str) -> ResponseItemEnvelope {
+    ResponseItemEnvelope::new(ContextualUserFragment::into(McpServerUseInstructions::new(
+        server.to_owned(),
+        "[]".to_string(),
+    )))
+}
+
 #[tokio::test]
 async fn accepted_transcript_publication_enqueues_after_flush_even_without_receipt_waiter() {
     for phase in [
@@ -35,6 +42,7 @@ async fn accepted_transcript_publication_enqueues_after_flush_even_without_recei
             .set(parent_sender)
             .expect("observer is bound before publication");
         let turn = session.new_default_turn().await;
+        let mut passive_final_activity = session.subscribe_passive_final_delivery_activity();
         let item = codex_protocol::models::ResponseItem::AgentMessage {
             id: Some(codex_protocol::ResponseItemId::with_suffix(
                 "amsg", "accepted",
@@ -95,6 +103,12 @@ async fn accepted_transcript_publication_enqueues_after_flush_even_without_recei
         tokio::time::timeout(Duration::from_secs(5), session.await_history_publication())
             .await
             .expect("accepted publication finishes without a waiter");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), passive_final_activity.changed())
+                .await
+                .is_err(),
+            "ordinary publication must not signal passive-final sleep activity"
+        );
         let succeeded = !matches!(
             phase,
             AppendGate::AmbiguousFailure | AppendGate::FlushFailure
@@ -160,7 +174,7 @@ async fn transcript_publication_receipt_does_not_require_a_connected_event_reade
     drop(events);
     Arc::get_mut(&mut session).expect("no worker").tx_event = sender;
     let turn = session.new_default_turn().await;
-    let item = render_inventory("closed reader", &[]);
+    let item = empty_inventory("closed reader");
     let batch = session
         .conversation_publication_batch(
             &turn.sub_id,
@@ -210,7 +224,7 @@ async fn queued_prompt_receipt_survives_task_cancellation_and_requires_canonical
         let mut publication = Box::pin(session.record_prepared_conversation_items(
             &turn,
             turn.model_info(),
-            vec![render_inventory("queued prompt", &[])],
+            vec![empty_inventory("queued prompt")],
             Vec::new(),
             /*acknowledgement*/ None,
             crate::session::transcript_publication::ConversationBoundary::Prompt {
@@ -322,7 +336,7 @@ async fn cancelled_checkpoint_waiter_cannot_strand_goal_lease_or_reappend_commit
                 observed.fetch_add(1, Ordering::SeqCst);
             })
             .into_parts();
-        let mut envelope = render_inventory("publication", &[]);
+        let mut envelope = empty_inventory("publication");
         envelope.metadata = Some(codex_history::CodexHarnessMetadata {
             history_sequence: Some(1),
             sampled_through_sequence: Some(0),
@@ -411,7 +425,7 @@ async fn cancellation_before_dispatch_does_not_append_or_acknowledge() {
     let mut publication = Box::pin(session.record_durable_context_items(
         &turn,
         turn.model_info(),
-        vec![render_inventory("publication", &[]).item],
+        vec![empty_inventory("publication").item],
         acknowledgement,
     ));
     assert!(futures::poll!(publication.as_mut()).is_pending());
@@ -430,10 +444,7 @@ async fn closing_drains_accepted_work_and_rejects_later_publication() {
     let receiver = session
         .dispatch_history_publication(
             permit,
-            vec![RolloutItem::ResponseItem(render_inventory(
-                "publication",
-                &[],
-            ))],
+            vec![RolloutItem::ResponseItem(empty_inventory("publication"))],
             Vec::new(),
             /*acknowledgement*/ None,
             |_| (),
@@ -481,10 +492,7 @@ async fn panicked_worker_leaves_sticky_failure_and_never_acknowledges() {
     let receiver = session
         .dispatch_history_publication(
             permit,
-            vec![RolloutItem::ResponseItem(render_inventory(
-                "publication",
-                &[],
-            ))],
+            vec![RolloutItem::ResponseItem(empty_inventory("publication"))],
             Vec::new(),
             acknowledgement,
             |_| -> () { panic!("installation abandoned") },
@@ -520,10 +528,7 @@ async fn invalidated_goal_lease_is_rejected_before_append() {
         session
             .dispatch_history_publication(
                 permit,
-                vec![RolloutItem::ResponseItem(render_inventory(
-                    "publication",
-                    &[]
-                ))],
+                vec![RolloutItem::ResponseItem(empty_inventory("publication"))],
                 vec![contribution],
                 /*acknowledgement*/ None,
                 |_| (),
@@ -544,10 +549,7 @@ async fn accepted_worker_does_not_keep_session_alive() {
     let receiver = session
         .dispatch_history_publication(
             permit,
-            vec![RolloutItem::ResponseItem(render_inventory(
-                "publication",
-                &[],
-            ))],
+            vec![RolloutItem::ResponseItem(empty_inventory("publication"))],
             Vec::new(),
             /*acknowledgement*/ None,
             |_| (),
