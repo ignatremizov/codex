@@ -41,6 +41,12 @@ macro_rules! forward_store {
 }
 
 impl ThreadStore for RecoveryFaultStore {
+    fn model_ids(
+        &self,
+    ) -> codex_thread_store::ThreadStoreResult<Arc<dyn codex_state::SessionModelIdStore>> {
+        self.inner.model_ids()
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -192,6 +198,7 @@ async fn acceptance_recovery_releases_closed_sender_without_rewriting_or_retirin
                     sender: identity(source.session.thread_id()),
                     recipient: identity(receiver),
                     sender_turn_id: "origin".into(),
+                    batch_id: None,
                 }),
             },
         };
