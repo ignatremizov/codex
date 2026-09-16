@@ -18,6 +18,8 @@ impl TestCodexExecBuilder {
             // A suite can run many CLI processes. Each only needs a small runtime.
             .env("TOKIO_WORKER_THREADS", "2")
             .env("CODEX_HOME", self.home.path())
+            // Each test owns its temporary home; explicit profile tests opt in below.
+            .env_remove("CODEX_AUTH_FILE")
             .env("CODEX_SQLITE_HOME", self.home.path())
             .env(CODEX_API_KEY_ENV_VAR, "dummy");
         cmd

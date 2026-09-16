@@ -183,7 +183,12 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
                 let daemon_args = ["--disable", "statsig_gates", "app-server", "--listen", "unix://"]
                     .map(str::to_owned);
                 let daemon = spawn_pipe_process(&binary, &daemon_args, &cwd, &env, /*arg0*/ &None, &[]).await?;
-                let socket = codex_app_server::app_server_control_socket_path(&cwd)?;
+                let home = cwd.canonicalize()?;
+                let profile = codex_login::AuthFileSelection::Default
+                    .profile_identity(&home, codex_login::AuthCredentialsStoreMode::default());
+                let socket = codex_app_server::app_server_profile_socket_path(
+                    &home, &profile.profile_opaque_id,
+                )?;
                 tokio::time::timeout(Duration::from_secs(30), async {
                     while !socket.as_path().try_exists()? {
                         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -616,6 +616,7 @@ pub(crate) struct ChatWidget {
     pub(crate) statusline_feature_enabled: bool,
     statusline_read: Option<statusline_reader::ActiveStatuslineRead>,
     pub(crate) statusline_disconnected: bool,
+    pub(crate) auth_profile_label: Option<String>,
     /// Remote app servers cannot read image paths on the TUI host.
     pub(crate) snapshot_local_images: bool,
     pub(crate) thread_params_mode: crate::app_server_session::ThreadParamsMode,

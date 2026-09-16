@@ -58,7 +58,7 @@ use codex_login::CodexAuth;
 use codex_login::OPENAI_API_KEY_ENV_VAR;
 use codex_login::default_client::create_client_without_request_logging;
 use codex_login::default_client::default_headers;
-use codex_login::load_auth_dot_json;
+use codex_login::load_auth_dot_json_for_selection;
 use codex_model_provider::create_model_provider;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
@@ -1232,7 +1232,10 @@ fn config_toml_details(config: &Config, details: &mut Vec<String>) {
 
 fn auth_check(config: &Config, workload_identity_authenticated: bool) -> DoctorCheck {
     let mut details = Vec::new();
-    let auth_path = config.codex_home.join("auth.json");
+    let auth_path = match &config.auth_file_selection {
+        codex_login::AuthFileSelection::Default => config.codex_home.join("auth.json"),
+        codex_login::AuthFileSelection::Selected(path) => path.clone(),
+    };
     details.push(format!(
         "auth storage mode: {:?}",
         config.cli_auth_credentials_store_mode
@@ -1274,8 +1277,9 @@ fn auth_check(config: &Config, workload_identity_authenticated: bool) -> DoctorC
         .detail("Run codex login status to check the current login.");
     }
 
-    match load_auth_dot_json(
+    match load_auth_dot_json_for_selection(
         &config.codex_home,
+        &config.auth_file_selection,
         config.cli_auth_credentials_store_mode,
         config.auth_keyring_backend_kind(),
     ) {
@@ -2676,8 +2680,9 @@ fn provider_reachability_plan(config: &Config) -> ReachabilityPlan {
             .map(|(name, value)| (name.clone(), value.as_str().to_owned()))
             .collect::<HashMap<_, _>>()
     });
-    let stored_auth = load_auth_dot_json(
+    let stored_auth = load_auth_dot_json_for_selection(
         &config.codex_home,
+        &config.auth_file_selection,
         config.cli_auth_credentials_store_mode,
         config.auth_keyring_backend_kind(),
     )

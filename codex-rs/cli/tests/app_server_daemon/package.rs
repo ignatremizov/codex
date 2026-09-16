@@ -66,19 +66,21 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
         std::os::unix::fs::symlink(&package, standalone.join("current"))?;
     }
     let cli_selection = standalone.join("current").canonicalize()?;
-    let state = daemon.home.path().join("app-server-daemon");
+    let state = daemon.state.clone();
     if initial == InitialDaemon::Missing {
-        std::fs::remove_file(state.join("app-server.stderr.log"))?;
+        let package_state = state.parent().context("shared package state")?;
+        std::fs::remove_file(package_state.join("app-server.stderr.log"))?;
         if action == "start" {
             for log in ["daemon.stderr.log", "daemon-updater.stderr.log"] {
-                std::fs::write(state.join(log), b"previous launch")?;
+                std::fs::write(package_state.join(log), b"previous launch")?;
             }
         }
     }
-    std::fs::write(
-        state.join("settings.json"),
-        br#"{"shutdownGraceSeconds":0}"#,
-    )?;
+    let mut settings = serde_json::json!({"shutdownGraceSeconds": 0});
+    if action == "bootstrap" {
+        settings["updater"] = serde_json::json!({"autoUpdateEnabled": false});
+    }
+    std::fs::write(state.join("settings.json"), serde_json::to_vec(&settings)?)?;
     let cli_before = daemon.codex.canonicalize()?;
     let result = daemon
         .command()

@@ -18,6 +18,18 @@ use anyhow::Result;
 use anyhow::ensure;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
+use std::path::PathBuf;
+
+impl TestDaemon {
+    fn updater_socket(&self) -> Result<PathBuf> {
+        let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+            self.home.path().canonicalize()?,
+            codex_login::AuthFileSelection::Default,
+            codex_login::AuthCredentialsStoreMode::File,
+        )?;
+        Ok(launch.socket_path()?.with_extension("updater"))
+    }
+}
 
 #[test]
 fn managed_daemon_restarts_from_deleted_working_directory() -> Result<()> {
@@ -43,13 +55,14 @@ fn managed_daemon_restarts_from_deleted_working_directory() -> Result<()> {
     let restarted = Command::new("/bin/sh")
         .args([
             "-c",
-            "rmdir \"$1\" && exec \"$2\" app-server daemon restart",
+            "rmdir \"$1\" && exec \"$2\" -c 'cli_auth_credentials_store=\"file\"' app-server daemon restart",
             "restart",
         ])
         .arg(&project)
         .arg(&daemon.codex)
         .current_dir(&project)
         .env("CODEX_HOME", daemon.home.path())
+        .env_remove("CODEX_AUTH_FILE")
         .output()?;
     ensure!(
         restarted.status.success(),
@@ -60,11 +73,14 @@ fn managed_daemon_restarts_from_deleted_working_directory() -> Result<()> {
     assert_eq!(restarted["status"], "restarted");
     assert_ne!(daemon.pid("app-server.pid")?, old_pid);
     assert_ne!(daemon.pid("app-server-updater.pid")?, old_updater_pid);
-    assert_eq!(daemon.lifecycle("version")?["status"], "running");
-    let updater_socket = daemon
-        .home
-        .path()
-        .join("app-server-daemon/app-server-updater.sock");
+    let version = daemon.lifecycle("version")?;
+    assert_eq!(version["status"], "running");
+    let updater_socket = PathBuf::from(
+        version["socketPath"]
+            .as_str()
+            .context("daemon socket path")?,
+    )
+    .with_extension("updater");
     let deadline = Instant::now() + Duration::from_secs(30);
     while std::os::unix::net::UnixStream::connect(&updater_socket).is_err() {
         ensure!(
@@ -85,13 +101,34 @@ fn bootstrap_updater_is_ready_in_deep_codex_home() -> Result<()> {
     for name in ["packages", "app-server-daemon"] {
         std::fs::rename(daemon.home.path().join(name), deep_home.path().join(name))?;
     }
+    let profile_directory = daemon
+        .state
+        .file_name()
+        .context("profile state directory")?
+        .to_os_string();
     daemon.home = deep_home;
-    let state = daemon.home.path().join("app-server-daemon");
+    let resolved_home = daemon.home.path().canonicalize()?;
+    let profile = codex_login::AuthFileSelection::Default
+        .profile_identity(&resolved_home, codex_login::AuthCredentialsStoreMode::File);
+    daemon.state = daemon
+        .home
+        .path()
+        .join("app-server-daemon")
+        .join(profile.profile_opaque_id);
+    std::fs::rename(
+        daemon
+            .home
+            .path()
+            .join("app-server-daemon")
+            .join(profile_directory),
+        &daemon.state,
+    )?;
+    let state = &daemon.state;
     std::fs::write(
         state.join("settings.json"),
         br#"{"shutdownGraceSeconds":0}"#,
     )?;
-    let socket = state.join("app-server-updater.sock");
+    let socket = daemon.updater_socket()?;
     let result = daemon.lifecycle("bootstrap")?;
     assert_eq!(result["autoUpdateEnabled"], true);
     assert_eq!(result["status"], "bootstrapped");
@@ -105,12 +142,13 @@ fn bootstrap_updater_is_ready_in_deep_codex_home() -> Result<()> {
 #[test]
 fn bootstrap_reports_updater_bind_failure() -> Result<()> {
     let daemon = TestDaemon::new()?;
-    let state = daemon.home.path().join("app-server-daemon");
+    let state = &daemon.state;
     std::fs::write(
         state.join("settings.json"),
         br#"{"shutdownGraceSeconds":0}"#,
     )?;
-    let socket = state.join("app-server-updater.sock");
+    let socket = daemon.updater_socket()?;
+    std::fs::create_dir_all(socket.parent().context("updater socket parent")?)?;
     std::fs::write(&socket, b"not a socket")?;
     let result = daemon
         .command()
@@ -125,7 +163,7 @@ fn bootstrap_reports_updater_bind_failure() -> Result<()> {
 #[test]
 fn start_applies_feature_overrides_only_when_launching() -> Result<()> {
     let daemon = TestDaemon::new()?;
-    let settings_path = daemon.home.path().join("app-server-daemon/settings.json");
+    let settings_path = daemon.state.join("settings.json");
     std::fs::write(
         &settings_path,
         br#"{"updater":{"autoUpdateEnabled":false}}"#,
@@ -161,7 +199,7 @@ fn start_applies_feature_overrides_only_when_launching() -> Result<()> {
 #[test]
 fn explicit_restart_applies_feature_overrides_and_preserves_saved_settings() -> Result<()> {
     let daemon = TestDaemon::new()?;
-    let settings_path = daemon.home.path().join("app-server-daemon/settings.json");
+    let settings_path = daemon.state.join("settings.json");
     std::fs::write(
         &settings_path,
         serde_json::to_vec(&serde_json::json!({
@@ -254,7 +292,7 @@ fn managed_identity_survives_locale_and_timezone_changes() -> Result<()> {
     let daemon = TestDaemon::new()?;
     let mut original = Vec::new();
     let mut updater_pid = 0;
-    let pid_file = daemon.home.path().join("app-server-daemon/app-server.pid");
+    let pid_file = daemon.state.join("app-server.pid");
     for (action, locale, timezone, expected_status) in [
         ("start", "C", "UTC0", "started"),
         ("version", "en_AU.UTF-8", "PST8PDT", "running"),
@@ -301,10 +339,13 @@ fn managed_identity_survives_locale_and_timezone_changes() -> Result<()> {
             assert_eq!(std::fs::read(&pid_file)?, original);
 
             // Finish startup promotion before deliberately restoring a legacy record.
-            let updater_socket = daemon
-                .home
-                .path()
-                .join("app-server-daemon/app-server-updater.sock");
+            let home = daemon.home.path().canonicalize()?;
+            let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+                home,
+                codex_login::AuthFileSelection::Default,
+                codex_login::AuthCredentialsStoreMode::File,
+            )?;
+            let updater_socket = launch.socket_path()?.with_extension("updater");
             let deadline = Instant::now() + Duration::from_secs(30);
             while !updater_socket.exists() {
                 ensure!(Instant::now() < deadline, "updater did not become ready");
@@ -358,7 +399,7 @@ fn package_ownership_check_does_not_start_an_updater() -> Result<()> {
         "ownership check failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let state = daemon.home.path().join("app-server-daemon");
+    let state = &daemon.state;
     assert!(!state.join("app-server-updater.pid").exists());
     assert!(!state.join("daemon-updater.pid").exists());
     Ok(())
@@ -379,7 +420,7 @@ fn managed_starts_ensure_one_updater_and_recover_a_missing_one() -> Result<()> {
     signal(updater_pid, libc::SIGTERM)?;
     wait_for_exit(updater_pid)?;
     // A replacement updater also upgrades still-verifiable records left by an old CLI.
-    let server_record_path = daemon.home.path().join("app-server-daemon/app-server.pid");
+    let server_record_path = daemon.state.join("app-server.pid");
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&server_record_path)?)?;
     let native = legacy.as_object_mut().unwrap().remove("processIdentity");
     std::fs::write(&server_record_path, serde_json::to_vec(&legacy)?)?;
@@ -406,13 +447,7 @@ fn managed_starts_ensure_one_updater_and_recover_a_missing_one() -> Result<()> {
     assert_ne!(daemon.pid("app-server.pid")?, backend_pid);
     assert_eq!(daemon.pid("app-server-updater.pid")?, replacement_pid);
     daemon.lifecycle("stop")?;
-    assert!(
-        !daemon
-            .home
-            .path()
-            .join("app-server-daemon/app-server.pid")
-            .exists()
-    );
+    assert!(!daemon.state.join("app-server.pid").exists());
     assert_eq!(daemon.lifecycle("start")?["status"], "started");
     assert!(
         !daemon
@@ -427,8 +462,8 @@ fn managed_starts_ensure_one_updater_and_recover_a_missing_one() -> Result<()> {
 #[test]
 fn managed_start_succeeds_when_updater_record_is_invalid() -> Result<()> {
     let daemon = TestDaemon::new()?;
-    let state_dir = daemon.home.path().join("app-server-daemon");
-    std::fs::create_dir_all(&state_dir)?;
+    let state_dir = &daemon.state;
+    std::fs::create_dir_all(state_dir)?;
     std::fs::write(state_dir.join("app-server-updater.pid"), "not a PID record")?;
 
     assert_eq!(daemon.lifecycle("start")?["status"], "started");
@@ -446,7 +481,7 @@ fn wall_clock_shift_keeps_server_and_updater_managed() -> Result<()> {
     let server_pid = daemon.pid("app-server.pid")?;
     let updater_pid = daemon.pid("app-server-updater.pid")?;
     for name in ["app-server.pid", "app-server-updater.pid"] {
-        let path = daemon.home.path().join("app-server-daemon").join(name);
+        let path = daemon.state.join(name);
         let mut record: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         record["processStartTime"] = "historical wall-clock start time".into();
         let replacement = path.with_extension("replacement");
@@ -495,8 +530,7 @@ fn managed_daemon_and_updater_start_with_busybox_ps() -> Result<()> {
         assert_eq!(response["status"], expected);
         if action == "start" {
             for name in ["app-server.pid", "app-server-updater.pid"] {
-                let record =
-                    std::fs::read(daemon.home.path().join("app-server-daemon").join(name))?;
+                let record = std::fs::read(daemon.state.join(name))?;
                 let record: Value = serde_json::from_slice(&record)?;
                 assert_eq!(record["processStartTime"], "");
                 assert!(record["processIdentity"].is_object());
@@ -534,13 +568,7 @@ fn managed_start_keeps_updater_on_marker_mismatch_but_stops_it_for_pin() -> Resu
 
     assert_eq!(daemon.lifecycle("start")?["status"], "alreadyRunning");
     wait_for_exit(updater_pid)?;
-    assert!(
-        !daemon
-            .home
-            .path()
-            .join("app-server-daemon/app-server-updater.pid")
-            .exists()
-    );
+    assert!(!daemon.state.join("app-server-updater.pid").exists());
     Ok(())
 }
 
@@ -549,7 +577,7 @@ fn restart_applies_saved_updater_preference() -> Result<()> {
     let daemon = TestDaemon::new()?;
     assert_eq!(daemon.lifecycle("start")?["status"], "started");
     let updater_pid = daemon.pid("app-server-updater.pid")?;
-    let settings = daemon.home.path().join("app-server-daemon/settings.json");
+    let settings = daemon.state.join("settings.json");
     std::fs::write(
         &settings,
         serde_json::to_vec(&serde_json::json!({
@@ -604,13 +632,7 @@ fn unmanaged_app_server_does_not_launch_updater() -> Result<()> {
     assert_eq!(output["status"], "alreadyRunning");
     assert_eq!(output["backend"], Value::Null);
     assert_eq!(daemon.lifecycle("update")?["status"], "unsupported");
-    assert!(
-        !daemon
-            .home
-            .path()
-            .join("app-server-daemon/app-server-updater.pid")
-            .exists()
-    );
+    assert!(!daemon.state.join("app-server-updater.pid").exists());
     Ok(())
 }
 

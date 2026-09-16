@@ -71,6 +71,14 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     );
 
     let serve_backfill = async {
+        let aliases = commands.recv().await.expect("agent alias list request");
+        assert!(matches!(aliases.operation, CloudOperation::Request(request)
+            if matches!(request.as_ref(), ClientRequest::AgentAliasList { params, .. }
+                if params.root_thread_id == root_id.to_string())));
+        aliases
+            .response
+            .send(Ok(Ok(json!({"data": [], "nextCursor": null}))))
+            .unwrap();
         let list = commands.recv().await.expect("loaded thread list request");
         assert!(matches!(list.operation, CloudOperation::Request(request)
             if matches!(request.as_ref(), ClientRequest::ThreadLoadedList { .. })));
@@ -336,6 +344,12 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                         Ok(json!({"data": [], "nextCursor": null}))
                     }
                     ClientRequest::ThreadGoalGet { .. } => Ok(json!({"goal": null})),
+                    ClientRequest::AgentAliasList { .. } => {
+                        Ok(json!({"data": [], "nextCursor": null}))
+                    }
+                    ClientRequest::ThreadQueueList { .. } => {
+                        Ok(json!({"data": [], "nextCursor": null}))
+                    }
                     ClientRequest::ThreadRead { params, .. } => {
                         assert!(
                             params.thread_id == thread.id || params.thread_id == newer_thread.id
@@ -374,7 +388,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                         archived = false;
                         Ok(json!({"thread": &saved}))
                     }
-                    _ => panic!("unexpected overview request"),
+                    request => panic!("unexpected overview request: {request:?}"),
                 },
                 CloudOperation::PrepareThreadResume {
                     params,
@@ -1743,7 +1757,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                         && params["sortKey"] != "section_position"
                         && !mixed_sources =>
                 {
-                    assert!(params["currentAccountOnly"] == true);
+                    assert!(params.get("currentAccountOnly").is_none());
                     let scans_rollouts = params["useStateDbOnly"] != true;
                     if params["cursor"] == "disk-only-archive" && scans_rollouts {
                         json!({"data": [&shelf], "nextCursor": null})
@@ -1757,7 +1771,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 "thread/list" if params["archived"] == true => {
                     let interactive = params["sourceKinds"] == json!([]);
                     let pinned = params["sortKey"] == "section_position";
-                    assert!(params["currentAccountOnly"] == true);
+                    assert!(params.get("currentAccountOnly").is_none());
                     let found = mixed_sources && !interactive;
                     let mut data = if found { vec![&shelf] } else { vec![] };
                     if found && pinned && server_moved.load(Ordering::SeqCst) {
@@ -1771,6 +1785,10 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 }
                 "thread/list" => {
                     assert!(params["originators"].is_null());
+                    assert!(
+                        !params["currentAccountOnly"].as_bool().unwrap_or(false),
+                        "shared-home discovery must not hide another credential profile"
+                    );
                     if params["sortKey"] == "section_position" {
                         assert_eq!(params["sectionId"], codex_state::PINNED_THREAD_SECTION_ID);
                         let interactive = params["sourceKinds"] == json!([]);
