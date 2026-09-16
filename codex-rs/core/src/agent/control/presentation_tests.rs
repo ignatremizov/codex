@@ -698,6 +698,7 @@ fn watcher_close_fences_new_terminals_and_transfers_the_exact_queued_token() {
             child,
             ParentBinding {
                 thread: Weak::new(),
+                parent,
                 child_reference: "/root/child".to_string(),
             },
         );

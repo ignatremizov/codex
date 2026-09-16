@@ -64,6 +64,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 
@@ -157,6 +158,7 @@ async fn run_remote_review_cleanup(
     })
     .await;
     let (allow_exit, exit_allowed) = tokio::sync::oneshot::channel();
+    let (finish_exec_server, mut finished) = oneshot::channel();
     let exec_server = tokio::spawn(async move {
         let mut websocket = accept_initialized_exec_server(listener).await;
         let hook = accept_process_start(&mut websocket).await;
@@ -224,8 +226,14 @@ async fn run_remote_review_cleanup(
             send_exec_server_json(&mut websocket, message).await;
         }
         loop {
-            let request =
-                read_exec_server_json(&mut websocket, Duration::from_secs(/*secs*/ 10)).await;
+            let request = tokio::select! {
+                biased;
+                request = read_exec_server_json(&mut websocket, Duration::from_secs(/*secs*/ 10)) => request,
+                result = &mut finished => {
+                    result.expect("test should explicitly finish after observing command output");
+                    break;
+                }
+            };
             match request["method"].as_str() {
                 Some("process/terminate") => {
                     send_exec_server_json(
@@ -233,7 +241,6 @@ async fn run_remote_review_cleanup(
                         json!({"id": request["id"], "result": {"running": false}}),
                     )
                     .await;
-                    break;
                 }
                 Some("process/read") => {
                     send_exec_server_json(&mut websocket, json!({"id": request["id"], "result": {"chunks": [], "nextSeq": 4, "exited": true, "exitCode": 0, "closed": true, "failure": null, "sandboxDenied": false}})).await;
@@ -393,6 +400,9 @@ mode = "full"
     assert!(output.contains("Process exited with code 0"), "{output}");
     assert!(output.contains("build complete"), "{output}");
     assert_eq!(parent.requests().len(), 1);
+    finish_exec_server
+        .send(())
+        .expect("fake exec-server should serve until command output is observed");
     timeout(Duration::from_secs(/*secs*/ 10), exec_server).await??;
     Ok(())
 }
@@ -640,12 +650,14 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
     }});
     hook.write_all(allow.to_string().as_bytes()).await?;
     hook.shutdown().await?;
-    let first_line = wait_for_path_exists(test.workspace_path("first-line"), STARTUP_TIMEOUT);
-    tokio::pin!(first_line);
-    tokio::select! {
-        result = stdin_finished.changed() => result?,
-        path = &mut first_line => anyhow::bail!("terminal received cancelled input: {}", fs::read_to_string(path?)?),
+    if !code_mode {
+        // The direct call publishes its cancellation from the turn's collector.
+        // The Code Mode worker has a separate collector and can finish while this one is held.
+        gate.release.cancel();
     }
+    timeout(STARTUP_TIMEOUT, stdin_finished.changed())
+        .await
+        .context("the cancelled stdin call did not publish an outcome")??;
     gate.release.cancel();
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnAborted(_))
@@ -656,6 +668,8 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
         .clone()
         .context("missing stdin outcome")?;
     assert_eq!(outcome, ToolCallOutcome::Aborted);
+    let first_line = test.workspace_path("first-line");
+    assert!(!first_line.try_exists()?);
 
     let mut retry = Vec::new();
     if code_mode {
@@ -672,12 +686,15 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
     retry.push(ev_completed("retry"));
     let mock = mount_sse_sequence(&server, vec![sse(retry), sse(vec![ev_completed("done")])]).await;
     test.submit_turn("use the same terminal").await?;
-    assert_eq!(fs::read_to_string(first_line.await?)?, "fresh\n");
+    let response = mock.last_request().context("missing retry tool result")?;
+    let output = response
+        .function_call_output_text("retry")
+        .context("missing stdin output")?;
+    assert!(output.contains("Process exited with code 0"), "{output}");
+    let first_line = wait_for_path_exists(first_line, STARTUP_TIMEOUT).await?;
+    assert_eq!(fs::read_to_string(first_line)?, "fresh\n");
     if code_mode {
-        let output = mock
-            .last_request()
-            .context("missing wait result")?
-            .function_call_output("observe");
+        let output = response.function_call_output("observe");
         assert!(
             output["output"][1]["text"]
                 .as_str()
@@ -692,10 +709,12 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
 enum BlockedLookup {
     Metrics,
     Attribution,
+    StartReply,
 }
 
 #[test_case(AskForApproval::Never, BlockedLookup::Attribution; "resumable")]
 #[test_case(AskForApproval::UnlessTrusted, BlockedLookup::Attribution; "approved_one_shot")]
+#[test_case(AskForApproval::UnlessTrusted, BlockedLookup::StartReply; "one_shot_with_late_start_reply")]
 #[test_case(AskForApproval::OnRequest, BlockedLookup::Attribution; "cancel_while_recording_third_item")]
 #[test_case(AskForApproval::OnRequest, BlockedLookup::Metrics; "cancel_during_metrics_setup")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -709,6 +728,7 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
         ""
     };
     let before_launch = lookup == BlockedLookup::Metrics;
+    let late_start_reply = lookup == BlockedLookup::StartReply;
     let cancel_sibling = approval_policy == AskForApproval::OnRequest;
     let call_id = "interrupted-startup";
     let stdout = "plugin started\n";
@@ -748,106 +768,141 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
     super::super::plugins::write_remote_plugin_script_and_config(home.as_ref());
     let _response = core_test_support::responses::mount_sse_once(&server, sse(events)).await;
     let (startup_blocked, blocked) = tokio::sync::oneshot::channel();
+    let (startup_stopped, stopped) = oneshot::channel();
+    let (finish_exec_server, mut finished) = oneshot::channel();
     let executor_gate = Arc::clone(&gate);
-    let exec_server =
-        tokio::spawn(async move {
-            let mut websocket = accept_initialized_exec_server(listener).await;
-            let mut started_process = None;
-            let mut startup_blocked = Some(startup_blocked);
-            loop {
-                let request = tokio::select! {
-                    request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT) => request,
-                    _ = executor_gate.finished.notified(), if before_launch => return websocket,
-                };
-                match request["method"].as_str() {
-                    Some("environment/info") => {
-                        send_exec_server_json(&mut websocket, json!({
-                        "id": request["id"], "result": {
-                            "shell": {"name": "bash", "path": "/bin/bash"},
-                            "platformOs": "linux", "capabilities": {"networkProxyLaunch": true}
-                        }
-                    })).await;
-                    }
-                    Some("process/start") => {
-                        assert!(
-                            !before_launch,
-                            "launched after cancellation during metrics setup"
-                        );
-                        let params: ExecParams = serde_json::from_value(request["params"].clone())
-                            .expect("process start");
-                        assert!(
-                            params.network_proxy.is_some(),
-                            "the command needs a network observer"
-                        );
-                        assert!(started_process.replace(params.process_id.clone()).is_none());
-                        send_exec_server_json(
-                            &mut websocket,
-                            json!({
-                                "method": "process/output", "params": {
-                                    "processId": params.process_id, "seq": 1, "stream": "stdout",
-                                    "chunk": BASE64_STANDARD.encode(stdout)
-                                }
-                            }),
-                        )
-                        .await;
-                        send_exec_server_json(
-                            &mut websocket,
-                            json!({
-                                "id": request["id"], "result": {"processId": params.process_id}
-                            }),
-                        )
-                        .await;
-                    }
-                    Some("fs/canonicalize")
-                        if started_process.is_some()
-                            || (before_launch
-                                && startup_blocked.is_some()
-                                && request["params"]["path"]
-                                    .as_str()
-                                    .is_some_and(|path| path.ends_with("/scripts/run.sh"))) =>
-                    {
+    let exec_server = tokio::spawn(async move {
+        let mut websocket = accept_initialized_exec_server(listener).await;
+        let mut started_process = None;
+        let mut process_exited = false;
+        let mut startup_blocked = Some(startup_blocked);
+        let mut startup_stopped = Some(startup_stopped);
+        loop {
+            let request = tokio::select! {
+                request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT) => request,
+                result = &mut finished => {
+                    result.expect("test should explicitly finish after shutdown");
+                    return;
+                }
+            };
+            match request["method"].as_str() {
+                Some("environment/info") => {
+                    send_exec_server_json(
+                        &mut websocket,
+                        json!({
+                            "id": request["id"], "result": {
+                                "shell": {"name": "bash", "path": "/bin/bash"},
+                                "platformOs": "linux", "capabilities": {"networkProxyLaunch": true}
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                Some("process/start") => {
+                    assert!(
+                        !before_launch,
+                        "launched after cancellation during metrics setup"
+                    );
+                    let params: ExecParams =
+                        serde_json::from_value(request["params"].clone()).expect("process start");
+                    assert!(
+                        params.network_proxy.is_some(),
+                        "the command needs a network observer"
+                    );
+                    assert!(started_process.replace(params.process_id.clone()).is_none());
+                    send_exec_server_json(
+                        &mut websocket,
+                        json!({
+                            "method": "process/output", "params": {
+                                "processId": params.process_id, "seq": 1, "stream": "stdout",
+                                "chunk": BASE64_STANDARD.encode(stdout)
+                            }
+                        }),
+                    )
+                    .await;
+                    if late_start_reply {
                         startup_blocked
                             .take()
-                            .expect("one blocked lookup")
+                            .expect("one held startup reply")
                             .send(())
-                            .expect("notify test of blocked lookup");
-                        if before_launch {
-                            // Let metrics setup finish after cancellation. The handler must
-                            // return before the history gate opens, without sending process/start.
-                            executor_gate.decline.cancelled().await;
-                            respond_to_setup_or_hook_request(&mut websocket, &request).await;
-                        }
-                        // Leave post-launch attribution pending through shutdown.
+                            .expect("notify test before publishing the process handle");
+                        executor_gate.decline.cancelled().await;
                     }
-                    Some("process/read") => {
-                        send_exec_server_json(
-                            &mut websocket,
-                            json!({
-                                "id": request["id"], "result": {
-                                    "chunks": [], "nextSeq": 1, "exited": false, "closed": false
-                                }
-                            }),
-                        )
-                        .await;
-                    }
-                    Some("process/terminate") => {
-                        assert_eq!(
-                            request["params"]["processId"],
-                            json!(started_process.expect("process started before termination"))
-                        );
-                        send_exec_server_json(
-                            &mut websocket,
-                            json!({
-                                "id": request["id"], "result": {"running": false}
-                            }),
-                        )
-                        .await;
-                        return websocket;
-                    }
-                    _ => respond_to_setup_or_hook_request(&mut websocket, &request).await,
+                    send_exec_server_json(
+                        &mut websocket,
+                        json!({
+                            "id": request["id"], "result": {"processId": params.process_id}
+                        }),
+                    )
+                    .await;
                 }
+                Some("fs/canonicalize")
+                    if startup_blocked.is_some()
+                        && (started_process.is_some()
+                            || (before_launch
+                                && request["params"]["path"]
+                                    .as_str()
+                                    .is_some_and(|path| path.ends_with("/scripts/run.sh")))) =>
+                {
+                    startup_blocked
+                        .take()
+                        .expect("one blocked lookup")
+                        .send(())
+                        .expect("notify test of blocked lookup");
+                    if before_launch {
+                        // Unblock metrics during cancellation. Keep serving requests so a
+                        // subsequent process/start still fails the test.
+                        executor_gate.decline.cancelled().await;
+                        respond_to_setup_or_hook_request(&mut websocket, &request).await;
+                        startup_stopped
+                            .take()
+                            .expect("one startup result")
+                            .send(())
+                            .expect("notify test that metrics setup was released");
+                    }
+                    // Leave post-launch attribution pending through shutdown.
+                }
+                Some("process/read") => {
+                    let result = if process_exited {
+                        json!({"chunks": [], "nextSeq": 4, "exited": true, "exitCode": 143, "closed": true})
+                    } else {
+                        json!({"chunks": [], "nextSeq": 1, "exited": false, "closed": false})
+                    };
+                    send_exec_server_json(
+                        &mut websocket,
+                        json!({"id": request["id"], "result": result}),
+                    )
+                    .await;
+                }
+                Some("process/terminate") => {
+                    let process_id = started_process
+                        .as_ref()
+                        .expect("process started before termination");
+                    assert_eq!(request["params"]["processId"], json!(process_id));
+                    send_exec_server_json(
+                        &mut websocket,
+                        json!({
+                            "id": request["id"], "result": {"running": false}
+                        }),
+                    )
+                    .await;
+                    if let Some(startup_stopped) = startup_stopped.take() {
+                        process_exited = true;
+                        for message in [
+                            json!({"method": "process/exited", "params": {"processId": process_id, "seq": 2, "exitCode": 143, "sandboxDenied": false}}),
+                            json!({"method": "process/closed", "params": {"processId": process_id, "seq": 3}}),
+                        ] {
+                            send_exec_server_json(&mut websocket, message).await;
+                        }
+                        startup_stopped
+                            .send(())
+                            .expect("notify test of startup termination");
+                    }
+                }
+                _ => respond_to_setup_or_hook_request(&mut websocket, &request).await,
             }
-        });
+        }
+    });
     let base_url = server.uri();
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
@@ -938,12 +993,28 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
     } else {
         test.codex.submit(Op::Interrupt).await?;
     }
-    // Keep the connection open so disconnecting cannot unblock the lookup.
-    let _connection = timeout(Duration::from_secs(/*secs*/ 5), exec_server)
+    if late_start_reply {
+        timeout(
+            STARTUP_TIMEOUT,
+            wait_for_event(&test.codex, |event| {
+                matches!(event, EventMsg::TurnAborted(_))
+            }),
+        )
         .await
-        .context("the sibling did not stop before history was released")??;
+        .context("turn did not cancel before the delayed process handle was released")?;
+        gate.decline.cancel();
+    }
+    // Keep the mock connected through shutdown. For post-launch cancellation this waits for
+    // termination before unblocking the collector. Before launch it waits for the metrics reply.
+    timeout(Duration::from_secs(/*secs*/ 5), stopped)
+        .await
+        .context("the executor did not reach the expected startup cancellation boundary")??;
     gate.release.cancel();
     if cancel_sibling {
+        if before_launch {
+            // The collector publishes the aborted tool outcome after recording the decline.
+            timeout(STARTUP_TIMEOUT, gate.finished.notified()).await?;
+        }
         let output = wait_for_event_match(&test.codex, |event| match event {
             EventMsg::RawResponseItem(raw) => match &raw.item {
                 ResponseItem::FunctionCallOutput {
@@ -958,16 +1029,22 @@ async fn interrupt_during_exec_startup_stops_unregistered_command(
         .await;
         assert!(output.ends_with("aborted by user"), "{output}");
     }
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnAborted(_))
-    })
-    .await;
+    if !late_start_reply {
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnAborted(_))
+        })
+        .await;
+    }
     timeout(
         Duration::from_secs(/*secs*/ 5),
         test.codex.shutdown_and_wait(),
     )
     .await
     .context("shutdown stalled after process termination")??;
+    finish_exec_server
+        .send(())
+        .expect("keep the fake executor alive through shutdown");
+    timeout(STARTUP_TIMEOUT, exec_server).await??;
     if approval_policy == AskForApproval::UnlessTrusted || cancel_sibling {
         let path = test.codex.rollout_path().context("rollout path")?;
         let (items, _, parse_errors) = RolloutRecorder::load_rollout_items(&path).await?;
@@ -1002,34 +1079,57 @@ async fn interrupted_exec_startup_does_not_poison_next_network_approval() -> Res
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let exec_server_url = format!("ws://{}", listener.local_addr()?);
     let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-    let exec_server = tokio::spawn(async move {
-        let mut websocket = accept_initialized_exec_server(listener).await;
-        loop {
-            let request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT).await;
-            match request["method"].as_str() {
-                Some("process/start") => {
-                    let params: ExecParams =
-                        serde_json::from_value(request["params"].clone()).unwrap();
-                    assert!(
-                        params.network_proxy.is_some(),
-                        "launch must register network approval"
-                    );
-                    started.send(params).unwrap();
-                    // Hold the launch RPC open so interruption drops the active approval.
+    let (release_abandoned_start, mut abandoned_start_released) = oneshot::channel();
+    let exec_server =
+        tokio::spawn(async move {
+            let mut websocket = accept_initialized_exec_server(listener).await;
+            let mut abandoned_start = None;
+            loop {
+                let request = tokio::select! {
+                    request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT) => request,
+                    result = &mut abandoned_start_released, if abandoned_start.is_some() => {
+                        result.expect("release the abandoned startup after interrupt");
+                        send_exec_server_json(
+                            &mut websocket,
+                            abandoned_start.take().expect("pending abandoned startup"),
+                        ).await;
+                        continue;
+                    }
+                };
+                match request["method"].as_str() {
+                    Some("process/start") => {
+                        let params: ExecParams =
+                            serde_json::from_value(request["params"].clone()).unwrap();
+                        assert!(
+                            params.network_proxy.is_some(),
+                            "launch must register network approval"
+                        );
+                        if params
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.tool_call_id.as_deref())
+                            == Some("abandoned-launch")
+                        {
+                            assert!(abandoned_start.replace(json!({
+                            "id": request["id"], "result": {"processId": params.process_id}
+                        })).is_none());
+                        }
+                        started.send(params).unwrap();
+                        // The live launch stays pending while its network approval is exercised.
+                    }
+                    Some("process/terminate") => {
+                        send_exec_server_json(
+                            &mut websocket,
+                            json!({
+                                "id": request["id"], "result": {"running": false}
+                            }),
+                        )
+                        .await;
+                    }
+                    _ => respond_to_setup_or_hook_request(&mut websocket, &request).await,
                 }
-                Some("process/terminate") => {
-                    send_exec_server_json(
-                        &mut websocket,
-                        json!({
-                            "id": request["id"], "result": {"running": false}
-                        }),
-                    )
-                    .await;
-                }
-                _ => respond_to_setup_or_hook_request(&mut websocket, &request).await,
             }
-        }
-    });
+        });
     let test = test_codex()
         .with_exec_server_url(exec_server_url)
         .with_cloud_config_bundle(
@@ -1073,6 +1173,7 @@ mode = "full"
             .environment_policy(),
     );
     test.codex.environment_ready(&selection, config).await?;
+    let mut release_abandoned_start = Some(release_abandoned_start);
     for call_id in ["abandoned-launch", "live-launch"] {
         let response = core_test_support::responses::mount_sse_once(
             &server,
@@ -1110,6 +1211,16 @@ mode = "full"
                 matches!(event, EventMsg::TurnAborted(_))
             })
             .await;
+            release_abandoned_start
+                .take()
+                .expect("one abandoned startup")
+                .send(())
+                .expect("fake executor should acknowledge the delayed launch");
+            timeout(STARTUP_TIMEOUT, wait_for_event(&test.codex, |event| {
+                matches!(event, EventMsg::ExecCommandEnd(command) if command.call_id == call_id)
+            }))
+            .await
+            .context("cancelled startup did not retire")?;
         }
     }
     // Legacy clients send untagged requests to the shared controller proxy.

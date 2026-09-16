@@ -219,10 +219,10 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
                 ))
             )
             .await?,
-            AppRunControl::Exit(ExitReason::UserRequested)
+            AppRunControl::Exit(ExitReason::Disconnected)
         ));
     }
-    for command in ["/exit", "/quit", "/q"] {
+    for command in ["/exit", "/quit", "/q", "/disconnect"] {
         app.chat_widget
             .restore_user_message_to_composer(command.into());
         if command == "/q" {
@@ -242,7 +242,7 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
             .expect("quit command should request exit");
         assert!(matches!(
             app.handle_event(&mut tui, &mut session, exit).await?,
-            AppRunControl::Exit(ExitReason::UserRequested)
+            AppRunControl::Exit(ExitReason::Disconnected)
         ));
     }
     session.shutdown().await?;

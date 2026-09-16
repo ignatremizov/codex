@@ -66,6 +66,7 @@ pub(crate) fn start_streaming_output(
         return;
     };
     let output_task_abort_handle = process.output_task_abort_handle();
+    let output_task_complete = process.output_task_completion();
     let exit_token = process.cancellation_token();
     let OutputHandles {
         output_buffer,
@@ -82,7 +83,8 @@ pub(crate) fn start_streaming_output(
     };
 
     let output_stream_completion_guard = output_stream_complete.drop_guard();
-    tokio::spawn(async move {
+    let manager = &context.session.services.unified_exec_manager;
+    manager.track_producer(async move {
         let _output_stream_completion_guard = output_stream_completion_guard;
         let mut output: Buffer = Buffer {
             pending: Vec::new(),
@@ -232,6 +234,9 @@ pub(crate) fn start_streaming_output(
             );
             output_notify.notify_waiters();
         }
+        // `output_closed` is an I/O observation, not proof the producer has returned.
+        output_task_complete.cancelled().await;
+        Ok(())
     });
 }
 
@@ -250,7 +255,7 @@ pub(crate) fn exit_watcher(
     network_denial_monitor: Option<tokio::task::JoinHandle<()>>,
     publication: Option<TaskTrackerToken>,
     plugin_metrics_sidecar: Option<SharedPluginMetricsSidecar>,
-) -> impl Future<Output = ()> + Send + 'static + use<> {
+) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
     let session_ref = Arc::clone(&context.session);
     let turn_ref = Arc::clone(&context.step_context.turn);
     let model_info = Arc::clone(&context.step_context.settings.model_info);
@@ -268,7 +273,9 @@ pub(crate) fn exit_watcher(
         // window after process exit. Do not classify the terminal event until
         // that monitor has settled, even when output closes immediately.
         if let Some(network_denial_monitor) = network_denial_monitor {
-            let _ = network_denial_monitor.await;
+            network_denial_monitor
+                .await
+                .map_err(|error| format!("network-denial watcher failed: {error}"))?;
         }
         let _interaction_guard = interaction_lock.lock_owned().await;
 
@@ -324,6 +331,7 @@ pub(crate) fn exit_watcher(
             )
             .await;
         }
+        Ok(())
     }
 }
 

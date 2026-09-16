@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use tokio::sync::Notify;
 use tokio::time::Duration;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -21,13 +22,34 @@ use crate::tools::context::ExecCommandToolOutput;
 pub(super) struct Completion<'a> {
     pub timeout: Duration,
     pub timed_out: bool,
-    process: &'a OnceLock<Arc<UnifiedExecProcess>>,
+    process: &'a OneShotProcess,
 }
 
 impl Completion<'_> {
     pub(super) fn publish_process(&self, process: &Arc<UnifiedExecProcess>) {
-        let _ = self.process.set(Arc::clone(process));
         process.mark_managed();
+        let _ = self.process.handle.set(Arc::clone(process));
+        self.process.published.notify_one();
+    }
+}
+
+#[derive(Default)]
+struct OneShotProcess {
+    handle: OnceLock<Arc<UnifiedExecProcess>>,
+    published: Notify,
+}
+
+impl OneShotProcess {
+    async fn stop_if_published(&self) {
+        if let Some(process) = self.handle.get() {
+            if !process.has_exited()
+                && let Err(err) = process.terminate_confirmed().await
+            {
+                process.fail_and_terminate(err.to_string());
+            }
+            // An exited remote shell can still have open output pipes.
+            process.cancellation_token().cancel();
+        }
     }
 }
 
@@ -57,6 +79,9 @@ impl UnifiedExecProcessManager {
             context.call_id.clone(),
         );
         let _cancel_on_drop = context.cancellation_token.clone().drop_guard();
+        let session = Arc::clone(&context.session);
+        let process_id = request.process_id;
+        let manager = &session.services.unified_exec_manager;
         let task = async move {
             let manager = &context.session.services.unified_exec_manager;
             let process_id = request.process_id;
@@ -70,7 +95,7 @@ impl UnifiedExecProcessManager {
                 );
             }
 
-            let process = OnceLock::new();
+            let process = OneShotProcess::default();
             let mut completion = Completion {
                 timeout,
                 timed_out: false,
@@ -79,29 +104,42 @@ impl UnifiedExecProcessManager {
             let result = {
                 let mut execution =
                     Box::pin(manager.exec_command_inner(request, &context, Some(&mut completion)));
-                tokio::select! {
+                let result = tokio::select! {
                     biased;
                     _ = context.cancellation_token.cancelled() => {
-                        if let Some(process) = process.get() {
-                            if !process.has_exited()
-                                && let Err(err) = process.terminate_confirmed().await
-                            {
-                                process.fail_and_terminate(err.to_string());
+                        // Keep polling a start already accepted by the backend while waiting
+                        // for its exact handle. The execution can also finish without launching.
+                        let completed = if process.handle.get().is_none() {
+                            tokio::select! {
+                                biased;
+                                _ = process.published.notified() => false,
+                                _ = &mut execution => true,
                             }
-                            // An exited remote shell can still have open output pipes.
-                            process.cancellation_token().cancel();
-                            let _ = execution.await;
                         } else {
-                            drop(execution);
-                            manager.release_process_id(process_id).await;
+                            false
+                        };
+                        process.stop_if_published().await;
+                        if !completed {
+                            let _ = execution.await;
                         }
-                        return (
-                            Err(UnifiedExecError::process_failed("command cancelled".into())),
-                            "cancelled",
-                        );
+                        None
                     }
-                    result = &mut execution => result,
+                    result = &mut execution => Some(result),
+                };
+                match result {
+                    // Cancellation and a ready result can arrive during the same poll.
+                    Some(_) if context.cancellation_token.is_cancelled() => {
+                        process.stop_if_published().await;
+                        None
+                    }
+                    result => result,
                 }
+            };
+            let Some(result) = result else {
+                return (
+                    Err(UnifiedExecError::process_failed("command cancelled".into())),
+                    "cancelled",
+                );
             };
 
             let outcome = if completion.timed_out {
@@ -119,7 +157,15 @@ impl UnifiedExecProcessManager {
             });
             (result, outcome)
         };
-        let (result, outcome) = match tokio::spawn(task.in_current_span()).await {
+        let execution = match manager.start_execution(task.in_current_span()) {
+            Ok(execution) => execution,
+            Err(error) => {
+                manager.release_process_id(process_id).await;
+                tracing::Span::current().record("outcome", "failed");
+                return Err(error);
+            }
+        };
+        let (result, outcome) = match execution.await {
             Ok(result) => result,
             Err(err) => (
                 Err(UnifiedExecError::process_failed(err.to_string())),

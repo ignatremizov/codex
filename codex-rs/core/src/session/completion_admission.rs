@@ -36,8 +36,10 @@ impl ShutdownAdmission {
         admission: Arc<SubmissionAdmission>,
         submission: &Submission,
     ) -> Self {
-        let restore = matches!(&submission.op, Op::Shutdown)
-            && !admission.completion_closed.swap(true, Ordering::AcqRel);
+        let restore = matches!(
+            submission.op.as_protocol(),
+            Some(Op::Shutdown | Op::ShutdownDurably { .. })
+        ) && !admission.completion_closed.swap(true, Ordering::AcqRel);
         admission.changed.notify_waiters();
         Self { admission, restore }
     }

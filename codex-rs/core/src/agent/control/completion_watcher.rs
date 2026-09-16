@@ -194,6 +194,7 @@ impl LocalAgentControl {
         let child = child_thread.session.presentation_id();
         let teardown = membership.into_teardown_guard("completion_watcher", Some(child.thread_id));
         let mut statuses = child_thread.session.subscribe_agent_status_events();
+        let child_terminated = child_thread.io.session_loop_termination.clone();
         let trace = child_thread.session.services.rollout_thread_trace.clone();
         let control = self.clone();
         tokio::spawn(async move {
@@ -211,7 +212,8 @@ impl LocalAgentControl {
                     outcome,
                     terminal.presentation,
                     &child_reference,
-                    (version == MultiAgentVersion::V2)
+                    version
+                        .uses_v2_runtime()
                         .then(|| child_agent_path.clone())
                         .flatten(),
                     &trace,
@@ -223,7 +225,14 @@ impl LocalAgentControl {
                 }
                 let closed = tokio::select! {
                     biased;
-                    _ = control.runtime.shutdown.cancelled() => true,
+                    _ = async {
+                        control.runtime.shutdown.cancelled().await;
+                        if control.runtime.suspension_root().is_some() {
+                            // A finishing child can still reserve its parent's writer during
+                            // graceful drain. Keep the exact binding until the actor stops.
+                            child_terminated.clone().await;
+                        }
+                    } => true,
                     result = statuses.recv() => result.is_none(),
                 };
                 if closed {

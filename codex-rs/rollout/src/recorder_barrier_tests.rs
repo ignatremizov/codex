@@ -1,5 +1,6 @@
 use super::*;
 use codex_protocol::protocol::ThreadRolledBackEvent;
+use pretty_assertions::assert_eq;
 
 #[tokio::test]
 async fn writer_recovery_reconciles_ordinal_after_complete_unterminated_write()
@@ -32,6 +33,8 @@ async fn writer_recovery_reconciles_ordinal_after_complete_unterminated_write()
         rollout_path: rollout_path.clone(),
         ordinal_state: RolloutOrdinalState::Paginated { next: Some(5) },
         last_logged_error: Some("injected partial write".to_string()),
+        realtime_sync_pending: false,
+        directories_to_sync: Vec::new(),
     };
 
     state.flush().await?;
@@ -76,6 +79,8 @@ async fn writer_recovery_reconciles_initial_metadata_write() -> std::io::Result<
             rollout_path: rollout_path.clone(),
             ordinal_state: RolloutOrdinalState::Paginated { next: Some(0) },
             last_logged_error: Some("injected initial write failure".to_string()),
+            realtime_sync_pending: false,
+            directories_to_sync: Vec::new(),
         };
 
         state.flush().await?;
@@ -112,6 +117,8 @@ async fn accepted_marker_finishes_after_its_waiter_is_dropped() -> std::io::Resu
         rollout_path: rollout_path.clone(),
         ordinal_state: RolloutOrdinalState::Paginated { next: Some(1) },
         last_logged_error: None,
+        realtime_sync_pending: false,
+        directories_to_sync: Vec::new(),
     };
     let (tx, rx) = mpsc::channel(/*buffer*/ 2);
     let (ack, abandoned) = oneshot::channel();
@@ -126,7 +133,8 @@ async fn accepted_marker_finishes_after_its_waiter_is_dropped() -> std::io::Resu
     tx.send(RolloutCmd::Shutdown { ack })
         .await
         .expect("enqueue shutdown barrier");
-    let writer = tokio::spawn(rollout_writer(state, rx));
+    let writer_task = RolloutWriterTask::new(/*writer_lock*/ None);
+    let writer = tokio::spawn(async move { rollout_writer(state, rx, &writer_task).await });
     completed.await.expect("shutdown acknowledgement")?;
     writer.await.expect("writer task")?;
     let lines = read_rollout_lines(&rollout_path)?;
@@ -163,6 +171,8 @@ async fn partial_marker_is_not_completed_by_a_later_flush() -> std::io::Result<(
         rollout_path: rollout_path.clone(),
         ordinal_state: RolloutOrdinalState::Paginated { next: Some(5) },
         last_logged_error: None,
+        realtime_sync_pending: false,
+        directories_to_sync: Vec::new(),
     };
     state.flush().await?;
     let (items, _, errors) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
@@ -252,6 +262,8 @@ async fn failed_single_item_barrier_does_not_retry_after_filesystem_recovers() -
         rollout_path: rollout_path.clone(),
         ordinal_state: RolloutOrdinalState::Paginated { next: Some(1) },
         last_logged_error: None,
+        realtime_sync_pending: false,
+        directories_to_sync: Vec::new(),
     };
 
     state

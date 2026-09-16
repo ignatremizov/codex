@@ -259,7 +259,18 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 .await?;
             wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
             ThreadIdle::wait(&child).await;
-            submit_thread_settings(&test.codex, ThreadSettingsOverrides::default()).await?;
+            // The completion is delivered independently of the worker becoming idle.
+            // Its parent presentation follows installation of the result in model context.
+            core_test_support::wait_for_event_with_timeout(
+                &test.codex,
+                |event| {
+                    matches!(event, EventMsg::ItemCompleted(event)
+                    if matches!(&event.item, TurnItem::AgentMessage(message)
+                        if message.sub_agent_completion.is_some()))
+                },
+                Duration::from_secs(10),
+            )
+            .await;
         }
     }
 

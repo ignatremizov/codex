@@ -54,6 +54,7 @@ struct ActiveAgents {
 /// Effective configuration and executor bindings retained while a child's runtime is unloaded.
 #[derive(Clone)]
 pub(crate) struct EvictedEnvironments {
+    pub(crate) instance_id: uuid::Uuid,
     pub(crate) history_mode: codex_protocol::protocol::ThreadHistoryMode,
     pub(crate) config: Arc<Config>,
     pub(crate) has_independent_service_tier: bool,
@@ -258,6 +259,16 @@ impl AgentRegistry {
             .thread_paths
             .get(&thread_id)
             .and_then(|agent| agent.evicted_environments.clone())
+    }
+
+    pub(crate) fn is_evicted_instance(&self, thread_id: ThreadId, instance_id: uuid::Uuid) -> bool {
+        self.active_agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .thread_paths
+            .get(&thread_id)
+            .and_then(|agent| agent.evicted_environments.as_ref())
+            .is_some_and(|environments| environments.instance_id == instance_id)
     }
 
     pub(crate) fn clear_evicted_environments(&self, thread_id: ThreadId) {

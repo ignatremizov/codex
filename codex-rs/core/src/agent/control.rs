@@ -27,8 +27,8 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::items::TurnItem;
-use codex_protocol::models::ContentItemMetadata;
-use codex_protocol::models::ContentItemNamespace;
+use codex_protocol::models::MessagePhase;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HasLegacyEvent;
@@ -146,6 +146,7 @@ mod sender_context;
 mod service_tier;
 mod spawn;
 mod spawn_guard;
+mod spawn_ownership;
 mod spawn_telemetry;
 mod target;
 mod user_authorization;
@@ -277,6 +278,15 @@ impl LocalAgentControl {
     ) -> CodexResult<()> {
         let state = self.runtime.upgrade()?;
         let thread = state.get_thread(thread_id).await?;
+        // Completion activity is best effort. A closing session may still be registered,
+        // but only activity admitted before its completion drain can use its writer.
+        let _admission = thread
+            .session
+            .submission_admission
+            .try_accept_completion_delivery()
+            .ok_or_else(|| {
+                CodexErr::InvalidRequest("completion activity recipient is closing".into())
+            })?;
         let started_at_ms = now_unix_timestamp_ms();
         let item = TurnItem::SubAgentActivity(item);
         thread

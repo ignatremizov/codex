@@ -1,6 +1,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_code_mode_protocol::CellId;
@@ -12,6 +13,10 @@ use futures::FutureExt;
 use opentelemetry::context::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+
+#[cfg(test)]
+#[path = "durable_shutdown_tests.rs"]
+mod durable_shutdown_tests;
 
 use super::SessionInner;
 use super::completion;
@@ -133,7 +138,7 @@ impl SessionInner {
             Err(error) => {
                 let inner = Arc::clone(self);
                 let invocation_id = call.invocation_id;
-                tokio::spawn(async move {
+                self.callback_tasks.spawn(async move {
                     inner
                         .complete_tool_call(invocation_id, CancellationToken::new(), Err(error))
                         .await;
@@ -155,7 +160,7 @@ impl SessionInner {
             .as_ref()
             .and_then(codex_otel::context_from_w3c_trace_context)
             .unwrap_or_default();
-        tokio::spawn(
+        self.callback_tasks.spawn(
             Arc::clone(self)
                 .invoke_tool(call, cancellation, delegate)
                 .with_context(parent),
@@ -188,13 +193,23 @@ impl SessionInner {
                         .await
                 })
                 .catch_unwind();
-                tokio::select! {
+                tokio::pin!(callback);
+                let result = tokio::select! {
                     biased;
-                    _ = cancellation.cancelled() => return,
-                    result = callback => match result {
-                        Ok(result) => result,
-                        Err(_) => Err("code-mode tool delegate panicked".to_string()),
-                    },
+                    _ = cancellation.cancelled() => {
+                        if !self.durable_requested.load(Ordering::Acquire) {
+                            return;
+                        }
+                        callback.await
+                    }
+                    result = &mut callback => result,
+                };
+                match result {
+                    Ok(result) => result,
+                    Err(_) => {
+                        self.callback_panicked.store(true, Ordering::Release);
+                        Err("code-mode tool delegate panicked".to_string())
+                    }
                 }
             }
             Err(error) => Err(error),
@@ -263,9 +278,7 @@ impl SessionInner {
             .as_ref()
             .and_then(codex_otel::context_from_w3c_trace_context)
             .unwrap_or_default();
-        // Delegate callbacks stay outside the tracked session tasks so shutdown can cancel
-        // them without waiting for arbitrary delegate work to complete.
-        tokio::spawn(
+        self.callback_tasks.spawn(
             Arc::clone(self)
                 .deliver_notification(notification, cancellation, delegate)
                 .with_context(parent),
@@ -299,15 +312,24 @@ impl SessionInner {
                 .await
         })
         .catch_unwind();
+        tokio::pin!(callback);
         let result = tokio::select! {
             biased;
-            _ = self.stopped.cancelled() => return,
-            result = callback => result,
+            _ = self.stopped.cancelled() => {
+                if !self.durable_requested.load(Ordering::Acquire) {
+                    return;
+                }
+                callback.await
+            }
+            result = &mut callback => result,
         };
         match result {
             Ok(Ok(())) => {}
             Ok(Err(error)) => warn!("code-mode notification delegate failed: {error}"),
-            Err(_) => warn!("code-mode notification delegate panicked"),
+            Err(_) => {
+                self.callback_panicked.store(true, Ordering::Release);
+                warn!("code-mode notification delegate panicked");
+            }
         }
         let cell = self
             .state

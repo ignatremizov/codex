@@ -170,10 +170,11 @@ mod input_batch_audit_tests;
 mod mailbox_batch_cancellation_tests;
 #[path = "control/mailbox_input_tests.rs"]
 mod mailbox_input_tests;
+
+#[path = "control/input_admission_lifecycle_tests.rs"]
+mod input_admission_lifecycle_tests;
 #[path = "control/task_path_control_tests.rs"]
 mod task_path_control_tests;
-#[path = "control/turn_queue_permission_tests.rs"]
-mod turn_queue_permission_tests;
 #[path = "control/unsupported_mailbox_subscription_tests.rs"]
 mod unsupported_mailbox_subscription_tests;
 
@@ -1063,63 +1064,35 @@ async fn spawn_failure_context_preserves_shutdown_during_child_startup() {
 #[tokio::test]
 async fn cancelled_spawn_after_input_admission_discards_child() {
     let harness = AgentControlHarness::new().await;
-    let state = harness.control.runtime.upgrade().expect("live manager");
-    let parent_id = ThreadId::new();
-    let mut spawn = harness.control.spawn(SpawnRequest {
-        caller: parent_id,
-        config: harness.config.clone(),
-        input: AgentInput::UserInput(text_input("child task")),
-        source: SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-            parent_thread_id: parent_id,
-            depth: 1,
-            agent_path: None,
-            agent_nickname: None,
-            agent_role: None,
-        }),
-        options: SpawnAgentOptions::default(),
-    });
-    let child = poll_fn(|cx| {
-        assert!(spawn.as_mut().poll(cx).is_pending());
-        let threads = state.threads.state.try_read().expect("uncontended manager");
-        // On this single-thread runtime the session loop cannot consume the first
-        // input until this poll returns. Leave spawn waiting for its admission reply.
-        match threads
-            .threads
-            .values()
-            .find(|thread| !thread.io.tx_sub.is_empty())
-        {
-            Some(child) => Poll::Ready(Arc::clone(child)),
-            None => Poll::Pending,
-        }
-    })
-    .await;
-    let child_id = child.session.thread_id();
-    // This no-op goes through the same FIFO submission loop. Its receipt proves the
-    // earlier input has been admitted, without polling the spawn future again.
-    child
-        .update_thread_settings(ThreadSettingsOverrides::default())
+    let (parent_id, parent) = harness.start_thread().await;
+    let control = parent
+        .session
+        .services
+        .local_agent_runtime
+        .control(parent.session.session_id());
+    let prepared = control
+        .spawn_agent_prepared(
+            harness.config.clone(),
+            super::spawn::SpawnInitialInput::UserInput(text_input("child task")),
+            Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent_id,
+                depth: 1,
+                agent_path: None,
+                agent_nickname: None,
+                agent_role: None,
+            })),
+            SpawnAgentOptions::default(),
+            control.runtime.admit_start().expect("spawn membership"),
+            CancellationToken::new(),
+        )
         .await
-        .expect("input admission completed before the settings barrier");
-    {
-        // Only the final status lookup now needs the manager lock. Cancel there,
-        // after input admission but before the backend can return its receipt.
-        let _threads = state.threads.write().await;
-        assert!(
-            spawn
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        drop(spawn);
-    }
-    assert!(
-        harness.control.get_agent_metadata(child_id).is_none(),
-        "cancelled spawn must not leave an accepted child registered"
-    );
+        .expect("prepare a receipt after confirmed input admission");
+    let child_id = prepared.spawned.agent.thread_id;
+    let child = harness.manager.get_thread(child_id).await.expect("child");
+    // Only consuming the receipt commits ownership, including after admitted input.
+    drop(prepared);
     child.wait_until_terminated().await;
-    assert_thread_not_loaded(&harness.manager, child_id).await;
-    harness
-        .control
+    control
         .runtime
         .request_shutdown()
         .wait()
@@ -1139,6 +1112,11 @@ async fn cancelled_spawn_after_input_admission_discards_child() {
         vec![child_id],
         "cancelled startup must close its published edge"
     );
+    assert!(
+        control.get_agent_metadata(child_id).is_none(),
+        "cancelled spawn must not leave an accepted child registered"
+    );
+    assert_thread_not_loaded(&harness.manager, child_id).await;
 }
 
 #[tokio::test]
@@ -4323,6 +4301,11 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         .expect("start parent thread");
     let parent_thread_id = new_thread.thread_id;
     let parent_thread = new_thread.thread;
+    harness.control = parent_thread
+        .session
+        .services
+        .local_agent_runtime
+        .control(parent_thread.session.session_id());
     let turn_context = parent_thread.session.new_default_turn().await;
     let parent_spawn_call_id = "spawn-call-compacted-usage-hints".to_string();
     let compacted_notification = ContextualUserFragment::into(SubagentNotification::new(
@@ -7802,5 +7785,10 @@ mod response_observation_tests;
 #[path = "control_user_observation_tests.rs"]
 mod user_observation_tests;
 
+#[path = "control/spawn_handoff_tests.rs"]
+mod spawn_handoff_tests;
 #[path = "control_user_shutdown_tests.rs"]
 mod user_shutdown_tests;
+
+#[path = "control/subtree_unload_completion_tests.rs"]
+mod subtree_unload_completion_tests;

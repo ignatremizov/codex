@@ -238,6 +238,8 @@ pub use codex_guardian_context::GuardianRootMessage;
 pub use codex_guardian_reviewer::GuardianAuthorizationVersion;
 pub use codex_guardian_reviewer::GuardianRootSnapshot;
 
+mod unload_lifecycle;
+
 /// An atomic snapshot of admission for the thread's current turn slot.
 ///
 /// A slot may be reserved before Core assigns it a turn ID. This snapshot does
@@ -254,10 +256,13 @@ pub enum TurnAdmissionState {
 }
 
 pub struct CodexThread {
+    pub(crate) cancelled_spawn_alias_cleanup_pending: std::sync::atomic::AtomicBool,
     pub(crate) session: Arc<Session>,
     pub(crate) io: SessionIo,
     // Queued agent mail owns a read guard until handled or dropped; eviction needs a write guard.
     pub(crate) residency_gate: Arc<RwLock<()>>,
+    /// Set once an admitted residency eviction is about to stop this exact runtime.
+    pub(crate) residency_eviction_started: std::sync::atomic::AtomicBool,
     // Registration source controls live access and lifecycle hooks. Managed Guardian
     // reviewers keep their existing subagent identity inside the session.
     pub(crate) session_source: SessionSource,
@@ -346,9 +351,11 @@ impl CodexThread {
         session_source: SessionSource,
     ) -> Self {
         Self {
+            cancelled_spawn_alias_cleanup_pending: std::sync::atomic::AtomicBool::new(false),
             session,
             io,
             residency_gate: Arc::default(),
+            residency_eviction_started: std::sync::atomic::AtomicBool::new(false),
             session_source,
             startup_metadata,
             rollout_path,
@@ -526,6 +533,11 @@ impl CodexThread {
 
     pub async fn shutdown_and_wait(&self) -> CodexResult<()> {
         self.io.shutdown_and_wait().await
+    }
+
+    /// Stop the actor only after its owned work and durable writer acknowledge shutdown.
+    pub async fn shutdown_durably_and_wait(&self) -> CodexResult<()> {
+        self.io.shutdown_durably_and_wait().await
     }
 
     /// Wait until the underlying session loop has terminated.

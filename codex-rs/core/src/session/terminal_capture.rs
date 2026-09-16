@@ -8,6 +8,11 @@ use crate::agent::control::TerminalPresentationDelivery;
 use crate::agent::control::TerminalPresentationOutcome;
 use crate::codex_thread::CodexThread;
 
+pub(super) enum TurnEventOrigin {
+    Active,
+    FinishingTask,
+}
+
 fn terminal_outcome(event: &EventMsg) -> Option<TerminalPresentationOutcome> {
     if let EventMsg::Error(error) = event {
         return agent_status_from_event(event).map(|status| TerminalPresentationOutcome {
@@ -243,6 +248,7 @@ impl Session {
         turn_id: &str,
         outcome: TerminalPresentationOutcome,
         delivery: TerminalPresentationDelivery,
+        on_recorded: impl FnOnce(),
     ) -> Option<AgentTerminalPresentation> {
         if matches!(&outcome.status, AgentStatus::Shutdown)
             && self.services.local_agent_runtime.shutdown.is_cancelled()
@@ -284,6 +290,7 @@ impl Session {
             .local_agent_runtime
             .control(self.session_id())
             .record_agent_terminal_presentation(parent, child, turn_id, outcome, delivery, || {
+                on_recorded();
                 if publish_status {
                     self.terminal_presentation_recorded
                         .store(true, std::sync::atomic::Ordering::Release);
@@ -292,10 +299,42 @@ impl Session {
             })
     }
 
+    /// Claims the current terminal before an evicted parent's writer is queued for recovery.
+    pub(crate) fn claim_evicted_parent_completion(
+        &self,
+        turn_id: &str,
+        outcome: &TerminalPresentationOutcome,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+
+        let _terminal_guard = self
+            .terminal_publication_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.terminal_presentation_armed.load(Ordering::Acquire)
+            || self.terminal_presentation_recorded.load(Ordering::Acquire)
+            || is_final(&self.agent_status.borrow())
+            || self
+                .completion_parent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .live_turn_id
+                .as_deref()
+                != Some(turn_id)
+        {
+            return false;
+        }
+        self.record_agent_response_terminal_observers(turn_id, outcome.clone());
+        self.terminal_presentation_recorded
+            .store(true, Ordering::Release);
+        true
+    }
+
     pub(super) async fn prepare_sub_agent_terminal_presentation(
         &self,
         turn_context: &TurnContext,
         event: &EventMsg,
+        origin: TurnEventOrigin,
     ) -> Option<AgentTerminalPresentation> {
         if turn_context.multi_agent_version == MultiAgentVersion::V1
             && let Some(outcome) =
@@ -380,11 +419,21 @@ impl Session {
         else {
             return None;
         };
-        let delivery = match (turn_context.multi_agent_version, event) {
-            (
-                codex_protocol::protocol::MultiAgentVersion::V2,
-                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_),
-            ) if agent_path.is_some() => TerminalPresentationDelivery::Direct,
+        let native_result =
+            turn_context.multi_agent_version.uses_v2_runtime() && agent_path.is_some();
+        let delivery = match event {
+            EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) if native_result => {
+                TerminalPresentationDelivery::Direct
+            }
+            EventMsg::Error(error)
+                if native_result
+                    && error.affects_turn_status()
+                    && matches!(origin, TurnEventOrigin::FinishingTask) =>
+            {
+                // Only an error owned by the finishing task can stand in for its terminal.
+                // A running task may still be selected for suspension and replay.
+                TerminalPresentationDelivery::TurnErrorWatcher
+            }
             _ => TerminalPresentationDelivery::Watcher,
         };
         let outcome = if delivery == TerminalPresentationDelivery::Direct {
@@ -404,12 +453,38 @@ impl Session {
         if !is_final(&outcome.status) {
             return None;
         }
-        self.record_sub_agent_terminal_presentation(
+        let mut recorded = false;
+        let terminal = self.record_sub_agent_terminal_presentation(
             *parent_thread_id,
             &turn_context.sub_id,
-            outcome,
+            outcome.clone(),
             delivery,
-        )
+            || recorded = true,
+        );
+        if !recorded
+            && delivery.can_handoff_evicted_parent()
+            && let Some(child_path) = agent_path
+            && self
+                .services
+                .local_agent_runtime
+                .suspension_root()
+                .is_some()
+        {
+            // Check eviction after trying the live admission. A parent can start eviction
+            // between an earlier residency read and its completion admission closing.
+            self.services
+                .local_agent_runtime
+                .control(self.session_id())
+                .preserve_evicted_parent_completion(
+                    *parent_thread_id,
+                    self.presentation_id(),
+                    child_path,
+                    &turn_context.sub_id,
+                    &outcome,
+                )
+                .await;
+        }
+        terminal
     }
 
     pub(super) fn prepare_raw_sub_agent_terminal_presentation(&self, event: &Event) {
@@ -462,6 +537,7 @@ impl Session {
             &turn_id,
             outcome,
             TerminalPresentationDelivery::Watcher,
+            || {},
         );
     }
 }

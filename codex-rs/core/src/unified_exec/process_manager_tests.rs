@@ -420,7 +420,7 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
         &output,
         /*pause_state*/ None,
         Some(Instant::now() + Duration::from_secs(5)),
-        None,
+        /*interrupts*/ None,
     );
     tokio::pin!(collect);
 
@@ -477,7 +477,7 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
         &output,
         /*pause_state*/ None,
         Some(Instant::now() + Duration::from_secs(1)),
-        None,
+        /*interrupts*/ None,
     )
     .await
     .collected;
@@ -679,7 +679,7 @@ async fn cancelled_write_after_remote_exit_preserves_output_and_normal_cleanup()
     let request = |input| WriteStdinRequest {
         terminal: &terminal,
         input,
-        yield_time_ms: MIN_YIELD_TIME_MS,
+        yield_time_ms: MIN_WRITE_STDIN_YIELD_TIME_MS,
         wait_until_exit: false,
         max_output_tokens: None,
         truncation_policy: turn.model_info().truncation_policy.into(),
@@ -749,6 +749,10 @@ async fn collect_output_waits_for_close_after_expired_deadline_when_exit_seen() 
     expected.push_chunk(b"late output");
     assert_eq!(collected.collected, expected);
     assert_eq!(output_buffer.lock().await.transcript, expected);
+    assert_eq!(
+        collected.completion_reason,
+        TerminalWaitCompletionReason::Exited
+    );
 }
 
 #[tokio::test]
@@ -796,6 +800,10 @@ async fn collect_output_without_deadline_waits_until_output_closes() {
     expected.push_chunk(b"unbounded output");
     assert_eq!(collected.collected, expected);
     assert_eq!(output_buffer.lock().await.transcript, expected);
+    assert_eq!(
+        collected.completion_reason,
+        TerminalWaitCompletionReason::Exited
+    );
 }
 
 #[test]
@@ -905,6 +913,10 @@ async fn unbounded_poll_still_caps_the_post_exit_drain() {
     let mut expected = HeadTailBuffer::<10>::default();
     expected.push_chunk(b"late bytes");
     assert_eq!(collected.collected, expected);
+    assert_eq!(
+        collected.completion_reason,
+        TerminalWaitCompletionReason::Exited
+    );
 }
 
 #[tokio::test]
