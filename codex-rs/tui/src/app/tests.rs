@@ -54,6 +54,8 @@ mod connector_policy;
 mod diff_background_settings_tests;
 #[path = "tests/disconnect_tests.rs"]
 mod disconnect;
+#[path = "tests/exit_lifecycle_tests.rs"]
+mod exit_lifecycle_tests;
 #[path = "tests/external_writer_fork_tests.rs"]
 mod external_writer_fork_tests;
 #[path = "tests/fork_workspace_roots_tests.rs"]
@@ -4144,7 +4146,11 @@ fn selected_and_resumed_v1_and_v2_children_accept_direct_input() -> Result<()> {
         .await?;
         assert_eq!(app.chat_widget.thread_id(), Some(child_thread_ids[1]));
         while app_event_rx.try_recv().is_ok() {}
-        assert_eq!(app.exit_info(ExitReason::UserRequested).resume_hint, None);
+        let exit = app.exit_info(ExitReason::UserRequested);
+        assert_eq!(
+            (exit.thread_id, exit.resume_hint),
+            (Some(child_thread_ids[1]), None),
+        );
         app.chat_widget
             .restore_user_message_to_composer("direct resume remains writable".into());
         app.chat_widget
@@ -13857,7 +13863,7 @@ async fn new_session_requests_shutdown_for_previous_conversation() {
 }
 
 #[tokio::test]
-async fn shutdown_first_exit_returns_immediate_exit_when_shutdown_submit_fails() {
+async fn shutdown_first_exit_keeps_ui_open_when_unload_fails() {
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
@@ -13870,23 +13876,22 @@ async fn shutdown_first_exit_returns_immediate_exit_when_shutdown_submit_fails()
     let control = Box::pin(app.handle_exit_mode(&mut app_server, ExitMode::ShutdownFirst)).await;
 
     assert_eq!(app.pending_shutdown_exit_thread_id, None);
-    assert!(matches!(
-        control,
-        AppRunControl::Exit(ExitReason::UserRequested)
-    ));
+    assert!(matches!(control, AppRunControl::Continue));
 }
 
 #[tokio::test]
 async fn shutdown_first_exit_uses_app_server_shutdown_without_submitting_op() {
     let (mut app, _app_event_rx, mut op_rx) = Box::pin(make_test_app_with_channels()).await;
-    let thread_id = ThreadId::new();
-    app.bind_thread_view(Some(thread_id));
-
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
         app.chat_widget.config_ref(),
     ))
     .await
     .expect("embedded app server");
+    let started = app_server
+        .start_thread(&app.config)
+        .await
+        .expect("start thread");
+    app.bind_thread_view(Some(started.session.thread_id));
     let control = Box::pin(app.handle_exit_mode(&mut app_server, ExitMode::ShutdownFirst)).await;
 
     assert_eq!(app.pending_shutdown_exit_thread_id, None);

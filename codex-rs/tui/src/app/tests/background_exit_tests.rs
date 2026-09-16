@@ -75,7 +75,7 @@ async fn embedded_quit_confirms_stopping_a_running_side_conversation() -> Result
     assert_matches!(
         app.handle_event(&mut tui, &mut server, events.try_recv()?)
             .await?,
-        AppRunControl::Exit(ExitReason::UserRequested)
+        AppRunControl::Exit(ExitReason::Disconnected)
     );
     server.shutdown().await?;
     Ok(())
@@ -227,12 +227,12 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
     app.keymap.agents.stop = vec![crate::key_hint::plain(KeyCode::F(10))];
     app.chat_widget.insert_str("Hello");
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
-    let pending = app.exit_info(ExitReason::UserRequested);
+    let pending = app.exit_info(ExitReason::Disconnected);
     app.chat_widget.handle_server_notification(
         turn_started_notification(thread_id, "turn-1"),
         /*replay_kind*/ None,
     );
-    let mut exit_info = app.exit_info(ExitReason::UserRequested);
+    let mut exit_info = app.exit_info(ExitReason::Disconnected);
     assert_eq!(
         pending.format_exit_messages(/*color_enabled*/ false),
         exit_info
@@ -276,7 +276,7 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
         /*replay_kind*/ None,
     );
     let output = app
-        .exit_info(ExitReason::UserRequested)
+        .exit_info(ExitReason::Disconnected)
         .format_exit_messages(/*color_enabled*/ false)
         .join("\n")
         .replace(&thread_id.to_string(), "THREAD_ID");
@@ -291,7 +291,7 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
     app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-2"))
         .await?;
     let lines = app
-        .exit_info(ExitReason::UserRequested)
+        .exit_info(ExitReason::Disconnected)
         .format_exit_messages(/*color_enabled*/ false);
     assert!(
         lines
@@ -473,8 +473,11 @@ async fn run_in_background_detaches_without_interrupting_main_or_side_threads() 
     app.threads
         .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
-    let (mut app_server, mut tui) =
-        prepare_background_exit_test(&app, &mut app_event_rx, &mut op_rx).await?;
+    while app_event_rx.try_recv().is_ok() {}
+    while op_rx.try_recv().is_ok() {}
+    let (mut app_server, _, proxy) =
+        super::session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
     open_running_task_exit_menu(&mut app, &mut tui, &mut app_server).await;
 
     app.chat_widget
@@ -491,10 +494,12 @@ async fn run_in_background_detaches_without_interrupting_main_or_side_threads() 
     );
     let control = app.handle_event(&mut tui, &mut app_server, event).await?;
 
-    assert_matches!(control, AppRunControl::Exit(ExitReason::UserRequested));
+    assert_matches!(control, AppRunControl::Exit(ExitReason::Disconnected));
     assert!(app.threads.side_threads.contains_key(&side_thread_id));
     assert!(op_rx.try_recv().is_err());
     assert!(app_event_rx.try_recv().is_err());
+    app_server.shutdown().await?;
+    proxy.await??;
     Ok(())
 }
 
@@ -551,15 +556,15 @@ async fn exit_interrupts_before_requesting_shutdown() -> Result<()> {
         ),
         /*replay_kind*/ None,
     );
-    let started_turn = app_server
-        .turn_start_with_thread_defaults(
-            thread_id,
-            vec![AppServerUserInput::Text {
-                text: "keep this turn active until exit".to_string(),
-                text_elements: Vec::new(),
-            }],
-        )
-        .await?;
+    let started_turn = super::session_lifecycle_requests::turn_start_with_thread_defaults(
+        &mut app_server,
+        thread_id,
+        vec![AppServerUserInput::Text {
+            text: "keep this turn active until exit".to_string(),
+            text_elements: Vec::new(),
+        }],
+    )
+    .await?;
     let turn_id = started_turn.turn.id;
     app.threads.thread_event_channels.insert(
         thread_id,

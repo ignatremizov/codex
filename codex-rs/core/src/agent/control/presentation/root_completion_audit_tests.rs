@@ -146,7 +146,7 @@ async fn root_audit_releases_claim_for_taskless_cleanup_and_commits_only_the_hid
         .try_accept_completion_delivery()
         .expect("accepted");
     *session.active_turn.lock().await = Some(crate::state::ActiveTurn {
-        terminal_pending: true,
+        finishing: Some(tokio_util::sync::CancellationToken::new()),
         ..Default::default()
     });
     let mut publication =

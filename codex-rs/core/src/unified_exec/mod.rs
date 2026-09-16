@@ -43,7 +43,6 @@ use tokio::sync::MutexGuard;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -63,6 +62,7 @@ mod process_manager;
 pub(crate) use process_manager::exec_env_policy_from_shell_policy;
 mod process_state;
 mod shell_snapshot;
+mod shutdown;
 mod stdin_approval;
 mod user_shell_queue;
 mod user_shell_registry;
@@ -186,10 +186,11 @@ impl ProcessStore {
 }
 
 pub(crate) struct UnifiedExecProcessManager {
-    pub(crate) startup_publications: TaskTracker,
     process_store: Mutex<ProcessStore>,
     // Tracks result producers through final publication, separately from process cancellation.
+    pub(crate) startup_publications: tokio_util::task::TaskTracker,
     user_shell_tasks: tokio_util::task::TaskTracker,
+    shutdown: shutdown::ShutdownBarrier,
     user_shell_wake_reservation: Mutex<()>,
     user_shell_submission_changed: Notify,
     max_write_stdin_yield_time_ms: Option<u64>,
@@ -198,9 +199,10 @@ pub(crate) struct UnifiedExecProcessManager {
 impl UnifiedExecProcessManager {
     pub(crate) fn new(max_write_stdin_yield_time_ms: Option<u64>) -> Self {
         Self {
-            startup_publications: TaskTracker::new(),
             process_store: Mutex::new(ProcessStore::default()),
+            startup_publications: tokio_util::task::TaskTracker::new(),
             user_shell_tasks: tokio_util::task::TaskTracker::new(),
+            shutdown: shutdown::ShutdownBarrier::default(),
             user_shell_wake_reservation: Mutex::new(()),
             user_shell_submission_changed: Notify::new(),
             max_write_stdin_yield_time_ms: max_write_stdin_yield_time_ms

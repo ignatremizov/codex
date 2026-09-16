@@ -269,6 +269,8 @@ mod config_refresh;
 pub(crate) mod context_window;
 mod daemon_recovery;
 mod durable_context;
+mod durable_shutdown;
+mod private_session_event;
 mod request_command_approval;
 pub(crate) mod rollback;
 mod submission_admission;
@@ -470,6 +472,7 @@ use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::DeprecationNoticeEvent;
+use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ModelRerouteEvent;
@@ -2957,6 +2960,30 @@ impl Session {
 
     /// Persist the event to rollout and send it to clients.
     pub(crate) async fn send_event(&self, turn_context: &TurnContext, msg: EventMsg) {
+        self.send_turn_event(turn_context, msg, terminal_capture::TurnEventOrigin::Active)
+            .await;
+    }
+
+    /// Publish an error after task completion owns the turn's terminal publication.
+    pub(crate) async fn send_finishing_task_error(
+        &self,
+        turn_context: &TurnContext,
+        error: ErrorEvent,
+    ) {
+        self.send_turn_event(
+            turn_context,
+            EventMsg::Error(error),
+            terminal_capture::TurnEventOrigin::FinishingTask,
+        )
+        .await;
+    }
+
+    async fn send_turn_event(
+        &self,
+        turn_context: &TurnContext,
+        msg: EventMsg,
+        origin: terminal_capture::TurnEventOrigin,
+    ) {
         crate::agent::turn_metrics::record_terminal_event(turn_context, &msg);
         if let Some((item_id, started_at_ms)) = msg.guardian_command_start() {
             // The client can see the command before execution. Keep its first start
@@ -2995,7 +3022,7 @@ impl Session {
                 .replace(error.clone());
         }
         let terminal = self
-            .prepare_sub_agent_terminal_presentation(turn_context, &msg)
+            .prepare_sub_agent_terminal_presentation(turn_context, &msg, origin)
             .await;
         let legacy_source = msg.clone();
         self.services

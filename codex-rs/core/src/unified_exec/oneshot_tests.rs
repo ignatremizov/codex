@@ -15,7 +15,7 @@ async fn dropping_a_published_one_shot_uses_normal_termination() {
     )
     .await;
     let process = Arc::new(process);
-    let slot = OnceLock::new();
+    let slot = OneShotProcess::default();
     let completion = Completion {
         timeout: Duration::from_secs(1),
         timed_out: false,
@@ -24,7 +24,11 @@ async fn dropping_a_published_one_shot_uses_normal_termination() {
     completion.publish_process(&process);
     drop(process);
 
-    drop(slot.into_inner().expect("one-shot should own the process"));
+    drop(
+        slot.handle
+            .into_inner()
+            .expect("one-shot should own the process"),
+    );
     assert_eq!(observed.recv().await, Some(Cleanup::Terminate));
     assert_eq!(observed.recv().await, None);
 }

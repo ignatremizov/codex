@@ -70,36 +70,41 @@ impl App {
 
     pub(super) fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let displayed_thread_id = self.chat_widget.thread_id();
-        let displayed = displayed_thread_id.or(self.primary_thread_id);
-        let (thread_id, thread_name, rollout_path) =
-            if matches!(self.app_server_target, AppServerTarget::Embedded)
-                && displayed.is_some_and(|id| self.threads.agent_navigation.is_subagent(id))
-            {
-                // The thread store sees renames after startup. Fall back to the initial session
-                // if the store is busy during shutdown.
-                let store = self
-                    .primary_thread_id
-                    .and_then(|id| self.threads.thread_event_channels.get(&id))
-                    .and_then(|channel| channel.store.try_lock().ok());
-                let primary = store
-                    .as_ref()
-                    .and_then(|store| store.session.as_ref())
-                    .or(self.primary_session_configured.as_ref())
-                    .filter(|session| {
-                        !self.threads.agent_navigation.is_subagent(session.thread_id)
-                    });
-                (
-                    self.primary_thread_id.or(displayed),
-                    primary.and_then(|session| session.thread_name.clone()),
-                    primary.and_then(|session| session.rollout_path.clone()),
-                )
-            } else {
-                (
-                    displayed,
-                    self.chat_widget.thread_name(),
-                    self.chat_widget.rollout_path(),
-                )
-            };
+        let displayed = displayed_thread_id
+            .or(self.current_displayed_thread_id())
+            .or(self.primary_thread_id);
+        let stopped = matches!(
+            exit_reason,
+            ExitReason::UserRequested | ExitReason::TurnInterrupted
+        );
+        let embedded_child = matches!(self.app_server_target, AppServerTarget::Embedded)
+            && displayed.is_some_and(|id| self.threads.agent_navigation.is_subagent(id));
+        let thread_id = if stopped || embedded_child {
+            self.agent_root_thread_id().or(displayed)
+        } else {
+            displayed
+        };
+        let (thread_name, rollout_path) = if thread_id == displayed_thread_id {
+            (
+                self.chat_widget.thread_name(),
+                self.chat_widget.rollout_path(),
+            )
+        } else {
+            // This channel sees renames after startup. Fall back to the initial session
+            // only when it belongs to the same resume target.
+            let store = thread_id
+                .and_then(|id| self.threads.thread_event_channels.get(&id))
+                .and_then(|channel| channel.store.try_lock().ok());
+            let session = store
+                .as_ref()
+                .and_then(|store| store.session.as_ref())
+                .or(self.primary_session_configured.as_ref())
+                .filter(|session| Some(session.thread_id) == thread_id);
+            (
+                session.and_then(|session| session.thread_name.clone()),
+                session.and_then(|session| session.rollout_path.clone()),
+            )
+        };
         let disconnect_info = thread_id.and_then(|thread_id| {
             let command = match &self.app_server_target {
                 AppServerTarget::Embedded | AppServerTarget::Cloud => return None,
@@ -125,7 +130,7 @@ impl App {
             };
             let turn_may_be_running = match exit_reason {
                 // Only a live view of this thread can confirm that it is idle.
-                ExitReason::UserRequested => {
+                ExitReason::Disconnected => {
                     displayed_thread_id.is_none()
                         || self.is_offline()
                         || self.chat_widget.read_only_history
@@ -138,7 +143,7 @@ impl App {
                         })
                 }
                 ExitReason::Fatal(_) => true,
-                ExitReason::TurnInterrupted => false,
+                ExitReason::UserRequested | ExitReason::TurnInterrupted => false,
             };
             let stop_hint = turn_may_be_running.then(|| {
                 self.keymap
@@ -151,10 +156,13 @@ impl App {
             });
             Some(DisconnectInfo { command, stop_hint })
         });
+        // A directly resumed embedded child can also be the primary thread locally.
+        // Its rollout is not a substitute for the unavailable owning root.
+        let resume_thread_id = thread_id.filter(|id| !embedded_child || Some(*id) != displayed);
         AppExitInfo {
             token_usage: self.token_usage(),
             thread_id,
-            resume_hint: resumable_thread(thread_id, thread_name, rollout_path.as_deref()),
+            resume_hint: resumable_thread(resume_thread_id, thread_name, rollout_path.as_deref()),
             disconnect_info,
             update_action: self.pending_update_action.clone(),
             exit_reason,
@@ -190,16 +198,20 @@ impl AppExitInfo {
         if let Some(disconnect) = self.disconnect_info
             && let Some(thread_id) = self.thread_id
         {
+            let stopped = matches!(
+                self.exit_reason,
+                ExitReason::UserRequested | ExitReason::TurnInterrupted
+            );
             let message = match self.exit_reason {
-                ExitReason::UserRequested if disconnect.stop_hint.is_none() => {
+                ExitReason::Disconnected if disconnect.stop_hint.is_none() => {
                     "Disconnected. No turn is running."
                 }
-                ExitReason::UserRequested => {
+                ExitReason::Disconnected => {
                     "Disconnected from this task. Any running work continues."
                 }
                 ExitReason::Fatal(_) => "Disconnected from this task. Work may still be running.",
-                ExitReason::TurnInterrupted => {
-                    "Disconnected from this task. The current turn was stopped."
+                ExitReason::UserRequested | ExitReason::TurnInterrupted => {
+                    "Stopped and unloaded this task and its loaded agents."
                 }
             };
             lines.push(message.to_string());
@@ -220,7 +232,7 @@ impl AppExitInfo {
             }
             if !self.token_usage.is_zero() {
                 let usage = self.token_usage.to_string();
-                lines.push(if disconnect.stop_hint.is_none() {
+                lines.push(if stopped || disconnect.stop_hint.is_none() {
                     usage
                 } else {
                     usage.replacen("Token usage:", "Token usage so far:", /*count*/ 1)

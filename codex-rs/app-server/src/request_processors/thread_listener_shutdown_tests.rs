@@ -645,9 +645,9 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
 #[tokio::test]
 async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
     use super::super::turn_processor::TurnRequestProcessor;
-    use crate::outgoing_message::OutgoingError;
     use codex_app_server_protocol::ThreadRevertParams;
     use codex_app_server_protocol::TurnInterruptParams;
+    use codex_app_server_protocol::TurnStatus;
     use codex_config::CloudConfigBundleLoader;
     use codex_config::LoaderOverrides;
     use codex_core::TurnInputRequest;
@@ -657,6 +657,7 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
     use codex_extension_api::TurnLifecycleContributor;
     use codex_extension_api::TurnStopInput;
     use codex_protocol::config_types::ApprovalsReviewer;
+    use codex_protocol::error::CodexErrorDetails;
     use codex_protocol::protocol::MultiAgentVersion;
     use codex_protocol::protocol::ThreadHistoryMode;
     use tokio::sync::Notify;
@@ -816,33 +817,74 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
         /*app_server_client_version*/ None,
     );
     tokio::pin!(revert);
+    let finish_and_drain = async {
+        // A conditional interrupt for an absent turn has no effect, but goes through
+        // Core submission admission. Retain the finishing turn until revert seals it.
+        loop {
+            let (reply, result) = oneshot::channel();
+            match test
+                .codex
+                .submit(Op::InterruptIfNoPendingInput {
+                    turn_id: String::new(),
+                    reply,
+                })
+                .await
+            {
+                Ok(_) => {
+                    assert!(!result.await?);
+                }
+                Err(error)
+                    if matches!(
+                        error.details(),
+                        CodexErrorDetails::InvalidRequest(message)
+                            if message == "thread shutdown is already in progress"
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        assert!(!*drain.borrow());
+        assert!(!test.codex.has_shutdown_status());
+        assert_eq!(state.lock().await.pending_interrupts.len(), 1);
+        assert!(matches!(
+            observed_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        // Shutdown must let this detached finalizer publish its real terminal event.
+        gate.release.notify_one();
+        drain.wait_for(|drained| *drained).await?;
+        anyhow::Ok(())
+    };
     // Stop polling revert at its shutdown barrier so late requests still load the retired runtime.
     tokio::select! {
         biased;
-        drained = drain.wait_for(|drained| *drained) => { drained?; }
+        drained = tokio::time::timeout(Duration::from_secs(/*secs*/ 10), finish_and_drain) => {
+            drained.context("revert did not admit shutdown and drain the listener")??;
+        }
         result = &mut revert => { anyhow::bail!("revert passed the shutdown barrier: {result:?}"); }
     }
+    assert!(test.codex.has_shutdown_status());
     assert!(Arc::ptr_eq(
         &test.codex,
         &test.thread_manager.get_thread(thread_id).await?
     ));
-    let Some(OutgoingMessage::Error(error)) = observed_rx.recv().await else {
-        anyhow::bail!("expected the pending interrupt's shutdown error");
-    };
-    assert_eq!(
-        error,
-        OutgoingError {
-            id: request_id(/*id*/ 99).request_id,
-            error: internal_error("thread shut down before turn interruption completed"),
-        }
-    );
+    assert!(matches!(observed_rx.recv().await,
+        Some(OutgoingMessage::Response(response)) if response.id == request_id(/*id*/ 99).request_id
+    ));
+    assert!(matches!(observed_rx.recv().await,
+        Some(OutgoingMessage::AppServerNotification(n))
+            if matches!(&n.notification, ServerNotification::TurnCompleted(done)
+                if done.turn.id == first && done.turn.status == TurnStatus::Completed)
+    ));
     assert!(state.lock().await.pending_interrupts.is_empty());
     assert_eq!(
         interrupt(/*id*/ 101, &first).await.unwrap_err(),
         invalid_request("thread runtime is no longer accepting interrupts")
     );
 
-    // Revert has captured the old settings. Its replacement must use the new allowlist.
+    // The retired runtime used the old allowlist. Its replacement must use the new one.
     let settings = test.codex.thread_settings_snapshot().await;
     assert_eq!(
         (
@@ -854,14 +896,7 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
     std::fs::write(&requirements, "allowed_approvals_reviewers = ['user']")?;
     test.thread_manager.refresh_guardian_policy().await?;
 
-    gate.release.notify_one();
-    wait_for_event(
-        &test.codex,
-        |msg| matches!(msg, EventMsg::TurnComplete(done) if done.turn_id == first),
-    )
-    .await;
-    // Late finalization changes Core's status back from Shutdown; the listener must stay closed.
-    assert!(!test.codex.has_shutdown_status());
+    // Policy refresh must not reopen the retired listener.
     assert_eq!(
         interrupt(/*id*/ 102, &first).await.unwrap_err(),
         invalid_request("thread runtime is no longer accepting interrupts")

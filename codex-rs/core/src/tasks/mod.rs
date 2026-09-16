@@ -1211,9 +1211,9 @@ impl Session {
             )
             .await;
             self.track_turn_codex_error(turn_context.as_ref(), &err);
-            self.send_event(
+            self.send_finishing_task_error(
                 turn_context.as_ref(),
-                EventMsg::Error(err.to_error_event(/*message_prefix*/ None)),
+                err.to_error_event(/*message_prefix*/ None),
             )
             .await;
         }

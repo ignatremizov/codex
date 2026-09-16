@@ -30,7 +30,6 @@ pub(crate) enum AgentCommunicationKind {
     /// A V3 worker's ordinary message to its parent can be its only report.
     ParentMessage,
     Followup,
-    #[cfg(test)]
     Result,
 }
 
@@ -40,7 +39,6 @@ impl AgentCommunicationKind {
             Self::Spawn => "spawn",
             Self::Message | Self::ParentMessage => "message",
             Self::Followup => "followup",
-            #[cfg(test)]
             Self::Result => "result",
         }
     }

@@ -1,7 +1,12 @@
+mod fork_aliases;
+mod loaded_subtree;
 mod managed;
 mod model_catalog;
+pub use loaded_subtree::LoadedSubtree;
+pub(crate) use loaded_subtree::ThreadRemovalAuthority;
 mod observation;
 mod owned_resume;
+mod owned_resume_startup;
 mod registry;
 mod restoration_fence;
 mod shared_instructions;
@@ -13,6 +18,7 @@ pub use shutdown::AgentTreeShutdown;
 pub use shutdown::AgentTreeShutdownFailure;
 pub use shutdown::AgentTreeShutdownFailureReason;
 pub use shutdown::AgentTreeShutdownReport;
+pub use shutdown::AgentTreeSuspension;
 pub use shutdown::LoadedSuspendedAgent;
 pub use shutdown::SuspendedAgentTree;
 pub(crate) use shutdown::thread_store_error_kind;
@@ -1963,6 +1969,9 @@ impl ThreadManager {
                 "live internal threads can only be removed by their owner".to_owned(),
             ));
         }
+        if let Some(thread) = threads.get(thread_id) {
+            thread.ensure_not_unloading()?;
+        }
         Ok(ThreadRegistry::remove(&mut threads, thread_id))
     }
 
@@ -2001,22 +2010,22 @@ impl ThreadManager {
                     Ok(Err(_)) => ShutdownOutcome::SubmitFailed,
                     Err(_) => ShutdownOutcome::TimedOut,
                 };
-                (thread_id, outcome)
+                (thread_id, thread, outcome)
             })
             .collect::<FuturesUnordered<_>>();
         let mut report = ThreadShutdownReport::default();
 
-        while let Some((thread_id, outcome)) = shutdowns.next().await {
+        while let Some((thread_id, thread, outcome)) = shutdowns.next().await {
             match outcome {
-                ShutdownOutcome::Complete => report.completed.push(thread_id),
+                ShutdownOutcome::Complete => {
+                    self.state
+                        .remove_thread_if_matches(&thread_id, &thread)
+                        .await;
+                    report.completed.push(thread_id);
+                }
                 ShutdownOutcome::SubmitFailed => report.submit_failed.push(thread_id),
                 ShutdownOutcome::TimedOut => report.timed_out.push(thread_id),
             }
-        }
-
-        let mut tracked_threads = self.state.threads.write().await;
-        for thread_id in &report.completed {
-            ThreadRegistry::remove(&mut tracked_threads, thread_id);
         }
 
         report
@@ -2249,6 +2258,16 @@ impl ThreadManager {
         } else {
             None
         };
+        // A copied external UUID is provenance, not authority over this home's aliases.
+        let fork_alias_source = self
+            .fork_alias_source(
+                &options.config,
+                session_source,
+                &history,
+                runtime_source_thread_id,
+                source_rollout_path.as_deref(),
+            )
+            .await?;
         let inherited_version = match source_scope {
             ForkSourceScope::CurrentHome => {
                 self.state
@@ -2306,10 +2325,14 @@ impl ThreadManager {
         request.fork_source_scope = source_scope;
         request.inherited_instructions = Some(instructions);
         request.fork_model_id_mapping = fork_model_id_mapping;
-        self.state
-            .spawn_thread(request)
-            .await
-            .map(ThreadSpawnResult::into_new_thread)
+        if let Some((graph, source_session_id)) = fork_alias_source {
+            return self
+                .spawn_fork_with_aliases(request, graph, source_session_id)
+                .await;
+        }
+        let spawned = self.state.spawn_thread(request).await?;
+        self.state.notify_thread_created(spawned.thread_id);
+        Ok(spawned.into_new_thread())
     }
 
     pub(crate) fn agent_control(&self) -> LocalAgentControl {
@@ -2560,6 +2583,12 @@ impl ThreadManagerState {
     /// Remove a thread from the manager by ID, returning it when present.
     pub(crate) async fn remove_thread(&self, thread_id: &ThreadId) -> Option<Arc<CodexThread>> {
         let mut threads = self.threads.write().await;
+        if threads
+            .get(thread_id)
+            .is_some_and(|thread| thread.ensure_not_unloading().is_err())
+        {
+            return None;
+        }
         ThreadRegistry::remove(&mut threads, thread_id)
     }
 
@@ -3206,6 +3235,7 @@ impl ThreadManagerState {
                 {
                     return Err(CodexErr::ThreadNotFound(resumed.conversation_id));
                 }
+                thread.ensure_not_unloading()?;
                 if registration == ThreadRegistrationMode::Deferred {
                     return Err(CodexErr::InvalidRequest(format!(
                         "thread {} changed while preparing its restoration",
@@ -3553,7 +3583,7 @@ impl ThreadManagerState {
         let spawn_result = Session::spawn(SessionSpawnArgs {
             child_service_tier,
             attached_thread,
-            startup,
+            startup: startup.clone(),
             config,
             request_country,
             prompt_cache_key,
@@ -3653,7 +3683,7 @@ impl ThreadManagerState {
         let finalize_result = tokio::select! {
             biased;
             _ = runtime.shutdown.cancelled() => Err(CodexErr::TurnAborted),
-            result = self.finalize_thread_spawn(session, io, tracked_session_source, &registered, registration) => result,
+            result = self.finalize_thread_spawn(session, io, tracked_session_source, &registered, registration, startup.as_deref()) => result,
         };
         let (new_thread, tier_acceptance) = match finalize_result {
             Ok(registered) => registered,
@@ -3700,6 +3730,7 @@ impl ThreadManagerState {
         session_source: SessionSource,
         registered: &AtomicBool,
         registration: ThreadRegistrationMode,
+        startup: Option<&crate::session::startup::SessionStartup>,
     ) -> CodexResult<(ThreadSpawnResult, Option<ServiceTierAcceptance>)> {
         let thread_id = session.thread_id();
         let event = io.next_event().await?;
@@ -3821,7 +3852,9 @@ impl ThreadManagerState {
             break format!("thread {thread_id} is already running");
         };
 
-        if let Err(err) = io.shutdown_and_wait().await {
+        if startup.is_none()
+            && let Err(err) = io.shutdown_and_wait().await
+        {
             warn!(%thread_id, %err, %startup_error, "failed to shut down rejected thread");
         }
         Err(CodexErr::InvalidRequest(startup_error))

@@ -110,7 +110,7 @@ impl App {
         if self.reconnect.offline {
             self.chat_widget.cancel_dictation();
             if matches!(event, AppEvent::Exit(ExitMode::ShutdownFirst)) {
-                return Ok(AppRunControl::Exit(ExitReason::UserRequested));
+                return Ok(AppRunControl::Exit(ExitReason::Disconnected));
             }
         }
         if self.reconnect.offline && matches!(event, AppEvent::OpenFeedback) {
@@ -135,6 +135,7 @@ impl App {
             && !matches!(
                 &event,
                 AppEvent::OpenDaemonMenu
+                    | AppEvent::Exit(ExitMode::Disconnect)
                     | AppEvent::OpenWarnings
                     | AppEvent::StatusLineSetup { .. }
                     | AppEvent::OpenStatuslinePicker(_)
@@ -1401,7 +1402,8 @@ impl App {
                 self.commit_animation = None;
             }
             AppEvent::Exit(mode)
-                if matches!(self.app_server_target, AppServerTarget::Embedded)
+                if mode != ExitMode::Disconnect
+                    && matches!(self.app_server_target, AppServerTarget::Embedded)
                     && (self.threads.overview.threads.iter().any(|(id, thread)| {
                         (mode == ExitMode::Immediate
                             || Some(*id) != self.current_displayed_thread_id()
@@ -1438,13 +1440,19 @@ impl App {
             }
             AppEvent::RunningTaskExit { action, thread_id }
                 if self.history_recovery_required.contains(&thread_id) => {
-                if !matches!(action, RunningTaskExitAction::CancelTask) {
-                    return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
+                match action {
+                    RunningTaskExitAction::RunInBackground => {
+                        return Ok(self.handle_exit_mode(app_server, ExitMode::Disconnect).await);
+                    }
+                    RunningTaskExitAction::Exit => {
+                        return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
+                    }
+                    RunningTaskExitAction::CancelTask => {}
                 }
             }
             AppEvent::RunningTaskExit { action, thread_id } => match action {
                 RunningTaskExitAction::RunInBackground => {
-                    return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
+                    return Ok(self.handle_exit_mode(app_server, ExitMode::Disconnect).await);
                 }
                 RunningTaskExitAction::CancelTask => {
                     if self.chat_widget.thread_id() == Some(thread_id)
@@ -4989,75 +4997,6 @@ impl App {
                 self.request_follow_transcript();
                 self.chat_widget
                     .report_config_save_error(format!("Failed to remove shortcut: {err}"));
-            }
-        }
-    }
-
-    pub(super) async fn handle_exit_mode(
-        &mut self,
-        app_server: &mut AppServerSession,
-        mode: ExitMode,
-    ) -> AppRunControl {
-        self.chat_widget.cancel_dictation();
-        self.reconnect.cloud_resume = None;
-        for (_, task) in std::mem::take(&mut self.threads.dynamic_tool_tasks) {
-            if ThreadId::from_string(&task.source)
-                .is_ok_and(|id| self.threads.overview.pending_archives.contains_key(&id))
-            {
-                continue;
-            }
-            let response = crate::dynamic_tools::failure_response(
-                "TUI disconnected while handling a dynamic tool call",
-            );
-            self.queue_tool_reply(task, response);
-        }
-        let pending = std::mem::take(&mut self.pending_tool_replies);
-        let _ = pending.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(/*secs*/ 3), pending.closed()).await;
-        match mode {
-            ExitMode::ShutdownFirst | ExitMode::ShutdownAfterInterrupt => {
-                // Mark the thread we are explicitly shutting down for exit so
-                // its shutdown completion does not trigger agent failover.
-                self.pending_shutdown_exit_thread_id = self.current_displayed_thread_id();
-                if !self.threads.side_threads.is_empty()
-                    && tokio::time::timeout(
-                        SHUTDOWN_FIRST_EXIT_TIMEOUT,
-                        self.shutdown_side_threads(app_server, /*root*/ None),
-                    )
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!("timed out waiting for side-conversation shutdown");
-                }
-                if self.pending_shutdown_exit_thread_id.is_some()
-                    || self.voice_owner_thread_id().is_some()
-                {
-                    // This is a UI escape-hatch budget, not a protocol
-                    // deadline. A healthy local thread/unsubscribe round trip
-                    // should finish comfortably inside two seconds, while a
-                    // longer wait makes Ctrl+C feel broken when the app-server
-                    // is already wedged.
-                    if tokio::time::timeout(
-                        SHUTDOWN_FIRST_EXIT_TIMEOUT,
-                        self.shutdown_current_thread(app_server),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        tracing::warn!("timed out waiting for app-server thread shutdown");
-                    }
-                }
-                self.pending_shutdown_exit_thread_id = None;
-                AppRunControl::Exit(if mode == ExitMode::ShutdownAfterInterrupt {
-                    ExitReason::TurnInterrupted
-                } else {
-                    ExitReason::UserRequested
-                })
-            }
-            ExitMode::Immediate => {
-                self.stop_realtime_conversation(app_server).await;
-                self.pending_shutdown_exit_thread_id = None;
-                AppRunControl::Exit(ExitReason::UserRequested)
             }
         }
     }

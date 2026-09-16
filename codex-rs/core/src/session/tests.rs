@@ -7045,8 +7045,19 @@ async fn standalone_settings_invalidate_continuation_before_delivering_acceptanc
         rx.recv().await.expect("receive settings event").msg,
         EventMsg::ThreadSettingsApplied(_)
     ));
+    {
+        let mut active_turn = session.active_turn.lock().await;
+        if let Some(finishing) = active_turn.as_ref().and_then(|turn| turn.finishing.clone()) {
+            // The test installed the finishing reservation without a task to release it.
+            *active_turn = None;
+            finishing.cancel();
+            session.active_turn_transition.notify_waiters();
+        }
+    }
     drop(tx_sub);
-    submissions.await;
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 5), submissions)
+        .await
+        .expect("submission loop exits after releasing the synthetic turn");
 }
 
 #[tokio::test]

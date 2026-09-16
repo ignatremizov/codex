@@ -257,6 +257,7 @@ mod daybreak;
 mod dots;
 mod empty_state_policy;
 mod event_dispatch;
+mod exit_lifecycle;
 mod exit_summary;
 mod experimental_features;
 mod feedback_upload;
@@ -575,6 +576,7 @@ pub(crate) enum AppRunControl {
 pub enum ExitReason {
     #[default]
     UserRequested,
+    Disconnected,
     TurnInterrupted,
     Fatal(String),
 }
@@ -1153,7 +1155,7 @@ impl App {
                         && self.chat_widget.composer_is_empty()
                         && self.chat_widget.no_modal_or_popup_active()))
             {
-                return Ok(AppRunControl::Exit(ExitReason::UserRequested));
+                return Ok(AppRunControl::Exit(ExitReason::Disconnected));
             }
             if crate::key_hint::ctrl(KeyCode::Char('r')).is_press(*key)
                 && self.overlay.is_none()

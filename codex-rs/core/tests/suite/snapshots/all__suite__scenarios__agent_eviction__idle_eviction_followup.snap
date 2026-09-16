@@ -6,15 +6,17 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=69bd6edf59dbb0ad):
-        - namespace/functions; hash=9b075e9ca3d3fdbc
+00:additional_tools/developer (2; hash=e5af8f2b9371cce4):
+        - namespace/functions; hash=ddde57c72a03154d
           - custom/exec
           - function/wait
+          - function/compact
           - function/list_agent_models
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b6ae17ff940f314e
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -35,33 +37,37 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 06:message/user:
     Run spawn_agent for the API migration.
 -- request 2 (turn) --
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
+07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_message":"Check who owns the API migration.","task_name":"worker"}
 08:function_call_output:{"task_name":"/root/worker"}
--- request 3 (turn) --
 09:message/user:
+    <ENVIRONMENT_CONTEXT>
+-- request 3 (turn) --
+10:agent_message
+11:message/user:
     Run send_message for the API migration.
 -- request 4 (turn) --
-10:function_call/collaboration.send_message:{"message":"Use the new API for the migration.","target":"worker"}
-11:function_call_output:
-12:agent_message
+12:function_call/collaboration.send_message:{"message":"Use the new API for the migration.","target":"worker","task_message":"Use the new API for the migration."}
+13:function_call_output:
 -- request 5 (turn) --
-13:message/user:
+14:message/user:
     Run followup_task for the API migration.
 -- request 6 (turn) --
-14:function_call/collaboration.followup_task:{"message":"Continue the migration with the queued note.","target":"worker"}
-15:function_call_output:
+15:function_call/collaboration.followup_task:{"message":"Continue the migration with the queued note.","target":"worker","task_message":"Continue the migration with the queued note."}
+16:function_call_output:
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=69bd6edf59dbb0ad):
-        - namespace/functions; hash=9b075e9ca3d3fdbc
+00:additional_tools/developer (2; hash=e5af8f2b9371cce4):
+        - namespace/functions; hash=ddde57c72a03154d
           - custom/exec
           - function/wait
+          - function/compact
           - function/list_agent_models
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b6ae17ff940f314e
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent

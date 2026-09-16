@@ -710,6 +710,8 @@ export type { ThreadTurnsListTurn } from "./ThreadTurnsListTurn";
 export type { ThreadUnarchiveParams } from "./ThreadUnarchiveParams";
 export type { ThreadUnarchiveResponse } from "./ThreadUnarchiveResponse";
 export type { ThreadUnarchivedNotification } from "./ThreadUnarchivedNotification";
+export type { ThreadUnloadParams } from "./ThreadUnloadParams";
+export type { ThreadUnloadResponse } from "./ThreadUnloadResponse";
 export type { ThreadUnreadPosition } from "./ThreadUnreadPosition";
 export type { ThreadUnsubscribeParams } from "./ThreadUnsubscribeParams";
 export type { ThreadUnsubscribeResponse } from "./ThreadUnsubscribeResponse";

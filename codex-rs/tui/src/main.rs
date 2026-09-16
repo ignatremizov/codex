@@ -45,7 +45,9 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("ERROR: {message}");
                 true
             }
-            ExitReason::UserRequested | ExitReason::TurnInterrupted => false,
+            ExitReason::UserRequested | ExitReason::Disconnected | ExitReason::TurnInterrupted => {
+                false
+            }
         };
 
         exit_info.print_exit_messages();

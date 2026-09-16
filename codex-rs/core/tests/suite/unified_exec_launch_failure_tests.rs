@@ -37,6 +37,7 @@ use codex_protocol::user_input::UserInput;
 use codex_rollout::RolloutRecorder;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+use core_test_support::startup::STARTUP_TIMEOUT;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -154,14 +155,7 @@ decision = "prompt"
         }),
     );
     calls.push(responses::ev_completed("parallel"));
-    let requests = responses::mount_sse_sequence(
-        &server,
-        vec![
-            responses::sse(calls),
-            responses::sse(vec![responses::ev_completed("follow-up")]),
-        ],
-    )
-    .await;
+    let initial_request = responses::mount_sse_once(&server, responses::sse(calls)).await;
     test.codex
         .start_or_steer_turn(
             TurnInputRequest::user_input(vec![UserInput::Text {
@@ -180,7 +174,16 @@ decision = "prompt"
     let mut started = false;
     let mut prompts = HashMap::new();
     while !started || prompts.len() < pending_calls.len() {
-        match test.codex.next_event().await?.msg {
+        let event = timeout(STARTUP_TIMEOUT, test.codex.next_event())
+            .await
+            .with_context(|| {
+                format!(
+                    "sibling started: {started}, approval prompts: {}/{}",
+                    prompts.len(),
+                    pending_calls.len()
+                )
+            })??;
+        match event.msg {
             EventMsg::ExecCommandBegin(event) if event.call_id == "sibling" => {
                 assert!(event.process_id.is_some());
                 started = true;
@@ -204,7 +207,9 @@ decision = "prompt"
             })
             .await?;
     }
-    gate.entered.notified().await;
+    timeout(STARTUP_TIMEOUT, gate.entered.notified())
+        .await
+        .context("the decline did not reach history publication")?;
     if matches!(decision, ReviewDecision::Denied { .. }) {
         assert_eq!(
             test.codex.current_turn_id().await,
@@ -212,12 +217,37 @@ decision = "prompt"
         );
         test.codex.submit(Op::Interrupt).await?;
     }
+    let mut missing_declines = pending_calls.to_vec();
+    let mut aborted = false;
+    let mut observe_outcome = |event: &EventMsg| {
+        match event {
+            EventMsg::ItemCompleted(completed) => {
+                if let TurnItem::CommandExecution(command) = &completed.item
+                    && command.status == CommandExecutionStatus::Declined
+                {
+                    missing_declines.retain(|id| *id != command.id.as_str());
+                }
+            }
+            EventMsg::TurnAborted(event)
+                if event.turn_id.as_ref() == Some(&prompts[CALL_ID].turn_id) =>
+            {
+                aborted = true;
+            }
+            _ => {}
+        }
+        aborted && missing_declines.is_empty()
+    };
+    let mut outcomes_complete = false;
     // The sibling should stop even while history is waiting to record the decline.
-    wait_for_event(
-        &test.codex,
-        |event| matches!(event, EventMsg::ExecCommandEnd(end) if end.call_id == "sibling"),
+    timeout(
+        STARTUP_TIMEOUT,
+        wait_for_event(&test.codex, |event| {
+            outcomes_complete = observe_outcome(event);
+            matches!(event, EventMsg::ExecCommandEnd(end) if end.call_id == "sibling")
+        }),
     )
-    .await;
+    .await
+    .context("the running sibling did not stop while decline publication was held")?;
     // Results drain in call order. Hold the first result and the decline beyond
     // the abort grace period, with the successful second result queued behind it.
     tokio::time::pause();
@@ -225,23 +255,28 @@ decision = "prompt"
     tokio::time::resume();
     results.release_first.notify_one();
     gate.release.notify_one();
-    for id in pending_calls {
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::ItemCompleted(completed)
-                if matches!(&completed.item, TurnItem::CommandExecution(command)
-                    if command.id == *id && command.status == CommandExecutionStatus::Declined))
-        })
-        .await;
-    }
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnAborted(_))
+    timeout(STARTUP_TIMEOUT, async {
+        while !outcomes_complete {
+            let event = test.codex.next_event().await?;
+            outcomes_complete = observe_outcome(&event.msg);
+        }
+        Ok::<_, anyhow::Error>(())
     })
+    .await
+    .with_context(|| {
+        format!("declines still pending: {missing_declines:?}; turn aborted: {aborted}")
+    })??;
+    assert_eq!(test.codex.current_turn_id().await, None);
+    let follow_up = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("follow-up")]),
+    )
     .await;
     test.submit_text_turn("What did the finished command print?")
         .await?;
-    let requests = requests.requests();
-    assert_eq!(requests.len(), 2);
-    let output = requests[1]
+    initial_request.single_request();
+    let output = follow_up
+        .single_request()
         .function_call_output_text("finished")
         .context("finished command output")?;
     assert!(output.contains("sibling-output"), "{output}");

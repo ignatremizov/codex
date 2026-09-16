@@ -161,6 +161,8 @@ use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadUnarchiveParams;
 use codex_app_server_protocol::ThreadUnarchiveResponse;
+use codex_app_server_protocol::ThreadUnloadParams;
+use codex_app_server_protocol::ThreadUnloadResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::Turn;
@@ -2880,6 +2882,22 @@ impl AppServerSession {
             |namespace| RequestId::String(format!("picker-{namespace}-{request_id}")),
         )
     }
+}
+
+pub(crate) async fn unload_thread(
+    request_handle: &AppServerRequestHandle,
+    thread_id: ThreadId,
+) -> Result<()> {
+    let _: ThreadUnloadResponse = request_handle
+        .request_typed(ClientRequest::ThreadUnload {
+            request_id: RequestId::String(Uuid::new_v4().to_string()),
+            params: ThreadUnloadParams {
+                thread_id: thread_id.to_string(),
+            },
+        })
+        .await
+        .wrap_err("thread/unload failed in TUI")?;
+    Ok(())
 }
 
 pub(crate) async fn load_agent_aliases(

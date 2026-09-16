@@ -1,5 +1,6 @@
 use super::*;
 use codex_protocol::protocol::ThreadRolledBackEvent;
+use pretty_assertions::assert_eq;
 
 #[tokio::test]
 async fn writer_recovery_reconciles_ordinal_after_complete_unterminated_write()
