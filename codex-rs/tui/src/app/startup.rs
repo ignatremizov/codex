@@ -369,6 +369,11 @@ impl App {
         {
             startup_try!(target.ensure_backend(app_server.backend_id()));
         }
+        let app_server_target = if app_server.uses_embedded_app_server() {
+            AppServerTarget::Embedded
+        } else {
+            app_server_target
+        };
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
         let app_event_tx = AppEventSender::new(app_event_tx);
         if let Some(message) = project_config_warning(&config) {
@@ -1059,6 +1064,7 @@ impl App {
         }
         chat_widget.statusline_feature_enabled = statusline_feature_enabled;
         chat_widget.remote_connection = remote_connection;
+        chat_widget.auth_profile_label = app_server.auth_profile_label(&config);
         chat_widget.snapshot_local_images = app_server_target.uses_remote_workspace();
         chat_widget.thread_params_mode = app_server.thread_params_mode();
         chat_widget.app_server_path_convention = app_server.path_convention();

@@ -327,8 +327,11 @@ pub fn verified_local_daemon_socket(socket_path: &Path) -> IoResult<Option<Absol
     {
         use std::os::unix::fs::MetadataExt;
 
+        let Ok(advertised) = std::fs::read_link(socket_path) else {
+            return Ok(None);
+        };
         let protected = protected_socket_path(socket_path)?;
-        if std::fs::read_link(socket_path).ok().as_deref() != Some(protected.as_path()) {
+        if advertised != protected {
             return Ok(None);
         }
         let directory = std::fs::symlink_metadata(codex_uds::shared_daemon_socket_directory()?)?;

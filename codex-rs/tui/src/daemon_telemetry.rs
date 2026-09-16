@@ -29,6 +29,7 @@ impl<F: FnOnce(&'static str) -> LaunchTags> Drop for Launch<F> {
 pub(super) async fn record_attempt(
     metrics: &codex_otel::MetricsClient,
     codex_home: &std::path::Path,
+    auth_profile: &codex_login::AuthProfileIdentity,
     result: &Result<LifecycleOutput, StartError>,
 ) {
     let outcome = match result {
@@ -42,7 +43,7 @@ pub(super) async fn record_attempt(
         },
         Err(_) => "failed",
     };
-    let mut tags = codex_app_server_daemon::telemetry::settings_tags(codex_home)
+    let mut tags = codex_app_server_daemon::telemetry::settings_tags(codex_home, auth_profile)
         .await
         .to_vec();
     tags.extend([
@@ -69,7 +70,10 @@ pub(super) async fn record_start(config: &Config, result: &Result<LifecycleOutpu
         return;
     };
     if let Some(metrics) = otel.metrics() {
-        record_attempt(metrics, &config.codex_home, result).await;
+        let auth_profile = config
+            .auth_file_selection
+            .profile_identity(&config.codex_home, config.cli_auth_credentials_store_mode);
+        record_attempt(metrics, &config.codex_home, &auth_profile, result).await;
     }
     let _ = otel
         .shutdown_with_timeout(INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT)

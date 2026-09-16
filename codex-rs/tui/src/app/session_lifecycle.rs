@@ -691,6 +691,7 @@ impl App {
             chat_widget.local_settings.tui.mouse_scroll_speed;
         chat_widget.statusline_feature_enabled = self.chat_widget.statusline_feature_enabled;
         chat_widget.remote_connection = self.chat_widget.remote_connection.clone();
+        chat_widget.auth_profile_label = self.chat_widget.auth_profile_label.clone();
         chat_widget.snapshot_local_images = self.app_server_target.uses_remote_workspace();
         chat_widget.thread_params_mode = self.chat_widget.thread_params_mode;
         chat_widget.app_server_path_convention = self.chat_widget.app_server_path_convention;

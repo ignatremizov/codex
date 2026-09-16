@@ -297,7 +297,12 @@ impl App {
                 let policy_error = if self.daemon_cli_executable.is_some()
                     && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
                 {
-                    codex_app_server_daemon::ensure_updates_allowed().await.err().map(|error| error.to_string())
+                    let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+                        self.config.codex_home.to_path_buf(),
+                        self.config.auth_file_selection.clone(),
+                        self.config.cli_auth_credentials_store_mode,
+                    )?;
+                    codex_app_server_daemon::ensure_updates_allowed(&launch).await.err().map(|error| error.to_string())
                 } else {
                     None
                 };
@@ -309,25 +314,42 @@ impl App {
                 if self.chat_widget.remote_connection.as_ref().is_some_and(|connection| connection.is_managed_daemon)
                     && self.daemon_restart.is_none()
                 {
-                    self.daemon_restart = Some(tokio::spawn(codex_app_server_daemon::run(
-                        codex_app_server_daemon::LifecycleCommand::Restart {
-                            feature_overrides: Default::default(),
-                        },
-                    )));
+                    let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+                        self.config.codex_home.to_path_buf(),
+                        self.config.auth_file_selection.clone(),
+                        self.config.cli_auth_credentials_store_mode,
+                    )?;
+                    self.daemon_restart = Some(tokio::spawn(async move {
+                        codex_app_server_daemon::run(
+                            &launch,
+                            codex_app_server_daemon::LifecycleCommand::Restart { feature_overrides: Default::default() },
+                        )
+                        .await
+                    }));
                 }
             }
             AppEvent::ConfirmDaemonUpdate(source) => {
-                match codex_app_server_daemon::ensure_updates_allowed().await {
+                let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+                    self.config.codex_home.to_path_buf(),
+                    self.config.auth_file_selection.clone(),
+                    self.config.cli_auth_credentials_store_mode,
+                )?;
+                match codex_app_server_daemon::ensure_updates_allowed(&launch).await {
                     Ok(()) => self.confirm_daemon_update(source),
                     Err(error) => self.chat_widget.add_error_message(error.to_string()),
                 }
             }
             AppEvent::RunDaemonUpdate(source) => {
-                if let Err(error) = codex_app_server_daemon::ensure_updates_allowed().await {
+                let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+                        self.config.codex_home.to_path_buf(),
+                        self.config.auth_file_selection.clone(),
+                        self.config.cli_auth_credentials_store_mode,
+                    )?;
+                if let Err(error) = codex_app_server_daemon::ensure_updates_allowed(&launch).await {
                     self.chat_widget.add_error_message(error.to_string());
                     return Ok(AppRunControl::Continue);
                 }
-                self.pending_update_action = Some(UpdateAction::Daemon(source));
+                self.pending_update_action = Some(UpdateAction::Daemon { source, launch });
                 return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
             }
             AppEvent::UserVerificationApproved { thread_id, server_name, request_id } => {

@@ -9,6 +9,9 @@
 //! higher-level session logic.
 //! Dropping the client or cancelling shutdown aborts its owned transport worker.
 
+#[path = "remote_auth_profile.rs"]
+mod auth_profile;
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::io::Error as IoError;
@@ -173,6 +176,7 @@ pub struct RemoteAppServerClient {
     event_rx: mpsc::UnboundedReceiver<AppServerEvent>,
     pending_events: VecDeque<AppServerEvent>,
     metadata: RemoteServerMetadata,
+    auth_profile: Option<codex_app_server_protocol::ServerAuthProfile>,
     worker_handle: AbortOnDropHandle<()>,
 }
 
@@ -547,6 +551,7 @@ impl RemoteAppServerClient {
             event_rx,
             pending_events: pending_events.into(),
             metadata,
+            auth_profile: None,
             worker_handle: AbortOnDropHandle::new(worker_handle),
         })
     }
@@ -626,6 +631,7 @@ impl RemoteAppServerClient {
             event_rx,
             pending_events: _pending_events,
             metadata: _,
+            auth_profile: _,
             worker_handle,
         } = self;
         let mut worker_handle = worker_handle;
@@ -1135,6 +1141,8 @@ mod tests {
                 pending_events: VecDeque::new(),
                 metadata: RemoteServerMetadata::default(),
                 worker_handle: AbortOnDropHandle::new(worker_handle),
+                auth_profile: None,
+                local_peer_process: None,
             };
 
             match cleanup {
@@ -1183,6 +1191,7 @@ mod tests {
             event_rx,
             pending_events: VecDeque::new(),
             metadata: RemoteServerMetadata::default(),
+            auth_profile: None,
             worker_handle: AbortOnDropHandle::new(worker_handle),
         };
 

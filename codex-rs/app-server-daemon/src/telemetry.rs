@@ -1,6 +1,7 @@
 //! Bounded observations for foreground callers. This module never exports telemetry;
 //! in particular, the detached updater must not create a telemetry provider.
 
+use codex_login::AuthProfileIdentity;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -103,9 +104,13 @@ pub const HANDOFF_ENV: &str = "CODEX_DAEMON_TELEMETRY_HANDOFF";
 
 /// Only presence and enabled state leave the settings reader, never values or contents.
 /// Missing files mean defaults; unreadable or invalid settings remain unknown.
-pub async fn settings_tags(codex_home: &Path) -> [(&'static str, &'static str); 4] {
+pub async fn settings_tags(
+    codex_home: &Path,
+    auth_profile: &AuthProfileIdentity,
+) -> [(&'static str, &'static str); 4] {
     let path = codex_home
         .join(crate::STATE_DIR_NAME)
+        .join(&auth_profile.profile_opaque_id)
         .join(crate::SETTINGS_FILE_NAME);
     crate::settings::telemetry_tags(&path).await.unwrap_or([
         ("auto_update", "unknown"),
