@@ -22,6 +22,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use tracing::warn;
 
 /// The result of trying to unload one exact MAv2 child runtime.
@@ -33,6 +35,14 @@ pub enum ThreadEvictionOutcome {
     Evicted,
     /// The runtime was removed or replaced; leave its replacement alone.
     NotCurrent,
+}
+
+struct EvictionInProgress<'a>(&'a AtomicBool);
+
+impl Drop for EvictionInProgress<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl ThreadManagerState {
@@ -83,6 +93,10 @@ impl ThreadManagerState {
             let _residency_guard = residency_guard;
             thread.ensure_rollout_materialized().await;
             let status = thread.agent_status().await;
+            thread
+                .residency_eviction_started
+                .store(true, Ordering::Release);
+            let _eviction = EvictionInProgress(&thread.residency_eviction_started);
             let disarm = thread.session.disarm_terminal_presentation();
             if let Err(err) = thread.shutdown_and_wait().await {
                 teardown.record_shutdown_failure("stop_resident", CodexErrKind::from(&err).into());
@@ -107,6 +121,7 @@ impl ThreadManagerState {
             // Preserve configured bindings across eviction without retaining turn-only attachments.
             // Raw bindings keep the original pending owner configuration alive.
             let environments = EvictedEnvironments {
+                instance_id: thread.session.presentation_id().instance_id,
                 history_mode: snapshot.history_mode,
                 config: Arc::new(config),
                 has_independent_service_tier: matches!(
@@ -363,6 +378,11 @@ impl V2Residency {
                     }
                 }
             };
+            if candidate_thread.ensure_not_unloading().is_err() {
+                continue;
+            }
+            // Queue insertion and admission share the lifecycle gate held above. Pending
+            // source or target work pins this exact runtime until admission or cancellation.
             if manager
                 .agent_turn_queue
                 .has_pending_involving(candidate_thread_id)

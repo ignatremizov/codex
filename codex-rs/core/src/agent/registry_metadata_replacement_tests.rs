@@ -30,9 +30,11 @@ async fn replacement_preserves_live_submission_identity_assignment_and_environme
         .expect("reserve replacement");
     // Both updates happen after the restoration caller captured its metadata snapshot.
     registry.update_last_task_message(thread_id, &submission, /*last_task_message*/ None);
+    let evicted_instance = uuid::Uuid::now_v7();
     registry.save_evicted_environments(
         thread_id,
         EvictedEnvironments {
+            instance_id: evicted_instance,
             history_mode: Default::default(),
             config: Arc::clone(&config),
             has_independent_service_tier: true,
@@ -47,6 +49,8 @@ async fn replacement_preserves_live_submission_identity_assignment_and_environme
     assert!(Arc::ptr_eq(&submission, &current));
     assert!(current.semaphore.try_acquire().is_err());
     assert!(registry.submission_is_current(thread_id, &submission));
+    assert!(registry.is_evicted_instance(thread_id, evicted_instance));
+    assert!(!registry.is_evicted_instance(thread_id, uuid::Uuid::nil()));
     assert_eq!(
         registry
             .evicted_environments(thread_id)

@@ -1093,7 +1093,7 @@ impl InputQueue {
                         pending_input,
                         accepts_mailbox_delivery,
                         boundary.is_some(),
-                        active_turn.task.is_none() && !active_turn.terminal_pending,
+                        active_turn.task.is_none() && active_turn.finishing.is_none(),
                     )
                 }
                 None => (Vec::new(), true, false, true),
@@ -1142,7 +1142,7 @@ impl InputQueue {
                         boundary.unwrap_or(turn_state.pending_input.items.len()) > 0,
                         turn_state.accepts_mailbox_delivery_for_current_turn(),
                         boundary.is_some(),
-                        active_turn.task.is_none() && !active_turn.terminal_pending,
+                        active_turn.task.is_none() && active_turn.finishing.is_none(),
                     )
                 }
                 None => (false, true, false, true),
@@ -2076,7 +2076,7 @@ mod tests {
             .queue_turn_inputs_for_next_turn(expected.clone(), options.clone())
             .await;
         let active = Mutex::new(Some(ActiveTurn {
-            terminal_pending: true,
+            finishing: Some(tokio_util::sync::CancellationToken::new()),
             ..Default::default()
         }));
         assert_eq!(

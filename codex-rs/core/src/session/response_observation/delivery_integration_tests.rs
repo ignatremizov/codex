@@ -302,7 +302,7 @@ async fn finishing_input_consumption_does_not_wait_for_its_own_terminal(finishin
         .record_started_turn(&turn.sub_id, Some(turn.attribution()))
         .await;
     *session.active_turn.lock().await = Some(crate::state::ActiveTurn {
-        terminal_pending: true,
+        finishing: Some(tokio_util::sync::CancellationToken::new()),
         ..Default::default()
     });
     let (communication, commit) = observed_communication(&session);
@@ -360,7 +360,7 @@ async fn finishing_input_consumption_does_not_wait_for_its_own_terminal(finishin
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|active| active.terminal_pending && active.task.is_none())
+                .is_some_and(|active| active.finishing.is_some() && active.task.is_none())
         );
     } else {
         assert_ne!(canonical.item.turn_id(), Some(turn.sub_id.as_str()));

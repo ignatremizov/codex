@@ -1,11 +1,20 @@
 //! Emits completion activity and retains the exact parent runtime through publication.
 
 use super::LocalAgentControl;
+use super::SessionPresentationId;
+use super::TerminalPresentationOutcome;
+use crate::PendingAgentMessage;
 use crate::agent::api::AgentTurnOutcome;
+use crate::agent_communication::AgentCommunicationContext;
+use crate::agent_communication::AgentCommunicationKind;
+use crate::agent_communication::MessageDelivery;
 use crate::session_prefix::format_guardian_interruption_message;
 use crate::session_prefix::format_inter_agent_completion_message;
+use crate::thread_manager::AgentTreeShutdownFailure;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
+use codex_protocol::ResponseItemId;
+use codex_protocol::ThreadId;
 use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::CodexErrorInfo;
@@ -16,9 +25,131 @@ use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::SubAgentSource;
 use codex_rollout_trace::AgentResultTracePayload;
 use codex_rollout_trace::ThreadTraceContext;
+use std::sync::atomic::Ordering;
 use tracing::debug;
 
+fn terminal_result_communication(
+    child_path: &AgentPath,
+    status: &AgentStatus,
+    error_info: Option<&CodexErrorInfo>,
+    context_id: ResponseItemId,
+) -> Option<InterAgentCommunication> {
+    let (parent, _) = child_path.as_str().rsplit_once('/')?;
+    let parent_path = AgentPath::try_from(parent).ok()?;
+    let message = match (status, error_info) {
+        (AgentStatus::Errored(error), Some(CodexErrorInfo::TooManyDenials)) => {
+            format_guardian_interruption_message(parent_path.clone(), child_path.clone(), error)
+        }
+        _ => {
+            format_inter_agent_completion_message(parent_path.clone(), child_path.clone(), status)?
+        }
+    };
+    let mut communication = InterAgentCommunication::new(
+        child_path.clone(),
+        parent_path,
+        Vec::new(),
+        message,
+        /*trigger_turn*/ false,
+    );
+    communication.id = Some(context_id);
+    Some(communication)
+}
+
 impl LocalAgentControl {
+    /// During graceful suspension, queue the result for the exact parent's handoff
+    /// writer if that parent is being evicted or has already left residency.
+    pub(crate) async fn preserve_evicted_parent_completion(
+        &self,
+        parent_thread_id: ThreadId,
+        child: SessionPresentationId,
+        child_path: &AgentPath,
+        turn_id: &str,
+        outcome: &TerminalPresentationOutcome,
+    ) {
+        let Some(parent) = self.captured_completion_parent(child, parent_thread_id) else {
+            return;
+        };
+        let Ok(manager) = self.runtime.upgrade() else {
+            return;
+        };
+        let threads = manager.threads.read().await;
+        let owns_eviction = match threads.get(&parent.thread_id) {
+            Some(runtime) => {
+                runtime.session.presentation_id() == parent
+                    && runtime.residency_eviction_started.load(Ordering::Acquire)
+            }
+            None => self
+                .runtime
+                .registry
+                .is_evicted_instance(parent.thread_id, parent.instance_id),
+        };
+        // Keep the map through queue admission. Waiting for eviction here could
+        // deadlock with a parent that is waiting for its children to shut down.
+        if !owns_eviction {
+            return;
+        }
+        let Some(child_thread) = threads
+            .get(&child.thread_id)
+            .filter(|thread| thread.session.presentation_id() == child)
+        else {
+            return;
+        };
+        let Some(communication) = terminal_result_communication(
+            child_path,
+            &outcome.status,
+            outcome.error_info.as_ref(),
+            ResponseItemId::new("amsg"),
+        ) else {
+            return;
+        };
+        if !child_thread
+            .session
+            .claim_evicted_parent_completion(turn_id, outcome)
+        {
+            return;
+        }
+        let context = AgentCommunicationContext {
+            kind: AgentCommunicationKind::Result,
+            sender_thread_id: child.thread_id,
+            source_tool_call_id: None,
+        };
+        let trace = &child_thread.session.services.rollout_thread_trace;
+        let trace_message = trace.is_enabled().then(|| communication.content.clone());
+        let delivery = MessageDelivery::publish(
+            &context,
+            manager.extensions.message_lifecycle_contributors(),
+            Some(&self.runtime.unconfirmed_results),
+        );
+        if self
+            .runtime
+            .mailboxes
+            .enqueue(
+                parent.thread_id,
+                Some(uuid::Uuid::now_v7().to_string()),
+                vec![PendingAgentMessage::new(communication, Some(delivery))],
+            )
+            .is_err()
+        {
+            self.runtime
+                .record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
+                    "save_evicted_parent_results",
+                    "queue",
+                    Some(parent.thread_id),
+                    "mailbox_closed",
+                ));
+        } else if let Some(message) = trace_message {
+            trace.record_agent_result_interaction(
+                turn_id,
+                parent.thread_id,
+                &AgentResultTracePayload {
+                    child_agent_path: child_path.as_str(),
+                    message: &message,
+                    status: &outcome.status,
+                },
+            );
+        }
+    }
+
     /// Reports best-effort initiator activity through the shared controller interface.
     /// Exact-session completion delivery is admitted separately by Session.
     pub(crate) async fn notify_parent_of_terminal_turn(&self, outcome: AgentTurnOutcome) {
@@ -148,34 +279,13 @@ impl LocalAgentControl {
                     agent,
                     &outcome.status,
                 );
-                let communication = child_path.and_then(|child_path| {
-                    let parent_path = child_path
-                        .as_str()
-                        .rsplit_once('/')
-                        .and_then(|(parent, _)| AgentPath::try_from(parent).ok())?;
-                    let message = match (&outcome.status, &outcome.error_info) {
-                        (AgentStatus::Errored(error), Some(CodexErrorInfo::TooManyDenials)) => {
-                            format_guardian_interruption_message(
-                                parent_path.clone(),
-                                child_path.clone(),
-                                error,
-                            )
-                        }
-                        _ => format_inter_agent_completion_message(
-                            parent_path.clone(),
-                            child_path.clone(),
-                            &outcome.status,
-                        )?,
-                    };
-                    let mut communication = InterAgentCommunication::new(
+                let communication = child_path.as_ref().and_then(|child_path| {
+                    terminal_result_communication(
                         child_path,
-                        parent_path,
-                        Vec::new(),
-                        message,
-                        /*trigger_turn*/ false,
-                    );
-                    communication.id = Some(context_id.clone());
-                    Some(communication)
+                        &outcome.status,
+                        outcome.error_info.as_ref(),
+                        context_id.clone(),
+                    )
                 });
                 let response = match &communication {
                     Some(communication) => communication.to_model_input_item(),

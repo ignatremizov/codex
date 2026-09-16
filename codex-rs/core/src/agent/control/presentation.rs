@@ -57,6 +57,13 @@ impl SessionPresentationId {
 pub(crate) enum TerminalPresentationDelivery {
     Direct,
     Watcher,
+    TurnErrorWatcher,
+}
+
+impl TerminalPresentationDelivery {
+    pub(crate) fn can_handoff_evicted_parent(self) -> bool {
+        matches!(self, Self::Direct | Self::TurnErrorWatcher)
+    }
 }
 
 /// Keeps the parent-facing terminal status paired with its typed safety-stop reason.
@@ -121,6 +128,7 @@ struct WaitRegistration {
 
 struct ParentBinding {
     thread: Weak<CodexThread>,
+    parent: SessionPresentationId,
     child_reference: String,
 }
 
@@ -255,6 +263,7 @@ impl LocalAgentControl {
             child,
             ParentBinding {
                 thread: Arc::downgrade(parent),
+                parent: parent.session.presentation_id(),
                 child_reference: child_reference.to_owned(),
             },
         );
@@ -280,6 +289,16 @@ impl LocalAgentControl {
             .upgrade()
             .filter(|parent| parent.session.thread_id == parent_id)
             .map(|parent| parent.session.presentation_id())
+    }
+
+    pub(super) fn captured_completion_parent(
+        &self,
+        child: SessionPresentationId,
+        parent: ThreadId,
+    ) -> Option<SessionPresentationId> {
+        let state = self.runtime.wait_agent_presentations.state();
+        let binding = state.parents.get(&child)?;
+        (binding.parent.thread_id == parent).then_some(binding.parent)
     }
 
     pub(crate) fn record_agent_terminal_presentation(
@@ -308,7 +327,8 @@ impl LocalAgentControl {
             on_recorded();
             return match delivery {
                 TerminalPresentationDelivery::Direct => Some(presentation),
-                TerminalPresentationDelivery::Watcher => None,
+                TerminalPresentationDelivery::Watcher
+                | TerminalPresentationDelivery::TurnErrorWatcher => None,
             };
         }
         if state
@@ -328,7 +348,11 @@ impl LocalAgentControl {
             .submission_admission
             .try_accept_completion_delivery()
         else {
-            on_recorded();
+            // A turn terminal can still hand off to an evicting parent during suspension.
+            // Marking it now would prevent that exact-instance claim.
+            if !delivery.can_handoff_evicted_parent() || self.runtime.suspension_root().is_none() {
+                on_recorded();
+            }
             return None;
         };
         let item =
@@ -414,7 +438,8 @@ impl LocalAgentControl {
         on_recorded();
         match delivery {
             TerminalPresentationDelivery::Direct => Some(presentation),
-            TerminalPresentationDelivery::Watcher => {
+            TerminalPresentationDelivery::Watcher
+            | TerminalPresentationDelivery::TurnErrorWatcher => {
                 state
                     .queued
                     .entry(child)

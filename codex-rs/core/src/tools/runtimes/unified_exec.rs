@@ -60,6 +60,7 @@ use codex_shell_command::powershell::prefix_powershell_script_with_utf8;
 use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -107,7 +108,7 @@ pub struct UnifiedExecRuntime<'a> {
 
 pub(crate) struct UnifiedExecAttempt {
     pub(crate) command_approval: CommandApproval,
-    pub(crate) process: UnifiedExecProcess,
+    pub(crate) process: Arc<UnifiedExecProcess>,
     pub(crate) metrics_sidecar: Option<PluginMetricsSidecar>,
     pub(crate) permissions: TerminalPermissions,
 }
@@ -669,11 +670,11 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 req.shell_snapshot.clone(),
                 windows_sandbox_proxy_settings_mode,
                 prepared,
+                shell_snapshot,
             )
             .await;
-        let mut process =
+        let process =
             with_launch_failure_events(process, prepared, ctx, &mut self.command_approval).await?;
-        process._shell_snapshot = shell_snapshot;
         Ok(UnifiedExecAttempt {
             command_approval: std::mem::take(&mut self.command_approval),
             process,

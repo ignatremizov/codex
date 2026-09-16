@@ -297,12 +297,26 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 .await?;
             wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
             ThreadIdle::wait(&child).await;
-            submit_thread_settings(&test.codex, ThreadSettingsOverrides::default()).await?;
+            if version == MultiAgentVersion::V2 {
+                // V2 presents the automatic completion after installing it in model context.
+                core_test_support::wait_for_event_with_timeout(
+                    &test.codex,
+                    |event| {
+                        matches!(event, EventMsg::ItemCompleted(event)
+                        if matches!(&event.item, TurnItem::AgentMessage(message)
+                            if message.sub_agent_completion.is_some()))
+                    },
+                    Duration::from_secs(/*secs*/ 10),
+                )
+                .await;
+            }
         }
     }
 
     if version == MultiAgentVersion::V3 {
-        // The settings update fences delivery. Only reopening admission may wake the root.
+        // The explicit report was submitted before the worker stopped. Fence its
+        // dispatch while admission is closed, then allow it to wake the root.
+        submit_thread_settings(&test.codex, ThreadSettingsOverrides::default()).await?;
         assert!(!test.codex.has_active_turn().await);
         admission.0.store(false, Ordering::SeqCst);
         admission.1.send_replace(());

@@ -136,6 +136,21 @@ impl AgentTreeShutdown {
     }
 }
 
+/// Completion handle for one exact local agent tree after suspension is requested.
+#[derive(Clone, Debug)]
+#[must_use = "agent-tree suspension is not complete until wait() finishes"]
+pub struct AgentTreeSuspension {
+    state: Arc<AgentTreeShutdownState>,
+}
+
+impl AgentTreeSuspension {
+    /// Waits for accepted work to finish and source writers to close before
+    /// returning the suspended work. Dropping this future does not cancel suspension.
+    pub async fn wait(&self) -> CodexResult<SuspendedAgentTree> {
+        self.state.suspended_tree().await
+    }
+}
+
 /// Work to resume or start after a successful tree suspension.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SuspendedAgentTree {
@@ -166,6 +181,22 @@ impl ThreadManager {
         &self,
         root: &Arc<CodexThread>,
     ) -> CodexResult<Option<SuspendedAgentTree>> {
+        let Some(suspension) = self.request_agent_tree_suspension(root).await? else {
+            return Ok(None);
+        };
+        suspension.wait().await.map(Some)
+    }
+
+    /// Installs the suspension fence and signals shutdown before returning the
+    /// handle. Returns None without fencing if the root lacks a durable writer
+    /// or has an unsupported active task.
+    ///
+    /// The caller can wait separately for the accepted work and persistence
+    /// handoff. Dropping the handle does not cancel an accepted suspension.
+    pub async fn request_agent_tree_suspension(
+        &self,
+        root: &Arc<CodexThread>,
+    ) -> CodexResult<Option<AgentTreeSuspension>> {
         self.check_local_agent_root(root).await?;
         if root.session.live_thread().is_none() {
             return Ok(None);
@@ -185,7 +216,7 @@ impl ThreadManager {
                 .local_agent_runtime
                 .request_suspension(id)?
         };
-        shutdown.suspended_tree().await.map(Some)
+        Ok(Some(AgentTreeSuspension { state: shutdown }))
     }
 
     /// Loads the named V2 child and its recorded ancestors under the replacement root.

@@ -831,7 +831,23 @@ impl ContextManager {
                     RolloutItem::EventMsg {
                         event: EventMsg::TurnStarted(event),
                         ..
-                    } => Some(event.turn_id.clone()),
+                    } => {
+                        // Background completion groups bracket a presentation in persisted
+                        // history without starting a task or superseding a continuation.
+                        // Match the exact group so older real turns without timing still count.
+                        if event.started_at.is_none()
+                            && let Some([item, complete]) =
+                                last_started_turn_items.get(offset + 1..offset + 3)
+                            && matches!(item.event_msg(), Some(EventMsg::ItemCompleted(item))
+                                if item.turn_id == event.turn_id && item.item.is_sub_agent_completion_presentation())
+                            && matches!(complete.event_msg(), Some(EventMsg::TurnComplete(complete))
+                                if complete.turn_id == event.turn_id && complete.started_at.is_none()
+                                    && complete.completed_at.is_none())
+                        {
+                            return None;
+                        }
+                        Some(event.turn_id.clone())
+                    }
                     _ => None,
                 }
             })

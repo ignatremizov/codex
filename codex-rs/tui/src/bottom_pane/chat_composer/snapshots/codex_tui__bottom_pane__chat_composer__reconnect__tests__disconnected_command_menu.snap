@@ -2,13 +2,13 @@
 source: tui/src/bottom_pane/chat_composer/reconnect_tests.rs
 expression: terminal.backend()
 ---
-"  /config    configure Codex preferences                                        "
-"› /rc        manage remote control for the local background server              "
-"  /warnings  view retained warnings and diagnostic details                      "
-"  /exit      exit Codex                                                         "
-"  /feedback  show the current thread ID                                         "
+"  /config      configure Codex preferences                                      "
+"› /rc          manage remote control for the local background server            "
+"  /warnings    view retained warnings and diagnostic details                    "
+"  /exit        exit Codex                                                       "
+"  /disconnect  detach from a shared server and leave work running               "
+"  /feedback    show the current thread ID                                       "
 "                                                                                "
 "› /                                                                             "
-"                                                                                "
 "                                                                                "
 "                                                             100% context left  "

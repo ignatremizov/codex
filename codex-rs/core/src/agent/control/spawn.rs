@@ -2,6 +2,7 @@ use super::delivery::CapturedRecipient;
 use super::residency::is_v2_resident_session_source;
 use super::resume_role::apply_resumed_agent_role;
 use super::spawn_guard::PendingSpawn;
+use super::spawn_ownership::PreparedAgentSpawn;
 use super::spawn_telemetry::SpawnMeasurements;
 use super::spawn_telemetry::record_spawn_success;
 use super::*;
@@ -682,15 +683,7 @@ impl LocalAgentControl {
         options: SpawnAgentOptions,
     ) -> CodexResult<(LiveAgent, ThreadConfigSnapshot)> {
         let membership = self.runtime.admit_start()?;
-        let control = self.clone();
-        tokio::spawn(async move {
-            Box::pin(control.spawn_agent_owned(
-                config,
-                initial_input,
-                session_source,
-                options,
-                membership,
-            ))
+        self.spawn_with_receipt(config, initial_input, session_source, options, membership)
             .await
             .and_then(|spawned| match spawned.post_admission_warning {
                 Some(warning) => Err(CodexErr::Fatal(format!(
@@ -699,9 +692,6 @@ impl LocalAgentControl {
                 ))),
                 None => Ok((spawned.agent, spawned.config)),
             })
-        })
-        .await
-        .map_err(|error| CodexErr::Fatal(format!("agent spawn worker failed: {error}")))?
     }
 
     pub(super) async fn spawn_agent_owned(
@@ -712,6 +702,32 @@ impl LocalAgentControl {
         options: SpawnAgentOptions,
         membership: AgentTreeMembership,
     ) -> CodexResult<SpawnedAgent> {
+        Ok(self
+            .spawn_agent_prepared(
+                config,
+                initial_input,
+                session_source,
+                options,
+                membership,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await?
+            .commit())
+    }
+
+    pub(super) async fn spawn_agent_prepared(
+        &self,
+        config: Config,
+        initial_input: SpawnInitialInput,
+        session_source: Option<SessionSource>,
+        options: SpawnAgentOptions,
+        membership: AgentTreeMembership,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> CodexResult<PreparedAgentSpawn> {
+        let preserve_admitted_input = matches!(
+            &initial_input,
+            SpawnInitialInput::UserControlled { input: Some(_), .. }
+        );
         let (model_input_origin, initial_input) = match initial_input {
             SpawnInitialInput::ModelInput { input, origin } => {
                 (Some(origin), SpawnInitialInput::UserInput(input))
@@ -755,6 +771,7 @@ impl LocalAgentControl {
                 ));
             }
             parent.session.submission_admission.check_ready()?;
+            parent.ensure_not_unloading()?;
         }
         if let Some(origin) = &model_input_origin
             && parent
@@ -1015,6 +1032,17 @@ impl LocalAgentControl {
         };
         // Fork startup can persist copied history before returning a live child.
         // Publish its deletion relationship before any child storage is created.
+        // Parent admission may already hold a lifecycle gate. Reject a busy child gate
+        // instead of waiting on the same gate or creating a cross-thread cycle.
+        let child_guard = state
+            .agent_lifecycle_lock(child_thread_id)
+            .try_lock_owned()
+            .map_err(|_| {
+                CodexErr::InvalidRequest(format!(
+                    "thread {child_thread_id} is busy; retry after its current lifecycle operation",
+                ))
+                .with_agent_context(AgentErrorContext::ChildStartup)
+            })?;
         if state.threads.read().await.contains_key(&child_thread_id) {
             return Err(CodexErr::InvalidRequest(format!(
                 "thread {child_thread_id} is already running",
@@ -1030,6 +1058,7 @@ impl LocalAgentControl {
             membership,
             residency_slot,
         );
+        pending_spawn.set_child_guard(child_guard);
         let setup = async {
         let edge_write_started_at = Instant::now();
         let control = self.clone();
@@ -1066,6 +1095,9 @@ impl LocalAgentControl {
         let child_create = child_create_started_at.elapsed();
         agent_metadata.agent_id = Some(new_thread.thread_id);
         pending_spawn.attach_child(Arc::clone(&new_thread.thread));
+        if cancellation.is_cancelled() {
+            return Err(CodexErr::InvalidRequest("spawn caller cancelled before publication".into()));
+        }
         let durability_wait_started_at = Instant::now();
         if options.fork_mode.is_some()
             || notification_source.as_ref().is_some_and(SessionSource::is_non_root_agent)
@@ -1154,6 +1186,10 @@ impl LocalAgentControl {
         let input_admission_started_at = Instant::now();
         let mut post_admission_warning = None;
         let mut input_outcome = None;
+        if cancellation.is_cancelled() {
+            return Err(CodexErr::InvalidRequest("spawn caller cancelled before input".into()));
+        }
+        pending_spawn.release_input_gate();
         // The outer spawn worker owns admission. Avoid a nested worker whose lost JoinHandle
         // could be mistaken for a definite rejection after input has already been enqueued.
         pending_spawn.begin_input_attempt();
@@ -1255,17 +1291,33 @@ impl LocalAgentControl {
         }
         let input_admission = input_admission_started_at.elapsed();
 
+        if post_admission_warning.is_none()
+            && input_outcome != Some(crate::agent::UserAgentInputOutcome::Unknown)
+        {
+            pending_spawn.input_settled();
+        }
+        let handoff = pending_spawn.reacquire_input_gate().await;
+        if let Err(error) = handoff {
+            if preserve_admitted_input && input_outcome.is_some() {
+                let warning = format!("input was accepted before runtime handoff changed: {error}");
+                post_admission_warning = Some(match post_admission_warning {
+                    Some(existing) => format!("{existing}; {warning}"),
+                    None => warning,
+                });
+                pending_spawn.begin_input_attempt();
+            } else {
+                return Err(error);
+            }
+        }
+        if cancellation.is_cancelled() {
+            return Err(CodexErr::InvalidRequest("spawn caller cancelled before handoff".into()));
+        }
+
         let status = self.get_status(new_thread.thread_id).await;
         let config = match spawn_config {
             Some(config) => config,
             None => new_thread.thread.config_snapshot().await,
         };
-
-        // Notify a new thread has been created. This notification will be processed by clients
-        // to subscribe or drain this newly created thread.
-        // TODO(jif) add helper for drain
-        state.notify_thread_created(new_thread.thread_id);
-
         let agent = LiveAgent {
             thread_id: new_thread.thread_id,
             metadata: agent_metadata,
@@ -1295,10 +1347,10 @@ impl LocalAgentControl {
         })
         }.await;
         match setup {
-            Ok(spawned) => {
-                pending_spawn.disarm();
-                Ok(spawned)
-            }
+            Ok(spawned) => Ok(PreparedAgentSpawn {
+                spawned,
+                cleanup: pending_spawn,
+            }),
             Err(error) => Err(pending_spawn.rollback(error).await),
         }
     }

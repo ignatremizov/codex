@@ -107,7 +107,7 @@ impl Session {
                         return Err(CodexErr::InvalidRequest("wait commentary turn is no longer active".to_string()));
                     }
                     let finishing_recording_turn = if active.as_ref().is_some_and(|active| {
-                        active.task.is_none() && active.terminal_pending
+                        active.task.is_none() && active.finishing.is_some()
                     }) {
                         let state = session.state.lock().await;
                         recording_turn_id

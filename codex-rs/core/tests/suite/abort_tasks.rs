@@ -3,7 +3,10 @@ use codex_core::CodexThread;
 use codex_core::RecoverTurnRequest;
 use codex_core::SuspendTurnOutcome;
 use codex_core::TurnInputRequest;
+use codex_core::config::Config;
 use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ThreadLifecycleContributor;
+use codex_extension_api::ThreadStopInput;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStartInput;
 use codex_extension_api::TurnStopInput;
@@ -101,12 +104,21 @@ enum ChildHandoff {
     ParentWriterClosed,
     GrandchildFinishes,
     ParentEvicted,
+    ParentEvictionOverlapsSuspend,
 }
 
 impl ChildHandoff {
     fn has_grandchild(self) -> bool {
-        matches!(self, Self::GrandchildFinishes | Self::ParentEvicted)
+        self == Self::GrandchildFinishes || self.evicts_parent()
     }
+
+    fn evicts_parent(self) -> bool {
+        matches!(
+            self,
+            Self::ParentEvicted | Self::ParentEvictionOverlapsSuspend
+        )
+    }
+
     fn wakes_root(self) -> bool {
         matches!(self, Self::WakesIdleRoot | Self::WakeReservedBeforeSuspend)
     }
@@ -118,6 +130,9 @@ struct ChildCompletionGate {
     child: std::sync::OnceLock<String>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
+    evicting_parent: std::sync::OnceLock<String>,
+    eviction_entered: tokio::sync::Notify,
+    release_eviction: tokio::sync::Notify,
 }
 
 impl ChildCompletionGate {
@@ -143,6 +158,18 @@ impl TurnLifecycleContributor for ChildCompletionGate {
 
     fn on_turn_stop<'a>(&'a self, input: TurnStopInput<'a>) -> ExtensionFuture<'a, ()> {
         self.pause_if(self.child.get().map(String::as_str) == Some(input.thread_store.level_id()))
+    }
+}
+
+impl ThreadLifecycleContributor<Config> for ChildCompletionGate {
+    fn on_thread_stop<'a>(&'a self, input: ThreadStopInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            if self.evicting_parent.get().map(String::as_str) == Some(input.thread_store.level_id())
+            {
+                self.eviction_entered.notify_one();
+                self.release_eviction.notified().await;
+            }
+        })
     }
 }
 
@@ -189,6 +216,9 @@ async fn start_active_tree(
         let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
         extensions.turn_lifecycle_contributor(gate.clone());
         extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+        if gate.scenario == ChildHandoff::ParentEvictionOverlapsSuspend {
+            extensions.thread_lifecycle_contributor(gate.clone());
+        }
         builder = builder.with_extensions(Arc::new(extensions.build()));
     }
     let test = builder.build_with_auto_env(server).await?;
@@ -391,6 +421,7 @@ async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_write
 #[test_case(ChildHandoff::ParentWriterClosed; "parent cannot save result")]
 #[test_case(ChildHandoff::GrandchildFinishes; "unfinished parent")]
 #[test_case(ChildHandoff::ParentEvicted; "evicted idle parent")]
+#[test_case(ChildHandoff::ParentEvictionOverlapsSuspend; "eviction overlaps graceful suspend")]
 #[tokio::test]
 async fn graceful_suspend_preserves_a_finishing_child_result(
     scenario: ChildHandoff,
@@ -408,6 +439,7 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
     let (source, root_turn, worker, worker_turn) =
         start_active_tree(&server, Some(&gate), mode).await?;
     let worker_id = worker.startup_metadata().thread_id;
+    let mut evicting = None;
     match scenario {
         ChildHandoff::QueuedBeforeSuspend => {
             gate.release.notify_one();
@@ -427,6 +459,21 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
                 codex_core::ThreadEvictionOutcome::Evicted
             );
         }
+        ChildHandoff::ParentEvictionOverlapsSuspend => {
+            ThreadIdle::wait(&worker).await;
+            gate.evicting_parent
+                .set(worker_id.to_string())
+                .expect("one eviction target");
+            let leaf_id = codex_protocol::ThreadId::from_string(
+                gate.child.get().expect("finishing leaf ID"),
+            )?;
+            let leaf = source.thread_manager.get_thread(leaf_id).await?;
+            let manager = Arc::clone(&source.thread_manager);
+            let parent = Arc::clone(&worker);
+            let eviction = tokio::spawn(async move { manager.try_evict_v2_thread(parent).await });
+            tokio::time::timeout(Duration::from_secs(10), gate.eviction_entered.notified()).await?;
+            evicting = Some((eviction, leaf));
+        }
         ChildHandoff::ParentWriterClosed => {
             source
                 .thread_store
@@ -435,18 +482,47 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
         }
         _ => {}
     }
-    let drain = source.thread_manager.suspend_agent_tree(&source.codex);
-    tokio::pin!(drain);
+    // Admission may wait on the root's registry and turn locks. A pending
+    // suspension future alone does not mean the handoff fence is installed.
+    let suspension = tokio::time::timeout(
+        Duration::from_secs(10),
+        source
+            .thread_manager
+            .request_agent_tree_suspension(&source.codex),
+    )
+    .await??
+    .expect("admit suspension of the durable root");
     if scenario != ChildHandoff::QueuedBeforeSuspend {
-        assert!(futures::poll!(drain.as_mut()).is_pending());
         gate.release.notify_one();
     }
-    let outcome = tokio::time::timeout(Duration::from_secs(10), drain).await?;
+    if let Some((eviction, leaf)) = evicting {
+        // The leaf must publish its real result while the exact parent remains in the map
+        // with completion admission already closed.
+        let terminal = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_event(&leaf, |event| matches!(event, EventMsg::TurnComplete(_))),
+        )
+        .await;
+        gate.release_eviction.notify_one();
+        terminal?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), eviction).await???,
+            codex_core::ThreadEvictionOutcome::Evicted
+        );
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(10), suspension.wait()).await?;
     if scenario == ChildHandoff::ParentWriterClosed {
         assert!(outcome.is_err(), "the result could not be saved");
         return Ok(());
     }
-    let tree = outcome?.expect("durable root");
+    if outcome.is_err() {
+        let shutdown = source
+            .thread_manager
+            .request_agent_tree_shutdown(source.session_configured.thread_id)
+            .await?;
+        shutdown.wait_detailed().await?;
+    }
+    let tree = outcome?;
     let child_turns = if scenario == ChildHandoff::GrandchildFinishes {
         HashMap::from([(worker_id, worker_turn.clone())])
     } else {
@@ -507,7 +583,7 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
     let replacement = test_codex()
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
-            config.multi_agent_v2.max_concurrent_threads_per_session = 2;
+            config.multi_agent_v2.max_concurrent_threads_per_session = 3;
             config
                 .features
                 .enable(Feature::MultiAgentV2)
@@ -527,14 +603,13 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
         root.config_snapshot().await.request_country,
         initial_country
     );
-    if scenario == ChildHandoff::ParentEvicted {
+    if scenario.evicts_parent() {
         root.update_thread_settings(ThreadSettingsOverrides {
             request_country: Some(germany.clone()),
             ..Default::default()
         })
         .await?;
-        // The cold worker has one child slot. Load the grandchild through its real
-        // parent and release the parent's slot before admitting the grandchild.
+        // The cold worker must remain the live, exact owner during grandchild restoration.
         let leaf_id =
             codex_protocol::ThreadId::from_string(gate.child.get().expect("finishing leaf ID"))?;
         let unrelated = replacement
@@ -558,13 +633,8 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
         );
         assert_eq!(root.config_snapshot().await.request_country, germany);
         assert_eq!(leaf.thread.config_snapshot().await.request_country, germany);
-        assert!(
-            replacement
-                .thread_manager
-                .get_thread(worker_id)
-                .await
-                .is_err()
-        );
+        let parent = replacement.thread_manager.get_thread(worker_id).await?;
+        assert_eq!(parent.config_snapshot().await.request_country, germany);
         return Ok(());
     }
     let parent = if scenario == ChildHandoff::GrandchildFinishes {
@@ -588,15 +658,16 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
         assert_eq!(
             history
                 .iter()
-                .filter(|item| matches!(
-                    item,
+                .filter_map(|item| match item {
                     RolloutItem::EventMsg {
-                        event: EventMsg::TurnStarted(_),
+                        event: EventMsg::TurnStarted(started),
                         ..
-                    }
-                ))
-                .count(),
-            1
+                    } if started.started_at.is_some() => Some(started.turn_id.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![root_turn.as_str()],
+            "an unread result may add a history-only turn, without starting inference"
         );
         assert_matches!(root.continue_turn_if_idle(TurnInputRequest::user_input(vec![]), root_turn.clone()).await?,
             codex_core::TurnInputSubmission::Started { turn_id, .. } if turn_id != root_turn);
@@ -627,13 +698,18 @@ async fn suspended_tree_records_the_original_unfinished_turns() -> anyhow::Resul
         ThreadHistoryMode::Paginated,
     )
     .await?;
-    // A single poll establishes the writer fence. Dropping the caller on the
-    // current-thread runtime leaves all the actual teardown work to the sessions.
-    {
-        let pending = source.thread_manager.suspend_agent_tree(&source.codex);
-        tokio::pin!(pending);
-        assert!(futures::poll!(pending.as_mut()).is_pending());
-    }
+    // Drop the admitted handle without polling its waiter. Teardown remains
+    // owned by the sessions and another caller can recover the same result.
+    drop(
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            source
+                .thread_manager
+                .request_agent_tree_suspension(&source.codex),
+        )
+        .await??
+        .expect("admit suspension of the durable root"),
+    );
     let expected = SuspendedAgentTree {
         root_turn_id: Some(root_turn.clone()),
         wake_root_after: None,

@@ -249,7 +249,7 @@ async fn independent_until_exit_waits_release_on_input_and_cancellation_without_
     session
         .services
         .unified_exec_manager
-        .terminate_all_processes()
+        .terminate_all_processes(/*graceful*/ true)
         .await;
 
     assert_eq!(

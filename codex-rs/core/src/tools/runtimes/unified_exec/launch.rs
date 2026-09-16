@@ -16,11 +16,11 @@ use std::sync::Arc;
 use tracing::Instrument;
 
 pub(super) async fn with_launch_failure_events(
-    result: Result<UnifiedExecProcess, ToolError>,
+    result: Result<Arc<UnifiedExecProcess>, ToolError>,
     req: &PreparedExecCommand,
     ctx: &ToolCtx,
     command_approval: &mut CommandApproval,
-) -> Result<UnifiedExecProcess, ToolError> {
+) -> Result<Arc<UnifiedExecProcess>, ToolError> {
     let Err(ToolError::Rejected(message)) = &result else {
         return result;
     };
