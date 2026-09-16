@@ -218,6 +218,7 @@ impl ChatWidget {
             statusline_feature_enabled: false,
             statusline_read: None,
             statusline_disconnected: false,
+            auth_profile_label: None,
             snapshot_local_images: false,
             thread_params_mode: crate::app_server_session::ThreadParamsMode::Embedded,
             pending_image_submission: None,

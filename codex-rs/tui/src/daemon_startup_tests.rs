@@ -60,7 +60,11 @@ async fn daemon_launch_telemetry_counts_one_failure_without_exposing_unknown_os_
     .unwrap();
     let error = anyhow::Error::from(std::io::Error::from_raw_os_error(i32::MAX));
     let home = TempDir::new().unwrap();
-    daemon_telemetry::record_attempt(&metrics, home.path(), &Err(error.into())).await;
+    let profile = codex_login::AuthFileSelection::Default.profile_identity(
+        home.path(),
+        codex_login::AuthCredentialsStoreMode::default(),
+    );
+    daemon_telemetry::record_attempt(&metrics, home.path(), &profile, &Err(error.into())).await;
 
     let snapshot = metrics.snapshot().unwrap();
     let mut counters = snapshot.scope_metrics().flat_map(ScopeMetrics::metrics);
@@ -355,7 +359,7 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
         if scenario == "explicit endpoint" || scenario == "required daemon" {
             assert!(result.is_err());
             if scenario == "required daemon" {
-                let message = result.err().unwrap().to_string();
+                let message = format!("{:#}", result.err().unwrap());
                 assert!(message.contains("rerun the same command with --no-daemon"));
                 assert!(message.contains("failed to connect to remote app server"));
             }

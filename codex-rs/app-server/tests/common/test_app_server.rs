@@ -297,6 +297,8 @@ impl TestAppServer {
         cmd.stderr(Stdio::piped());
         cmd.current_dir(codex_home);
         cmd.env("CODEX_HOME", codex_home);
+        // An inherited auth file can point outside the fixture home.
+        cmd.env_remove("CODEX_AUTH_FILE");
         cmd.env("RUST_LOG", "warn");
         // Keep integration tests isolated from host managed configuration.
         cmd.env(

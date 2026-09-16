@@ -2488,6 +2488,7 @@ impl App {
             .await
         {
             Ok(()) => {
+                self.chat_widget.auth_profile_label = app_server.auth_profile_label(&self.config);
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
                 self.remember_attached_host_project(app_server);

@@ -205,6 +205,7 @@ pub(super) async fn prepare(
                 &source.codex_home,
                 embedded_network_policy,
                 source_bundle.config_server_resolution(),
+                &source.auth_file_selection,
             )
             .await?;
             overrides.cwd = Some(cwd.into_path_buf());
@@ -278,6 +279,7 @@ pub(super) async fn prepare(
         &source.codex_home,
         embedded_network_policy,
         source_bundle.config_server_resolution(),
+        &source.auth_file_selection,
     )
     .await?;
     managed

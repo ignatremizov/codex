@@ -21,7 +21,7 @@ pub struct PluginMcpLaunchArgs {
 }
 
 impl PluginMcpLaunchArgs {
-    pub(crate) fn into_cwds(self) -> io::Result<McpLaunchCwds> {
+    pub(crate) fn launch_cwds(&self) -> io::Result<McpLaunchCwds> {
         let mut cwds = McpLaunchCwds::default();
         for [plugin_id, server, directory] in self.entries.as_chunks::<3>().0 {
             let plugin_id = plugin_id.to_str().ok_or_else(|| {

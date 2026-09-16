@@ -66,7 +66,11 @@ impl RemoteExecFixture {
             .with_env_overrides(env_overrides)
             .build()
             .await?;
-        let socket_path = codex_app_server::app_server_control_socket_path(server_home)?;
+        let home = server_home.canonicalize()?;
+        let profile = codex_login::AuthFileSelection::Default
+            .profile_identity(&home, codex_login::AuthCredentialsStoreMode::default());
+        let socket_path =
+            codex_app_server::app_server_profile_socket_path(&home, &profile.profile_opaque_id)?;
         timeout(Duration::from_secs(30), async {
             while !socket_path.as_path().try_exists()? {
                 tokio::time::sleep(Duration::from_millis(10)).await;

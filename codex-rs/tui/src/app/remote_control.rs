@@ -191,10 +191,14 @@ pub(super) fn handle(app: &mut App, backends: &BackendSessions, event: AppEvent)
     app.remote_control_pending = true;
     let backend_id = daemon.backend_id();
     let tx = app.app_event_tx.channel();
-    let updates_allowed = app.config.features.enabled(Feature::DaemonUpdates);
+    let config = backends
+        .settings
+        .get(&backend_id)
+        .map_or(&app.config, |settings| &settings.config)
+        .clone();
     tokio::spawn(async move {
         let operation = async {
-            match verified_daemon_session(endpoint.as_path(), backend_id, updates_allowed).await {
+            match verified_daemon_session(endpoint.as_path(), backend_id, &config).await {
                 Ok((session, settings_file)) => {
                     let mut result = run(session, action).await;
                     let expected = match (&action, &result) {
@@ -248,13 +252,20 @@ async fn bounded(action: Action, operation: impl std::future::Future<Output = Ou
 async fn verified_daemon_session(
     endpoint: &std::path::Path,
     backend_id: BackendId,
-    updates_allowed: bool,
+    config: &crate::legacy_core::config::Config,
 ) -> Result<(AppServerSession, std::path::PathBuf), String> {
-    let status = codex_app_server_daemon::run(codex_app_server_daemon::LifecycleCommand::Version)
-        .await
-        .map_err(|_| {
-            "Codex could not verify that it manages the local background server.".to_string()
-        })?;
+    let launch = codex_app_server_daemon::DaemonLaunchOptions::new(
+        config.codex_home.to_path_buf(),
+        config.auth_file_selection.clone(),
+        config.cli_auth_credentials_store_mode,
+    )
+    .map_err(|error| error.to_string())?;
+    let status =
+        codex_app_server_daemon::run(&launch, codex_app_server_daemon::LifecycleCommand::Version)
+            .await
+            .map_err(|_| {
+                "Codex could not verify that it manages the local background server.".to_string()
+            })?;
     let Some(protected) =
         codex_app_server_client::verified_local_daemon_socket(&status.socket_path)
             .ok()
@@ -272,7 +283,7 @@ async fn verified_daemon_session(
         },
         allow_embedded_fallback: false,
     };
-    let client = crate::app_server_connection::connect(&target)
+    let client = crate::auth_profile_connection::connect(&target, config)
         .await
         .map_err(|err| {
             format!("Could not connect to the verified local background server: {err}")
@@ -290,19 +301,14 @@ async fn verified_daemon_session(
                 || semver::Version::parse("0.163.0-alpha.2").is_ok_and(|minimum| v >= minimum)
         });
     if !supported {
-        return Err(if updates_allowed {
+        return Err(if config.features.enabled(Feature::DaemonUpdates) {
             "Update the background server with /daemon to use persistent remote control."
         } else {
             ADMIN_UPDATE_GUIDANCE
         }
         .into());
     }
-    let home = status
-        .socket_path
-        .parent()
-        .and_then(std::path::Path::parent)
-        .ok_or_else(|| "Could not locate background server settings.".to_string())?;
-    Ok((session, home.join("app-server-daemon/settings.json")))
+    Ok((session, launch.settings_path()))
 }
 
 async fn run(mut session: AppServerSession, action: Action) -> Outcome {

@@ -30,7 +30,7 @@ async fn agents_can_offer_restart_for_managed_daemon() -> Result<()> {
 
 #[tokio::test]
 #[cfg(unix)]
-async fn agents_no_daemon_uses_embedded_even_with_a_running_daemon() -> Result<()> {
+async fn agents_no_daemon_rejects_embedded_even_with_a_running_daemon() -> Result<()> {
     daemon_startup("agents-no-daemon").await
 }
 
@@ -44,6 +44,12 @@ async fn signed_out_custom_oss_provider_skips_a_running_daemon() -> Result<()> {
 #[cfg(unix)]
 async fn signed_out_configured_oss_provider_skips_daemon_auto_start() -> Result<()> {
     daemon_startup("oss-custom-config").await
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn no_daemon_uses_embedded_even_with_a_running_daemon() -> Result<()> {
+    daemon_startup("no-daemon").await
 }
 
 #[tokio::test]
@@ -306,6 +312,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         "CODEX_EXEC_SERVER_URL",
         "CODEX_OSS_BASE_URL",
         "CODEX_OSS_PORT",
+        "CODEX_AUTH_FILE",
         "CODEX_ACCESS_TOKEN",
         "CODEX_API_KEY",
         "OPENAI_API_KEY",
@@ -342,6 +349,12 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         });
         env.insert("OSC7577_TOKEN".into(), token.into());
     }
+    let resolved_home = home.path().canonicalize()?;
+    let profile = codex_login::AuthFileSelection::Default
+        .profile_identity(&resolved_home, codex_login::AuthCredentialsStoreMode::File);
+    let state_dir = resolved_home
+        .join("app-server-daemon")
+        .join(profile.profile_opaque_id);
     let mut args = vec!["--no-alt-screen".to_string()];
     let mut steps: VecDeque<(&str, &[u8])> = VecDeque::new();
     if matches!(
@@ -350,6 +363,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             | "restore"
             | "agents"
             | "agents-no-daemon"
+            | "no-daemon"
             | "agents-untrusted"
             | "discovered"
             | "bedrock"
@@ -372,10 +386,17 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         fs::hard_link(&codex, &managed)
             .or_else(|_| codex_utils_cargo_bin::copy_executable(&codex, &managed))?;
         if command != "restrictive-job" {
-            codex_uds::prepare_private_socket_directory(&home.path().join("app-server-daemon"))
-                .await?;
+            // The private socket helper creates only the final directory. Test
+            // setup must create its parent, just as the daemon's state-root
+            // setup does, without weakening the leaf's owner-only permissions.
+            fs::create_dir_all(
+                state_dir
+                    .parent()
+                    .context("daemon profile socket directory must have a parent")?,
+            )?;
+            codex_uds::prepare_private_socket_directory(&state_dir).await?;
             fs::write(
-                home.path().join("app-server-daemon/settings.json"),
+                state_dir.join("settings.json"),
                 if persisted {
                     r#"{"shutdownGraceSeconds":0,"updater":{"autoUpdateEnabled":false},"featureOverrides":{"api_key_model_discovery":true}}"#
                 } else {
@@ -384,10 +405,12 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             )?;
         }
     }
-    let pid_file = home.path().join("app-server-daemon/daemon.pid");
+    let pid_file = state_dir.join("daemon.pid");
     let result = async {
-        let mut existing_daemon = if matches!(command, "bedrock-running" | "discovered" | "agents-no-daemon")
-            || command == "oss-custom-cli"
+        let mut existing_daemon = if matches!(
+            command,
+            "bedrock-running" | "discovered" | "agents-no-daemon" | "no-daemon" | "oss-custom-cli"
+        )
             || (mismatch && !disabling)
         {
             if command == "bedrock-running" {
@@ -430,8 +453,10 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             "Notconnectedtothelocalbackgroundserver"
         } else if command == "agents-no-daemon" {
             args.extend(["agents".into(), "--no-daemon".into()]);
-            steps.push_back(("Notasksyet", b"n"));
-            steps.push_back(("GPT-5.6-Terra", b"/daemon\r"));
+            "Theagentsoverviewrequiresasharedserver,but--no-daemonrequiresembeddedmode.Usecodex--no-daemonforanordinaryembeddedsession."
+        } else if command == "no-daemon" {
+            args.push("--no-daemon".into());
+            steps.push_back(("gpt-5.6-terra", b"/daemon\r"));
             "Notconnectedtothelocalbackgroundserver"
         } else if command == "agents" {
             args.push("agents".into());
@@ -664,7 +689,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     }
                     if disabling && *ready == "Backgroundserverhasincompatiblefeaturesettings" {
                         existing_daemon = Some(fs::read(&pid_file)?);
-                        let settings: serde_json::Value = serde_json::from_slice(&fs::read(home.path().join("app-server-daemon/settings.json"))?)?;
+                        let settings: serde_json::Value = serde_json::from_slice(&fs::read(state_dir.join("settings.json"))?)?;
                         if persisted {
                             ensure!(settings["featureOverrides"]["api_key_model_discovery"] == true);
                         } else {
@@ -716,7 +741,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                             ensure!(text.contains("Server:Localbackgroundserver") == restart);
                             if restart {
                                 let settings: serde_json::Value = serde_json::from_slice(
-                                    &fs::read(home.path().join("app-server-daemon/settings.json"))?
+                                    &fs::read(state_dir.join("settings.json"))?
                                 )?;
                                 let flag = if disabling && !persisted {
                                     "auth_elicitation"
@@ -728,7 +753,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         }
                     } else if command == "start" {
                         ensure!(text.contains("Server:Localbackgroundserver"));
-                        ensure!(home.path().join("app-server-daemon/daemon.pid").exists());
+                        ensure!(pid_file.exists());
                     } else if command == "restore" {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         use sha2::Digest;
@@ -796,7 +821,9 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             )
         })
         .await;
-        if matches!(command, "restore" | "mismatch-cancel") && matches!(result, Ok(Ok(()))) {
+        if matches!(command, "restore" | "mismatch-cancel" | "agents-no-daemon")
+            && matches!(result, Ok(Ok(())))
+        {
             let status = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), exit).await??;
             ensure!((status == 0) == (command == "restore"), "{command} exited with {status}");
         }

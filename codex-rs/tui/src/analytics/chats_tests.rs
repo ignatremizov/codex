@@ -67,6 +67,10 @@ async fn indexed_chat_listing_restarts_on_database_error_and_keeps_estimate_budg
                 }
                 Some("thread/list") => {
                     let params = &request["params"];
+                    assert!(
+                        !params["currentAccountOnly"].as_bool().unwrap_or(false),
+                        "local history is shared; remote estimate eligibility is checked separately"
+                    );
                     pages.push(json!([
                         params["cursor"],
                         params["limit"],
