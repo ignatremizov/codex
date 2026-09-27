@@ -13,6 +13,7 @@ async fn encrypted_session_start_context_survives_resume() -> Result<()> {
         Ok(()),
         "requires a Windows test_stdio_server in the Wine-exec environment"
     );
+    let command = remote_aware_stdio_server_bin()?;
     let server = start_mock_server().await;
     let mock = mount_sse_sequence(
         &server,
@@ -31,7 +32,6 @@ async fn encrypted_session_start_context_survives_resume() -> Result<()> {
     // Larger than the normal 2,500-token plaintext spill threshold.
     let ciphertext = "sealed-memory-".repeat(1_000);
     let fixture_ciphertext = ciphertext.clone();
-    let command = remote_aware_stdio_server_bin()?;
     let configure = move |config: &mut Config| {
         configure_scenario_catalog(config);
         trust_discovered_hooks(config);

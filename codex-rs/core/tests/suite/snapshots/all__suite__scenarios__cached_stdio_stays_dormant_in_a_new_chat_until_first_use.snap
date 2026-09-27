@@ -7,13 +7,13 @@ Scenario: A new chat uses a cached MCP catalog for unrelated work, then calls ec
 ## Window 1
 Settings:
   include: ["reasoning.encrypted_content"]
-  model: "gpt-5.4"
+  model: "gpt-5.5"
   parallel_tool_calls: true
   prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
-  reasoning: {"summary":"auto"}
+  reasoning: {"effort":"medium"}
   store: false
   stream: true
-  stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
+  text: {"verbosity":"low"}
   tool_choice: "auto"
   tools (12; hash=84a0d7f3248c52c9):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
@@ -35,12 +35,16 @@ Settings:
     - namespace/mcp__cached_rmcp: Use the tools from cached-helper.; hash=504240b4b47f91f5
       - function/cwd
       - function/echo
-    - web_search; hash=8586237e354ee5ed
+    - web_search; hash=e214d4db1bc49e89
 -- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/user:
@@ -62,8 +66,12 @@ Settings: relative to window 1
 -- request 4 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/user:

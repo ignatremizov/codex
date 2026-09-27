@@ -136,10 +136,15 @@ async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
 fn paste_into_preview(terminal: &mut PtyCodex) -> Result<()> {
     terminal.write_input(b"\x1b[200~draft\x1b[201~")?;
     terminal.wait_for_screen("palette-draft")?;
+    // The spawned binary uses the release version, unlike in-process snapshots.
+    let version = concat!("OpenAI Codex (v", env!("CARGO_PKG_VERSION"), ")");
+    let width = version.len();
+    let snapshot_version = format!("{:<width$}", "OpenAI Codex (v0.0.0)");
+    let screen = terminal.screen_contents();
+    let normalized_screen = screen.replacen(version, &snapshot_version, /*count*/ 1);
     insta::assert_snapshot!(
         "late_sixel_geometry",
-        terminal
-            .screen_contents()
+        normalized_screen
             .lines()
             .filter(|line| line.contains("palette-draft") || line.contains("PNG ·"))
             .map(str::trim_end)

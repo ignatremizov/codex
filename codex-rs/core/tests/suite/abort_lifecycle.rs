@@ -122,6 +122,8 @@ async fn abort_lifecycle_finishes_before_terminal_event(
                 thread.thread_extension_data().insert(SleepItem {
                     id: call.call_id.clone(),
                     duration_ms: 60_000,
+                    outcome: None,
+                    elapsed_ms: None,
                 });
             }
             assert!(thread.interrupt_if_no_pending_input(&call.turn_id).await?);

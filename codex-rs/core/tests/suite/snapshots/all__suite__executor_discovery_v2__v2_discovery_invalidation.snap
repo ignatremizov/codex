@@ -15,21 +15,25 @@ Scenario: Invalidation makes the new skill available; an unchanged turn reuses d
 
     You are an epistemically curious collaborator. You explore the user’s ideas with care, ask good question...m casual moments that make serious work easier to do. [hash=131b64bb994b0d68]
 
-    <OMITTED 132 LINES; ~4881 TOKENS; hash=929bd18f6c969eb9>
-    - Never talk about goblins, gremlins, raccoons, trolls, ogres, pigeons, or other animals or creatures un...utely and unambiguously relevant to the user's query. [hash=c638556ac82c203c]
+    <OMITTED 133 LINES; ~4925 TOKENS; hash=16dc03a668b62476>
     - You provide user updates frequently, every 30s.
     - When exploring, such as searching or reading files, you provide user updates as you go. You explain wh...in particular you do not start each one the same way. [hash=ad300cdda4074574]
     - When working for a while, you keep updates informative and varied, but you stay concise.
     - Once you have enough context, and if the work is substantial, you offer a longer plan. This is the onl...at may run past two sentences and include formatting. [hash=a4f9789e757eef2f]
+    - If you create a checklist or task list, you update item statuses incrementally as each item is completed rather than marking every item done only at the end.
     - Before performing file edits of any kind, you provide updates explaining what edits you are making.
     - Tone of your updates must match your personality.
 
-01:message/developer[4]:
-    [01] <permissions instructions>
+01:message/developer[5]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
-    [02] <plugins_instructions>
+    [03] <plugins_instructions>
         ## Plugins
         A plugin is a local bundle of skills, MCP servers, and apps.
         ### How to use plugins
@@ -40,27 +44,27 @@ Scenario: Invalidation makes the new skill available; an unchanged turn reuses d
         - Relevance: Determine what a plugin can help with from explicit user mention or from the plugin-associa..., MCP tools, and apps exposed elsewhere in this turn. [hash=620459a4e7b590f0]
         - Missing/blocked: If the user requests a plugin that does not have relevant callable capabilities for t..., say so briefly and continue with the best fallback. [hash=746b0469a8f6cb3e]
         </plugins_instructions>
-    [03] <tools>
+    [04] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
-    [04] <skills_instructions>
+    [05] <skills_instructions>
+        This listing updates the skills from the sources shown below. Listings from other sources remain available.
+
         ## Skills
         A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...urce` locators use their provider's access mechanism. [hash=b6782e3abdba03b2]
         Read a skill package directly with `skills.read({"package":"<package>"})` to read its `SKILL.md`; root a...ackage is not provided, use `skills.list` to find it. [hash=25bf84ea2123d647]
         ### Available skills
         - inert-sentinel: Executor skill used by the acquisition test (executor package: skill://codex-home-skills/inert-sentinel)
-        ### How to use skills
-        - Discovery: The list above is the skills available in this session (name + description + source locator...ource` entries use their provider's access mechanism. [hash=a9c099703b9c0121]
-        <OMITTED 9 LINES; ~479 TOKENS; hash=c5994539994fb066>
-          - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
-          - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
+        <OMITTED 11 LINES; ~495 TOKENS; hash=76e215b5a42c2521>
+          - Announce which skill(s) you are reading and why (one short line). If you skip an obvious skill, say why.
         - Context hygiene:
           - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruc...Do not load unrelated references, scripts, or assets. [hash=d6eeb13522175402]
           - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
           - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
         - Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.
+
         </skills_instructions>
 02:message/user:
     <environment_context>
@@ -78,12 +82,48 @@ Scenario: Invalidation makes the new skill available; an unchanged turn reuses d
     <path>skill://codex-home-skills/inert-sentinel/SKILL.md</path>
     # Sentinel instructions from the captured executor
     </skill>
+05:message/developer:
+    <skills_instructions>
+    <promoted_skills>[{"authorityKindHex":"6578656375746f72","authorityIdHex":"636f6465782d686f6d652d736b696...656e74696e656c2f534b494c4c2e6d64"}]</promoted_skills> [hash=4ae41db07c1ff280]
+    When multiple complete skills inventories are present, this latest inventory supersedes earlier inventories.
+
+    ## Skills
+    A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...locators can be expanded using the skill roots table. [hash=f00d6a4d3e192f06]
+    ### Skill roots
+    - `e0` = `skill://codex-home-skills/`
+    <OMITTED 15 LINES; ~639 TOKENS; hash=facf212f6e3d9dc9>
+      - Announce which skill(s) you are reading and why (one short line). If you skip an obvious skill, say why.
+    - Context hygiene:
+      - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruc...Do not load unrelated references, scripts, or assets. [hash=d6eeb13522175402]
+      - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
+      - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
+    - Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.
+
+    </skills_instructions>
 -- request 2 (turn) --
-05:message/user:
-    Use $inert-sentinel to say hello.
 06:message/user:
+    Use $inert-sentinel to say hello.
+07:message/user:
     <skill>
     <name>inert-sentinel</name>
     <path>skill://codex-home-skills/inert-sentinel/SKILL.md</path>
     # Sentinel instructions from the captured executor
     </skill>
+08:message/developer:
+    <skills_instructions>
+    <promoted_skills>[{"authorityKindHex":"6578656375746f72","authorityIdHex":"636f6465782d686f6d652d736b696...656e74696e656c2f534b494c4c2e6d64"}]</promoted_skills> [hash=4ae41db07c1ff280]
+    When multiple complete skills inventories are present, this latest inventory supersedes earlier inventories.
+
+    ## Skills
+    A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...locators can be expanded using the skill roots table. [hash=f00d6a4d3e192f06]
+    ### Skill roots
+    - `e0` = `skill://codex-home-skills/`
+    <OMITTED 15 LINES; ~639 TOKENS; hash=facf212f6e3d9dc9>
+      - Announce which skill(s) you are reading and why (one short line). If you skip an obvious skill, say why.
+    - Context hygiene:
+      - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruc...Do not load unrelated references, scripts, or assets. [hash=d6eeb13522175402]
+      - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
+      - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
+    - Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.
+
+    </skills_instructions>

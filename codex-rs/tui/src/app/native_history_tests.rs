@@ -71,11 +71,14 @@ async fn settled_tool_precedes_queued_output_and_is_not_emitted_twice() -> Resul
             "past context".into(),
         ])));
     let mut command = crate::exec_cell::new_active_exec_command(
-        "cmd".into(),
-        vec!["build".into()],
-        Vec::new(),
-        codex_app_server_protocol::CommandExecutionSource::UnifiedExecStartup,
-        /*interaction_input*/ None,
+        crate::exec_cell::ActiveExecCall {
+            call_id: "cmd".into(),
+            command: vec!["build".into()],
+            parsed: Vec::new(),
+            source: codex_app_server_protocol::CommandExecutionSource::UnifiedExecStartup,
+            user_shell_response_handling: None,
+            interaction_input: None,
+        },
         /*animations_enabled*/ false,
     );
     app.insert_history_cell(&mut tui, Box::new(command.clone()));

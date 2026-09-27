@@ -39,10 +39,27 @@ use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path_regex;
 
+#[cfg(test)]
+#[path = "responses_match_tests.rs"]
+mod match_tests;
+
 #[derive(Debug, Clone)]
 pub struct ResponseMock {
     requests: Arc<Mutex<Vec<ResponsesRequest>>>,
     request_log_updated: Arc<Notify>,
+}
+
+impl Match for ResponseMock {
+    fn matches(&self, request: &wiremock::Request) -> bool {
+        // Keep matches visible even if validation panics in wiremock's connection task.
+        self.requests
+            .lock()
+            .unwrap()
+            .push(ResponsesRequest(request.clone()));
+        self.request_log_updated.notify_waiters();
+        validate_request_body_invariants(request);
+        true
+    }
 }
 
 impl ResponseMock {
@@ -1142,8 +1159,20 @@ pub async fn mount_response_once_match<M>(
 where
     M: Match + 'static,
 {
+    mount_responder_once_match(server, matcher, response).await
+}
+
+pub async fn mount_responder_once_match<M, R>(
+    server: &MockServer,
+    matcher: M,
+    responder: R,
+) -> ResponseMock
+where
+    M: Match + 'static,
+    R: Respond + 'static,
+{
     let (mock, response_mock) = base_mock(matcher);
-    mock.respond_with(response)
+    mock.respond_with(responder)
         .up_to_n_times(1)
         .mount(server)
         .await;
@@ -1165,28 +1194,18 @@ pub async fn mount_response_handler(
 }
 
 fn base_mock(matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
+    recording_mock(".*/responses$", matcher)
+}
+
+fn recording_mock(route: &str, matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
     let response_mock = ResponseMock {
         requests: Arc::default(),
         request_log_updated: Arc::default(),
     };
     let recorder = response_mock.clone();
-    let mock = Mock::given(method("POST"))
-        .and(path_regex(".*/responses$"))
-        .and(move |request: &wiremock::Request| {
-            let matched = matcher.matches(request);
-            // Keep matches visible even if validation panics in wiremock's connection task.
-            if matched {
-                recorder
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .push(ResponsesRequest(request.clone()));
-                recorder.request_log_updated.notify_waiters();
-            }
-            // A fallback mock may still serve a rejected request.
-            validate_request_body_invariants(request);
-            matched
-        });
+    let mock = Mock::given(method("POST")).and(path_regex(route)).and(
+        move |request: &wiremock::Request| matcher.matches(request) && recorder.matches(request),
+    );
     (mock, response_mock)
 }
 
@@ -1203,6 +1222,18 @@ where
     M: Match + 'static,
 {
     mount_response_once_match(server, matcher, sse_response(body)).await
+}
+
+pub async fn mount_sse_once_match_with_delay<M>(
+    server: &MockServer,
+    matcher: M,
+    body: String,
+    delay: Duration,
+) -> ResponseMock
+where
+    M: Match + 'static,
+{
+    mount_response_once_match(server, matcher, sse_response(body).set_delay(delay)).await
 }
 
 pub async fn mount_sse_once(server: &MockServer, body: String) -> ResponseMock {
@@ -1594,11 +1625,11 @@ pub async fn mount_sse_sequence(server: &MockServer, bodies: Vec<String>) -> Res
     };
 
     let (mock, response_mock) = base_mock(any());
-    mock.respond_with(responder)
-        .up_to_n_times(num_calls as u64)
-        .expect(num_calls as u64)
-        .mount(server)
-        .await;
+    let mut mock = mock.respond_with(responder).expect(num_calls as u64);
+    if num_calls > 0 {
+        mock = mock.up_to_n_times(num_calls as u64);
+    }
+    mock.mount(server).await;
 
     response_mock
 }

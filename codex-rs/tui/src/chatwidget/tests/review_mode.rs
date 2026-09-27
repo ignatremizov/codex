@@ -1118,10 +1118,7 @@ async fn live_interruption_during_reconnect_leaves_outage_queue_intact() {
 
     handle_turn_interrupted(&mut chat, "turn-1");
 
-    insta::assert_snapshot!(chat.bottom_pane.composer_text(), @"
-    interrupted steer
-    keep this draft
-    ");
+    insta::assert_snapshot!(chat.bottom_pane.composer_text(), @"keep this draft");
     assert_eq!(chat.queued_user_message_texts(), ["outage follow-up"]);
     assert_eq!(
         chat.input_queue
@@ -1129,7 +1126,7 @@ async fn live_interruption_during_reconnect_leaves_outage_queue_intact() {
             .iter()
             .map(|steer| steer.user_message.text.as_str())
             .collect::<Vec<_>>(),
-        ["other steer"],
+        ["interrupted steer", "other steer"],
     );
     assert_no_submit_op(&mut op_rx);
 }

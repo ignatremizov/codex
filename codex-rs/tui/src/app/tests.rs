@@ -665,7 +665,9 @@ async fn enqueue_primary_thread_session_replays_buffered_approval_after_attach()
         /*failed_thread_name*/ None,
     )
     .await?;
-    let thread_id = ThreadId::new();
+    // Attach a real server-owned session while keeping its approval buffered.
+    let started = app_server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
 
@@ -704,11 +706,8 @@ async fn enqueue_primary_thread_session_replays_buffered_approval_after_attach()
         app.threads.overview.dispatched_requests[&thread_id].len(),
         1
     );
-    app.enqueue_primary_thread_session(
-        test_thread_session(thread_id, test_path_buf("/tmp/project")),
-        Vec::new(),
-    )
-    .await?;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
 
     let event = app.pop_active_thread_event().expect("queued approval");
 
@@ -757,6 +756,8 @@ async fn enqueue_primary_thread_session_replays_buffered_approval_after_attach()
     )
     .await?;
     Box::pin(app.select_agent_thread(&mut tui, &mut app_server, thread_id)).await?;
+    assert_eq!(app.active_thread_id(), Some(thread_id));
+    assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
 
     assert!(
         !app.threads
@@ -2143,8 +2144,13 @@ async fn replayed_interrupted_turn_restores_queued_input_to_composer() {
     );
     app.chat_widget
         .apply_external_edit("queued follow-up".to_string());
+    // Tab queues locally; Enter would submit a steer owned by Core after interruption.
     app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        .handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(
+        app.chat_widget.queued_user_message_texts(),
+        vec!["queued follow-up".to_string()]
+    );
     let input_state = app
         .chat_widget
         .capture_thread_input_state()
@@ -4342,33 +4348,54 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         assert_eq!(app.active_thread_id(), Some(expected));
     }
 
-    loop {
-        let event = time::timeout(
-            std::time::Duration::from_secs(/*secs*/ 2),
-            app_server.next_event(),
-        )
-        .await
-        .expect("app-server should emit an event")
-        .expect("app-server event stream should remain open");
-        if let codex_app_server_client::AppServerEvent::ServerNotification(notification) =
-            event.event
-        {
-            match notification.as_ref() {
-                ServerNotification::ThreadStarted(started)
-                    if started.thread.id == side_thread_id.to_string() =>
-                {
-                    saw_thread_started = true;
+    let side_id = side_thread_id.to_string();
+    let opening_turn = time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = app_server
+                .next_event()
+                .await
+                .expect("app-server event stream should remain open");
+            if let codex_app_server_client::AppServerEvent::ServerNotification(notification) =
+                event.event
+            {
+                match notification.as_ref() {
+                    ServerNotification::ThreadStarted(started) if started.thread.id == side_id => {
+                        saw_thread_started = true;
+                    }
+                    ServerNotification::TurnStarted(started) => {
+                        assert_eq!(started.thread_id, side_id);
+                        break started.clone();
+                    }
+                    _ => {}
                 }
-                ServerNotification::TurnStarted(started) => {
-                    assert_eq!(started.thread_id, side_thread_id.to_string());
-                    break;
-                }
-                _ => {}
             }
         }
-    }
-
+    })
+    .await?;
     assert!(saw_thread_started);
+
+    // From here the test paints synthetic pane history. Settle the observed opening turn, but
+    // leave its timing unknown so replay does not add a completion label to the layout fixtures.
+    let opening_turn_id = opening_turn.turn.id.clone();
+    app.enqueue_thread_notification(
+        side_thread_id,
+        ServerNotification::TurnStarted(opening_turn),
+    )
+    .await?;
+    app.enqueue_thread_notification(
+        side_thread_id,
+        ServerNotification::TurnCompleted(TurnCompletedNotification {
+            thread_id: side_id,
+            turn: test_turn(&opening_turn_id, TurnStatus::Completed, Vec::new()),
+        }),
+    )
+    .await?;
+    while let Some(event) = app.pop_active_thread_event() {
+        boxed_future!(app.handle_active_thread_event(&mut tui, &mut app_server, event)).await?;
+    }
+    drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
+
+    assert!(!app.chat_widget.is_agent_turn_running());
     assert_eq!(
         app.config.permissions.permission_profile(),
         &PermissionProfile::read_only()
@@ -4593,12 +4620,24 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     assert!(side_frame(&mut app, &mut tui, size)?.contains(child_row));
     assert_eq!(app.conversation_frame.chat_strip.unwrap().x, sidebar_x);
     app.local_settings.tui.animations = false;
+    let permission_warning_count = |app: &App| {
+        app.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .filter(|line| {
+                line.to_string()
+                    .contains("Wait for permissions to update before switching tasks.")
+            })
+            .count()
+    };
     // The pending permission change refuses a parent switch even though selection returns Ok.
     app.threads
         .pending_server_profiles
         .insert(side_thread_id, read_only.clone());
+    let before_refusal = permission_warning_count(&app);
     keys!(leader, minus, repeat, release);
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
+    assert!(permission_warning_count(&app) > before_refusal);
     assert_eq!(app.chat_widget.composer_text_with_pending(), "child draft!");
     assert!(!app.chat_widget.is_in_paste_burst());
     let refused = side_frame(&mut app, &mut tui, size)?;
@@ -4633,10 +4672,12 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             app.threads
                 .pending_server_profiles
                 .insert(side_thread_id, read_only.clone());
+            let before_refusal = permission_warning_count(&app);
             for completion in [main, KeyCode::Left.into()] {
                 keys!(prefix, completion);
                 assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
             }
+            assert!(permission_warning_count(&app) > before_refusal);
             assert!(app.transcript_view.is_select_mode());
             assert!(
                 app.view_for_thread(parent_thread_id)
@@ -4717,6 +4758,8 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         ));
         assert!(app.transcript_view.is_select_mode());
         app.transcript_view.end_select_mode();
+        // The refusal assertions above cover warning routing. Here the reopened pane must keep
+        // its visible rows and draft at both widths.
         let reopened = side_frame(&mut app, &mut tui, size)?;
         assert!(
             reopened.contains("child-29") && reopened.contains("child draft!"),
@@ -4764,6 +4807,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     // The parent is browsing a saved prompt and the child has a selection.
     let prefix = KeyCode::F(12).into();
     keys!(toggle);
+    app.reset_backtrack_state();
     app.apply_backtrack_selection_internal(/*nth_user_message*/ 0);
     let highlighted = side_frame(&mut app, &mut tui, size)?;
     assert!(

@@ -58,16 +58,10 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
         fs::create_dir(cwd.join(".git"))?;
         let client = test_home(&cwd)?;
         let local_config = client.path().join("config.toml");
-        let registration_home = test_home(&cwd)?;
-        let host = if mode == Setup::Remote {
-            registration_home.path()
-        } else {
-            client.path()
-        };
         let receipt = cwd.join("resource-read.jsonl");
         let shadow = cwd.join("project-read.jsonl");
         let barrier = cwd.join("provider-ready");
-        register_provider(&host.join("config.toml"), &receipt, &barrier)?;
+        register_provider(&local_config, &receipt, &barrier)?;
         let preference = "[tui]\ndisable_paste_burst = true\nstatus_line = []\nstatus_line_provider = { server='fixture', tool='sandbox_meta' }";
         writeln!(
             fs::OpenOptions::new()
@@ -83,7 +77,7 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
         let mut daemon = None;
         let endpoint;
         let args = if mode == Setup::Remote {
-            let (child, socket) = super::unix_daemon::start(host, &[]).await?;
+            let (child, socket) = super::unix_daemon::start(client.path(), &cwd, &[]).await?;
             daemon = Some(child);
             endpoint = socket;
             vec!["--remote", endpoint.as_str()]
@@ -165,7 +159,11 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
                 terminal.write_input(b"/new\r")?;
                 terminal.wait_for_screen("Status line unavailable · /statusline")?;
             }
-            assert_eq!(state["thread"]["workspace"], json!({"cwd": cwd}));
+            assert_eq!(
+                state["thread"]["workspace"],
+                json!({"cwd": cwd}),
+                "{mode:?}"
+            );
         }
         drop(terminal);
         if let Some(mut child) = daemon {

@@ -218,7 +218,7 @@ async fn approval_preset_is_scoped_to_the_initial_thread() -> Result<()> {
             Some("openai"),
             /*git_info*/ None,
         )?;
-        let (mut daemon, _) = super::unix_daemon::start(home.path(), &[]).await?;
+        let (mut daemon, _) = super::unix_daemon::start(home.path(), &cwd, &[]).await?;
         let mut terminal = PtyCodex::start_cli(&cwd, home, args)?;
         // The trailing separator appears once the initial thread is attached.
         terminal.wait_for_screen("Approve for me ·")?;

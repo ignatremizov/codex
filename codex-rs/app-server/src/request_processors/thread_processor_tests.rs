@@ -1273,37 +1273,21 @@ mod thread_processor_behavior_tests {
 
     #[tokio::test]
     async fn late_turn_completion_keeps_the_next_command_approval_answerable() -> Result<()> {
+        use crate::bespoke_event_handling::apply_bespoke_event_handling;
+        use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
         use crate::request_processors::thread_lifecycle::ListenerTaskContext;
         use crate::request_processors::thread_lifecycle::ensure_conversation_listener;
         use codex_app_server_protocol::ThreadActiveFlag;
-        use codex_extension_api::ExtensionFuture;
         use codex_extension_api::ExtensionRegistryBuilder;
-        use codex_extension_api::TurnLifecycleContributor;
-        use codex_extension_api::TurnStopInput;
+        use codex_protocol::protocol::Event;
+        use codex_protocol::protocol::EventMsg;
+        use codex_protocol::protocol::TurnCompleteEvent;
+        use core_test_support::ThreadIdle;
         use core_test_support::responses;
         use core_test_support::test_codex::test_codex;
 
-        #[derive(Default)]
-        struct StopGate {
-            entered: CancellationToken,
-            release: CancellationToken,
-        }
-
-        impl TurnLifecycleContributor for StopGate {
-            fn on_turn_stop<'a>(&'a self, _: TurnStopInput<'a>) -> ExtensionFuture<'a, ()> {
-                Box::pin(async {
-                    if !self.entered.is_cancelled() {
-                        self.entered.cancel();
-                        self.release.cancelled().await;
-                    }
-                })
-            }
-        }
-
-        let gate = Arc::new(StopGate::default());
-        let _release_on_drop = gate.release.clone().drop_guard();
         let mut extensions = ExtensionRegistryBuilder::new();
-        extensions.turn_lifecycle_contributor(gate.clone());
+        extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
         let server = responses::start_mock_server().await;
         let model = responses::mount_sse_sequence(
             &server,
@@ -1359,10 +1343,10 @@ mod thread_processor_behavior_tests {
             ListenerTaskContext {
                 thread_manager: test.thread_manager.clone(),
                 thread_store: Arc::clone(&test.thread_store),
-                thread_state_manager,
+                thread_state_manager: thread_state_manager.clone(),
                 outgoing: outgoing.clone(),
                 pending_thread_unloads: Default::default(),
-                thread_watch_manager,
+                thread_watch_manager: thread_watch_manager.clone(),
                 codex_home: test.config.codex_home.to_path_buf(),
                 skills_watcher: skills_watcher.clone(),
                 turn_cost_worker: None,
@@ -1388,9 +1372,24 @@ mod thread_processor_behavior_tests {
             Ok(turn_id)
         };
         let first = start("first").await?;
-        tokio::time::timeout(std::time::Duration::from_secs(20), gate.entered.cancelled())
-            .await
-            .expect("A must reach its stop hook");
+        let completed_first = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if let OutgoingEnvelope::ToConnection {
+                    message: OutgoingMessage::AppServerNotification(envelope),
+                    ..
+                } = rx.recv().await.expect("listener closed")
+                    && let ServerNotification::TurnCompleted(completed) = envelope.notification
+                {
+                    assert_eq!(completed.turn.id, first);
+                    assert!(completed.turn.started_at.is_some());
+                    assert!(completed.turn.error.is_none());
+                    break completed.turn;
+                }
+            }
+        })
+        .await
+        .expect("A should finish and publish its terminal event");
+        ThreadIdle::wait(&test.codex).await;
         let second = start("second").await?;
         let mut command_events = Vec::new();
         let mut next_message = async |stage: &str| loop {
@@ -1436,7 +1435,40 @@ mod thread_processor_behavior_tests {
             }
         };
 
-        gate.release.cancel();
+        // Core serializes terminal publication before starting B. Exercise a stale event
+        // at the listener boundary after B has a real, answerable approval.
+        let stale_terminal = EventMsg::TurnComplete(TurnCompleteEvent {
+            root_turn_id: completed_first.root_turn_id,
+            turn_id: first.clone(),
+            last_agent_message: None,
+            error: None,
+            started_at: completed_first.started_at,
+            completed_at: completed_first.completed_at,
+            duration_ms: completed_first.duration_ms,
+            time_to_first_token_ms: None,
+        });
+        let state = thread_state_manager.thread_state(thread_id).await;
+        state
+            .lock()
+            .await
+            .track_current_turn_event(&first, &stale_terminal);
+        apply_bespoke_event_handling(
+            Event {
+                id: first.clone(),
+                msg: stale_terminal,
+            },
+            thread_id,
+            Arc::clone(&test.codex),
+            Arc::clone(&test.thread_manager),
+            ThreadScopedOutgoingMessageSender::new(
+                outgoing.clone(),
+                vec![connection_id],
+                thread_id,
+            ),
+            state,
+            thread_watch_manager,
+        )
+        .await;
         let mut wait_for_completion = async |expected: &str| {
             loop {
                 if let OutgoingMessage::AppServerNotification(envelope) =
@@ -1444,7 +1476,9 @@ mod thread_processor_behavior_tests {
                     && let ServerNotification::TurnCompleted(completed) = envelope.notification
                 {
                     assert_eq!(completed.turn.id, expected);
-                    assert!(completed.turn.started_at.is_some());
+                    if expected == second {
+                        assert!(completed.turn.started_at.is_some());
+                    }
                     break;
                 }
             }

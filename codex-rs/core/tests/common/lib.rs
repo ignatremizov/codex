@@ -1,4 +1,5 @@
 #![allow(clippy::expect_used)]
+#![recursion_limit = "256"]
 
 use anyhow::Context as _;
 use anyhow::ensure;

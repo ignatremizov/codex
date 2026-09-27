@@ -732,8 +732,8 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
         .map(str::trim_end)
         .collect::<Vec<_>>();
     assert_snapshot!(choices.join("\n"), @r"
-      /compact  summarize conversation to prevent hitting the context limit
-    › /config   configure Codex preferences
+      /compact   summarize conversation to prevent hitting the context limit
+    › /config    configure Codex preferences
     ");
     app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Tab.into()))
         .await?;
@@ -929,14 +929,9 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
             app.begin_reconnect();
             let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
             let mut tui = crate::tui::test_support::make_test_tui()?;
-            app.finish_reconnect(
-                &mut tui,
-                &mut session,
-                &mut events,
-                result?,
-                CODEX_CLI_VERSION,
-            )
-            .await?;
+            // Exercise the source-build mismatch notice independently of the package version.
+            app.finish_reconnect(&mut tui, &mut session, &mut events, result?, "0.0.0")
+                .await?;
             assert!(app.thread_unavailable(id));
             app.handle_tui_event(
                 &mut tui,

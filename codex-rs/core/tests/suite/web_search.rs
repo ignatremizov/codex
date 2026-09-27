@@ -151,13 +151,13 @@ async fn amazon_bedrock_web_search_uses_text_only_hosted_tools() {
         let request = resp_mock.single_request();
         let body = request.body_json();
         if matches!(model_catalog, ModelCatalog::BuiltInCodeMode) {
+            assert!(request.inputs_of_type("additional_tools").is_empty());
             assert!(
-                request
-                    .inputs_of_type("additional_tools")
+                body["tools"]
+                    .as_array()
+                    .expect("Mantle tool declarations")
                     .iter()
-                    .any(
-                        |item| responses::namespace_child_tool(item, "functions", "exec").is_some()
-                    )
+                    .any(|tool| tool["type"] == "custom" && tool["name"] == "exec")
             );
         }
         assert_eq!(

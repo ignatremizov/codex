@@ -18,6 +18,7 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -60,6 +61,7 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -106,6 +108,7 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -136,7 +139,7 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 10:message/assistant:
     I will check who is available.
 11:function_call/collaboration.list_agents:{}
-12:function_call_output:{"agents":[{"agent_name":"/root","agent_status":"running"}]}
+12:function_call_output:{"agents":[{"agent_name":"/root","agent_status":"running","last_task_message":"Main thread"}]}
 13:message/developer[2]:
     [01] cutoff_budget: 325 tokens remain.
     [02] install_budget: 325 tokens remain.

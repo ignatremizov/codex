@@ -251,6 +251,9 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
         vec![ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "saved-reply".into(),
+            inter_agent_source: None,
+            attribution: None,
+            input: None,
             text: saved_reply.into(),
             phase: None,
             memory_citation: None,
