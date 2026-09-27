@@ -2013,8 +2013,12 @@ async fn chat_scroll_keys_move_one_wrapped_row_and_preserve_the_draft() -> Resul
 
 #[tokio::test]
 async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
+    use crate::clipboard_copy::worker::PasteSource;
+
     let mut app = crate::app::test_support::make_test_app().await;
     app.local_settings.tui.copy_on_select = CopyOnSelect::Never;
+    app.local_settings.tui.right_click_paste = codex_config::types::RightClickPaste::Auto;
+    app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
@@ -2022,6 +2026,10 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
     app.transcript_cells = vec![user_cell("transcript text")];
     app.chat_widget.apply_external_edit("hello world".into());
     app.render_owned_transcript(&mut tui, size)?;
+    assert!(
+        app.right_click_paste_target(&tui, PasteSource::Clipboard, /*shortcut*/ None)
+            .is_some()
+    );
     let end = tui.terminal.last_known_cursor_pos;
     let x = end.x - 11;
     let y = end.y;
@@ -2033,9 +2041,14 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
         assert!(app.handle_owned_transcript_event(&mut tui, &mut server, &event)?);
     }
     assert!(!app.transcript_view.has_active_interaction());
+    // PRIMARY may already be publishing the selection; that is not a request to paste.
+    assert!(
+        app.right_click_paste_target(&tui, PasteSource::Clipboard, /*shortcut*/ None)
+            .is_none()
+    );
     app.start_right_click_paste(
         &mut tui,
-        crossterm::event::MouseEvent {
+        MouseEvent {
             kind: Down(Right),
             column: 0,
             row: 0,
@@ -2043,7 +2056,7 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
         },
         ClipboardPasteContext::Composer,
     );
-    assert!(!tui.clipboard.is_busy());
+    assert!(app.pending_right_click_paste.is_none());
     app.render_owned_transcript(&mut tui, size)?;
     let cursor = tui.terminal.last_known_cursor_pos;
     let draft = app.chat_widget.capture_thread_input_state();
@@ -2554,11 +2567,14 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
     crate::chatwidget::tests::helpers::set_active_cell(
         &mut app.chat_widget,
         Box::new(crate::exec_cell::new_active_exec_command(
-            "hover".into(),
-            vec!["printf sample".into()],
-            Vec::new(),
-            codex_app_server_protocol::CommandExecutionSource::Agent,
-            /*interaction_input*/ None,
+            crate::exec_cell::ActiveExecCall {
+                call_id: "hover".into(),
+                command: vec!["printf sample".into()],
+                parsed: Vec::new(),
+                source: codex_app_server_protocol::CommandExecutionSource::Agent,
+                user_shell_response_handling: None,
+                interaction_input: None,
+            },
             /*animations_enabled*/ false,
         )),
     );

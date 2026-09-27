@@ -1,6 +1,7 @@
 //! OpenAI-only native agent review preserves encrypted history across reviews and resumes.
 
 use codex_core::config::Constrained;
+use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -10,6 +11,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use core_test_support::ThreadIdle;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::hooks::trust_discovered_hooks;
@@ -19,6 +21,7 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
 use test_case::test_case;
 
 #[test_case("openai", true, true; "openai_treatment")]
@@ -199,8 +202,11 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
         ]),
     ]);
     let mock = responses::mount_sse_sequence(&server, stream).await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
         .with_model("gpt-5.5")
+        .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             super::configure_scenario_catalog(config);
             for feature in [
@@ -261,6 +267,8 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
     } else {
         test.submit_text_turn(prompt).await?;
     }
+    // The parent's encrypted reply needs a fresh idle turn after teardown.
+    ThreadIdle::wait(&test.codex).await;
     let with_child_reply = native_call_namespace == Some("functions");
     let mut parent_replies = Vec::new();
     let mut guardian_replies = Vec::new();
@@ -299,17 +307,18 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
     let handoff = serde_json::to_value(communication.to_model_input_item())?;
     parent_replies.push(handoff.clone());
     guardian_replies.push(handoff);
-    // TurnComplete can arrive before the previous turn finishes teardown. Queue
-    // the reply through the same mailbox path used by real agent messages.
-    test.codex
+    // Both messages use the same mailbox so the wake includes earlier queue-only mail in order.
+    let turn_id = test
+        .codex
         .submit(Op::InterAgentCommunication {
             communication,
             start_options: Default::default(),
         })
         .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
+    wait_for_event(
+        &test.codex,
+        |event| matches!(event, EventMsg::TurnComplete(completed) if completed.turn_id == turn_id),
+    )
     .await;
     let requests = mock.requests();
     assert_eq!(requests.len(), 6 + usize::from(historical_call.is_some()));

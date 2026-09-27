@@ -23,11 +23,13 @@ async fn startup_color_reply_idle_escape_preserves_x_typing() -> Result<()> {
 }
 
 async fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
-    let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
     let home = tempfile::tempdir()?;
-    prepare_timed_startup(home.path(), &repo_root).await?;
+    // Keep checkout discovery and welcome repainting out of the color reply window.
+    let workspace = home.path().canonicalize()?.join("workspace");
+    std::fs::create_dir(&workspace)?;
+    prepare_timed_startup(home.path(), &workspace).await?;
     let editor = home.path().join("editor.sh");
     codex_utils_cargo_bin::write_executable(
         &editor,
@@ -35,9 +37,15 @@ async fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
     )?;
     let mut terminal = PtyCodex::start_binary(
         &codex,
-        &repo_root,
+        &workspace,
         home,
-        &["--no-daemon", "-c", "check_for_update_on_startup=false"],
+        &[
+            "--no-daemon",
+            "-c",
+            "check_for_update_on_startup=false",
+            "-c",
+            "tui.animations=false",
+        ],
         Some(&editor),
     )?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;

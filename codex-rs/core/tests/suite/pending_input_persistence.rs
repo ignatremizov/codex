@@ -515,7 +515,7 @@ async fn hosted_corrections_stay_in_order_between_turns(
 async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     patch_after_steer: bool,
 ) -> anyhow::Result<()> {
-    let server = responses::start_mock_server().await;
+    let (complete_first, first_completion) = oneshot::channel();
     let patch_response = |id, patch| {
         responses::sse(vec![
             responses::ev_response_created(id),
@@ -531,21 +531,35 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         ])
     };
     let mut sequence = vec![
-        patch_response(
+        vec![StreamingSseChunk {
+            gate: None,
+            body: patch_response(
             "patch-first",
             "*** Begin Patch\n*** Add File: before.txt\n+root\n*** Add File: nested/before.txt\n+nested\n*** End Patch",
-        ),
-        answer_response("first", "original answer"),
+            ),
+        }],
+        vec![StreamingSseChunk {
+            gate: Some(first_completion),
+            body: answer_response("first", "original answer"),
+        }],
     ];
     if patch_after_steer {
-        sequence.push(patch_response(
-            "patch-second",
-            "*** Begin Patch\n*** Add File: later.txt\n+ok\n*** End Patch",
-        ));
+        sequence.push(vec![StreamingSseChunk {
+            gate: None,
+            body: patch_response(
+                "patch-second",
+                "*** Begin Patch\n*** Add File: later.txt\n+ok\n*** End Patch",
+            ),
+        }]);
     }
-    sequence.push(answer_response("second", "answer to the steer"));
+    sequence.push(vec![StreamingSseChunk {
+        gate: None,
+        body: answer_response("second", "answer to the steer"),
+    }]);
     let expected_requests = sequence.len();
-    let responses = responses::mount_sse_sequence(&server, sequence).await;
+    let (server, _completions) = start_streaming_sse_server(sequence).await;
+    let base_url = format!("{}/v1", server.uri());
+    let config_server = responses::start_mock_server().await;
     let (checkpoints, _checkpoint_requests) = mpsc::unbounded_channel();
     let store = Arc::new(GatedCheckpointStore {
         inner: InMemoryThreadStore::default(),
@@ -557,7 +571,8 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         next_flush: Mutex::default(),
     });
     let test = test_codex()
-        .with_config(|config| {
+        .with_config(move |config| {
+            config.model_provider.base_url = Some(base_url);
             config
                 .features
                 .enable(Feature::CwdRelativeTurnDiffs)
@@ -565,7 +580,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         })
         .with_thread_store(store.clone())
         .with_history_mode(ThreadHistoryMode::Legacy)
-        .build_with_auto_env(&server)
+        .build_with_auto_env(&config_server)
         .await?;
     let user_message = |text: &str, client_id| {
         TurnInputRequest::new(TurnInput::UserInput {
@@ -577,7 +592,6 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         })
     };
     let flush = Arc::new(Barrier::new(/*n*/ 2));
-    *store.next_flush.lock().await = Some(flush.clone());
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
@@ -595,9 +609,13 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         panic!("expected a new turn");
     };
 
-    // The regular task returned its first answer and is flushing before it completes the turn.
+    // Admission can flush before sampling starts. Arm the barrier once the
+    // first request is in progress and release its final response.
+    timeout(Duration::from_secs(10), server.wait_for_request_count(2)).await?;
+    *store.next_flush.lock().await = Some(Arc::clone(&flush));
+    complete_first.send(()).expect("release first response");
     timeout(Duration::from_secs(10), flush.wait()).await?;
-    assert_eq!(responses.requests().len(), 2);
+    assert_eq!(server.requests().await.len(), 2);
     let mut environment = test.executor_environment().request();
     environment.cwd = environment.cwd.join("nested")?;
     environment.workspace_roots = vec![environment.cwd.clone()];
@@ -673,16 +691,21 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     );
     assert_eq!(starts, 1);
     assert_eq!(client_ids, [Some("steer-id".to_string())]);
-    let requests = responses.requests();
+    let requests = server.requests().await;
     assert_eq!(requests.len(), expected_requests);
+    let request: serde_json::Value = serde_json::from_slice(&requests[2])?;
+    let items = request["input"].as_array().expect("model input array");
     assert_eq!(
-        requests[2]
-            .message_input_texts("user")
-            .iter()
-            .filter(|text| *text == "late steer")
+        items.iter()
+            .filter(|item| item["type"] == "message" && item["role"] == "user")
+            .filter_map(|item| item["content"].as_array())
+            .flatten()
+            .filter(|content| content["text"] == "late steer")
             .count(),
         1
     );
+    test.codex.shutdown_and_wait().await?;
+    server.shutdown().await;
     Ok(())
 }
 

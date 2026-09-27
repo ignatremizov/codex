@@ -39,33 +39,37 @@ Settings:
     - Communicate with the user by streaming thinking & responses, and by making & updating plans.
     - Emit function calls to run terminal commands and apply patches. Depending on how this specific run is ... More on this in the "Sandbox and approvals" section. [hash=31cf026fa7b25d6d]
 
-    <OMITTED 180 LINES; ~3987 TOKENS; hash=dd34d4527287c62a>
-    ## Shell commands
+    <OMITTED 260 LINES; ~4847 TOKENS; hash=c814b9b2a524e0e2>
+    A tool named `update_plan` is available to you. You can use it to keep an up‑to‑date, step‑by‑step plan for the task.
 
-    When using the shell, you must adhere to the following guidelines:
+    To create a new plan, call `update_plan` with a short list of 1‑sentence steps (no more than 5-7 words e...each step (`pending`, `in_progress`, or `completed`). [hash=3c54fbd6da4a42f8]
 
-    - When searching for text or files, prefer using `rg` or `rg --files` respectively because `rg` is much ...he `rg` command is not found, then use alternatives.) [hash=67af3ff3b546e946]
-    - Do not use python scripts to attempt to output larger chunks of a file.
+    When steps have been completed, use `update_plan` to mark each finished step as `completed` and the next...ple items as complete in a single `update_plan` call. [hash=ae7fb7911db8769f]
 
+    If all steps are complete, ensure you call `update_plan` to mark all steps as `completed`.
 
-01:message/developer:
-    <permissions instructions>
-    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-    # Escalation Requests
+01:message/developer[2]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <permissions instructions>
+        Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
+        # Escalation Requests
 
-    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+        Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
 
-    - Pipes: |
-    - Logical operators: &&, ||
-    <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-    NEVER provide a prefix_rule if your command uses a heredoc or herestring.
+        - Pipes: |
+        - Logical operators: &&, ||
+        <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
+        NEVER provide a prefix_rule if your command uses a heredoc or herestring.
 
-    ### Examples
-    Good examples of prefixes:
-    - ["npm", "run", "dev"]
-    - ["gh", "pr", "check"]
-    - ["cargo", "test"]
-    </permissions instructions>
+        ### Examples
+        Good examples of prefixes:
+        - ["npm", "run", "dev"]
+        - ["gh", "pr", "check"]
+        - ["cargo", "test"]
+        </permissions instructions>
 02:message/user:
     <environment_context>
       <cwd><CWD></cwd>

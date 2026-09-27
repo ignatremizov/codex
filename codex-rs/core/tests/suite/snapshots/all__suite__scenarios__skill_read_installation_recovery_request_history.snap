@@ -6,18 +6,21 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=754a240e3be00eda):
-        - namespace/functions; hash=b256e1b028b9ec8f
+00:additional_tools/developer (3; hash=81fb2970361d7c98):
+        - namespace/functions; hash=259fbb3c845eb58b
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input_async
+          - function/send_user_message_async
           - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b6ae17ff940f314e
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -45,10 +48,12 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
     # Deployment in env-04
     Run scripts/check.py from this installation.
     </skill>
-08:configuration_update:reasoning={"effort":"low"}
+08:message/developer:
+    <SKILLS_INSTRUCTIONS>
+09:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-09:function_call/skills.read:{"package":"skill://executor-00/review","source":{"kind":"cloud"}}
-10:function_call_output:{
+10:function_call/skills.read:{"package":"skill://executor-00/review","source":{"kind":"cloud"}}
+11:function_call_output:{
       "contents": "# Deployment\\nRun scripts/check.py from an available installation.",
       "installations": [
         {
@@ -68,8 +73,8 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
       "resource": "skill://deployment/review/SKILL.md"
     }
 -- request 3 (request) --
-11:function_call/skills.read:{"package":"skill://deployment/deploy"}
-12:function_call_output:{
+12:function_call/skills.read:{"package":"skill://deployment/deploy"}
+13:function_call_output:{
       "contents": "# Deployment\\nRun scripts/check.py from an available installation.",
       "installations": [
         {
@@ -87,8 +92,8 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
       "resource": "skill://deployment/deploy/SKILL.md"
     }
 -- request 4 (request) --
-13:function_call/skills.installations:{"package":"skill://deployment/deploy"}
-14:function_call_output:{
+14:function_call/skills.installations:{"package":"skill://deployment/deploy"}
+15:function_call_output:{
       "installations": [
         {
           "package": "skill://deployment/deploy",
@@ -106,8 +111,8 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
       "next_cursor": null
     }
 -- request 5 (request) --
-15:function_call/skills.read:{"package":"skill://deployment/deploy","source":{"environment_id":"env-04","kind":"executor"}}
-16:function_call_output:{
+16:function_call/skills.read:{"package":"skill://deployment/deploy","source":{"environment_id":"env-04","kind":"executor"}}
+17:function_call_output:{
       "contents": "# Deployment in env-04\\nRun scripts/check.py from this installation.",
       "installations": [
         {

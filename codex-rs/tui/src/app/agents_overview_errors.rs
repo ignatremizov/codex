@@ -1,6 +1,8 @@
 //! Reports command-center action failures above the retained dashboard.
 
 use super::*;
+use crate::bottom_pane::SelectionItem;
+use crate::bottom_pane::SelectionViewParams;
 use crate::wrapping::word_wrap_lines;
 use ratatui::buffer::Buffer;
 

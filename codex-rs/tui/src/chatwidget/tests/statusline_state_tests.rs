@@ -3,6 +3,7 @@
 
 use super::app_server::configured_thread_session;
 use super::*;
+use crate::version::CODEX_CLI_VERSION;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 

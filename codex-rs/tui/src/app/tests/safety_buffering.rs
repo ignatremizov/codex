@@ -546,7 +546,11 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 "thread/loaded/list",
             ]
             .map(|method| {
-                super::session_lifecycle_requests::recorded_params(&requests, method).len()
+                super::session_lifecycle_requests::recorded_params(&requests, method)
+                    .into_iter()
+                    // The restored sidebar can refresh metadata without reopening the transcript.
+                    .filter(|params| method != "thread/read" || params["includeTurns"] == true)
+                    .count()
             })
         };
         let activity = |agent: ThreadId, kind| ThreadItemPayload::SubAgentActivity {

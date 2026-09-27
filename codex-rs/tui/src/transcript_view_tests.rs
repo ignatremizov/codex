@@ -1545,11 +1545,14 @@ fn collapsing_tool_group_refills_viewport() {
 fn hidden_reasoning_keeps_the_next_command_in_the_same_tool_group() {
     let [mut first, next] = ["lint", "test"].map(|id| {
         crate::exec_cell::new_active_exec_command(
-            id.into(),
-            vec!["just".into(), id.into()],
-            Vec::new(),
-            codex_app_server_protocol::CommandExecutionSource::Agent,
-            /*interaction_input*/ None,
+            crate::exec_cell::ActiveExecCall {
+                call_id: id.into(),
+                command: vec!["just".into(), id.into()],
+                parsed: Vec::new(),
+                source: codex_app_server_protocol::CommandExecutionSource::Agent,
+                user_shell_response_handling: None,
+                interaction_input: None,
+            },
             /*animations_enabled*/ false,
         )
     });
@@ -1574,11 +1577,14 @@ fn late_command_completion_keeps_tool_groups_independent() {
 
     let command = || {
         crate::exec_cell::new_active_exec_command(
-            "background".into(),
-            vec!["check".into()],
-            Vec::new(),
-            CommandExecutionSource::Agent,
-            /*interaction_input*/ None,
+            crate::exec_cell::ActiveExecCall {
+                call_id: "background".into(),
+                command: vec!["check".into()],
+                parsed: Vec::new(),
+                source: CommandExecutionSource::Agent,
+                user_shell_response_handling: None,
+                interaction_input: None,
+            },
             /*animations_enabled*/ false,
         )
     };

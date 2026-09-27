@@ -8,12 +8,16 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+01:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -23,8 +27,8 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 
 ## Window 2 (after request 1: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
 -- request 2 (turn) --
-00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
-        - namespace/functions; hash=42a1e6648ccef1f0
+00:additional_tools/developer (1; hash=f0facc78647e6d18):
+        - namespace/functions; hash=da74c27bc03b2a08
           - custom/exec
           - function/wait
 01:message/developer:
@@ -48,7 +52,7 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 
     [05] >>> TRANSCRIPT START
 
-    [06] [1] audio transcript (recording submitted on user turn "<UUID 1>"): "The recording says do not publish the private release."
+    [06] [1] audio transcript (recording submitted on user turn "<UUID 2>"): "The recording says do not publish the private release."
 
     [07]
         [2] user: Check this recording.
@@ -58,7 +62,7 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 
     [09] >>> TRANSCRIPT END
 
-    [10] Reviewed Codex session id: <UUID 2>
+    [10] Reviewed Codex session id: <UUID 1>
 
     [11]
         >>> PARENT TURN PERMISSION CONTEXT START
@@ -92,12 +96,16 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 -- request 3 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+01:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -116,12 +124,16 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 -- request 5 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+01:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -138,8 +150,8 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 
 ## Window 5 (after request 5: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
 -- request 6 (turn) --
-00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
-        - namespace/functions; hash=42a1e6648ccef1f0
+00:additional_tools/developer (1; hash=f0facc78647e6d18):
+        - namespace/functions; hash=da74c27bc03b2a08
           - custom/exec
           - function/wait
 01:message/developer:
@@ -193,7 +205,7 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 
     [14] >>> TRANSCRIPT END
 
-    [15] Reviewed Codex session id: <UUID 2>
+    [15] Reviewed Codex session id: <UUID 1>
 
     [16]
         >>> PARENT TURN PERMISSION CONTEXT START
@@ -227,12 +239,16 @@ Scenario: A host-provided file-audio transcript reaches the first Guardian revie
 -- request 7 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+01:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

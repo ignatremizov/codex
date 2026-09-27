@@ -402,7 +402,8 @@ async fn apply_patch_shell_heredoc_preserves_crlf_by_default() -> Result<()> {
 async fn apply_patch_cli_uses_codex_self_exe_with_linux_sandbox_helper_alias() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let harness = apply_patch_harness().await?;
+    // The local launcher uses the alias. The remote container invokes its own codex binary.
+    let harness = Box::pin(TestCodexHarness::with_builder(test_codex())).await?;
     let codex_linux_sandbox_exe = harness
         .test()
         .config
@@ -2351,18 +2352,14 @@ async fn apply_patch_turn_diff_tracks_local_and_remote_environment_paths() -> Re
     let mut builder = test_codex();
     let test = builder.build_with_remote_and_local_env(&server).await?;
     let file_name = "shared-turn-diff.txt";
-    // The executor already owns its cwd and removes it on unwinding. Give the local
-    // side a TempDir owner for the same pathname on its own filesystem.
-    let shared_cwd = test.executor_environment().cwd().clone();
-    let local_cwd = tempfile::Builder::new()
-        .prefix(shared_cwd.file_name().expect("executor cwd needs a name"))
-        .rand_bytes(0)
-        .tempdir_in(shared_cwd.parent().expect("executor cwd needs a parent"))?;
-    let shared_cwd_uri = PathUri::from_abs_path(&shared_cwd);
-    fs::create_dir(local_cwd.path().join(".git"))?;
+    // Both fixtures own their workspaces. CI can mount the same /tmp on the
+    // host and executor, so use separate directories with the same relative file name.
+    let local_cwd = AbsolutePathBuf::try_from(test.cwd.path().to_path_buf())?;
+    let remote_cwd_uri = PathUri::from_abs_path(test.executor_environment().cwd());
+    fs::create_dir(local_cwd.join(".git"))?;
     test.fs()
         .create_directory(
-            &shared_cwd_uri.join(".git")?,
+            &remote_cwd_uri.join(".git")?,
             CreateDirectoryOptions {
                 recursive: true,
                 follow_symlinks: true,
@@ -2402,12 +2399,12 @@ async fn apply_patch_turn_diff_tracks_local_and_remote_environment_paths() -> Re
     let (sandbox_policy, permission_profile) =
         turn_permission_fields(PermissionProfile::Disabled, test.config.cwd.as_path());
     let environments = vec![
-        local(shared_cwd.clone()),
+        local(local_cwd.clone()),
         TurnEnvironmentSelection {
             selected_capability_roots: Default::default(),
             environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
-            cwd: PathUri::from_abs_path(&shared_cwd),
-            workspace_roots: vec![PathUri::from_abs_path(&shared_cwd)],
+            cwd: remote_cwd_uri.clone(),
+            workspace_roots: vec![remote_cwd_uri.clone()],
             config: EnvironmentConfigState::FromThread,
         },
     ];
@@ -2452,11 +2449,11 @@ async fn apply_patch_turn_diff_tracks_local_and_remote_environment_paths() -> Re
     })
     .await;
 
-    assert_eq!(fs::read_to_string(shared_cwd.join(file_name))?, "local\n");
+    assert_eq!(fs::read_to_string(local_cwd.join(file_name))?, "local\n");
     assert_eq!(
         test.fs()
             .read_file_text(
-                &PathUri::from_host_native_path(shared_cwd.join(file_name))?,
+                &remote_cwd_uri.join(file_name)?,
                 Default::default(),
                 /*sandbox*/ None,
             )

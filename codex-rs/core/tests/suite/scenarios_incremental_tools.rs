@@ -42,6 +42,7 @@ use test_case::test_case;
 
 use super::super::rmcp_client::remote_aware_environment_id;
 use super::super::rmcp_client::remote_aware_stdio_server_bin;
+use super::super::rmcp_client::remote_aware_stdio_server_cwd;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
@@ -52,9 +53,13 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
+    let cwd = remote_aware_stdio_server_cwd().map_or_else(
+        || json!(std::path::Path::new(&command).parent()),
+        |cwd| json!(cwd),
+    );
     let deferred: McpServerConfig = serde_json::from_value(json!({
         "command": command,
-        "cwd": std::path::Path::new(&command).parent(),
+        "cwd": cwd,
         "environment_id": remote_aware_environment_id(),
         "enabled_tools": ["echo"],
         "required": true,
@@ -500,10 +505,14 @@ async fn tool_removal_appends_a_standalone_notice_without_rewriting_history(
     let server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
     let environment_id = remote_aware_environment_id();
+    let cwd = remote_aware_stdio_server_cwd().map_or_else(
+        || json!(std::path::Path::new(&command).parent()),
+        |cwd| json!(cwd),
+    );
     let server_config = |enabled_tools: &[&str], instructions: &str| {
         serde_json::from_value(json!({
             "command": command,
-            "cwd": std::path::Path::new(&command).parent(),
+            "cwd": cwd,
             "environment_id": environment_id,
             "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
             "enabled_tools": enabled_tools,

@@ -11,7 +11,6 @@ use core_test_support::managed_network_requirements_loader;
 use core_test_support::responses::ev_function_call;
 use core_test_support::skip_if_sandbox;
 use pretty_assertions::assert_eq;
-use pretty_assertions::assert_ne;
 
 #[test_case::test_case(Local, false, false, None; "builtin_providers")]
 #[test_case::test_case(ExecutorOnly, false, false, None; "executor_only_proxy")]
@@ -52,7 +51,14 @@ async fn remote_credential_masking_request_history(
     };
     const CALL_ID: &str = "print-credential";
     // Use our own native executor so only its environment contains the credential.
+    // Its protected login snapshot must not load the developer's startup files.
+    let executor_home = TempDir::new()?;
+    let executor_home_path = executor_home
+        .path()
+        .to_str()
+        .context("executor home path is not UTF-8")?;
     let mut executor_env = vec![
+        ("HOME", executor_home_path),
         (credential_env, credential),
         ("OPENAI_BASE_URL", "https://api.openai.com/v1"),
     ];
@@ -190,17 +196,33 @@ credential_masking = true
     let output = requests[1]
         .function_call_output_text(CALL_ID)
         .context("model follow-up should include the executor output")?;
-    assert!(output.contains("Process exited with code 0"), "{output}");
+    assert!(
+        output.contains("Process exited with code 0"),
+        "expected the credential fixture command to exit successfully",
+    );
     if !expect_masking {
-        assert!(output.ends_with("Output:\nunmasked fallback"), "{output}");
+        assert!(
+            output.ends_with("Output:\nunmasked fallback"),
+            "expected the command to confirm the unmasked fallback",
+        );
         return Ok(());
     }
     let (_, placeholder) = output
         .split_once("Output:\n")
         .context("executor output should contain a credential placeholder")?;
-    assert!(placeholder.starts_with(prefix));
+    assert!(
+        placeholder.starts_with(prefix),
+        "expected the credential placeholder at the start of the command output \
+         ({} bytes across {} lines, expected prefix present: {})",
+        placeholder.len(),
+        placeholder.lines().count(),
+        placeholder.contains(prefix),
+    );
     assert_eq!(placeholder.len(), credential.len());
-    assert_ne!(placeholder, credential);
+    assert!(
+        placeholder != credential,
+        "the credential placeholder must differ from the original credential",
+    );
 
     // Share the full-history snapshots after normalizing the provider-specific variable name.
     let mut snapshot = context_snapshot::format_request_history_snapshot(

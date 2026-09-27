@@ -923,7 +923,21 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
     app.select_agents_overview_thread(&mut tui, &mut server, startup)
         .await?;
     assert_eq!(app.chat_widget.thread_id(), Some(startup));
-    app.chat_widget.set_model("gpt-local-choice");
+    let chosen_model = "gpt-5.6-sol";
+    Box::pin(app.handle_event(
+        &mut tui,
+        &mut server,
+        AppEvent::UpdateModel(chosen_model.into()),
+    ))
+    .await?;
+    assert_eq!(
+        server
+            .thread_read(startup, /*include_turns*/ false)
+            .await?
+            .model
+            .as_deref(),
+        Some(chosen_model)
+    );
     app.start_fresh_session(
         &mut tui,
         &mut server,
@@ -933,6 +947,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
     )
     .await;
     let first = app.chat_widget.thread_id().unwrap();
+    assert_ne!(first, startup);
     server
         .thread_set_name(first, "Blank session".into())
         .await?;
@@ -940,9 +955,39 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
     app.new_agents_overview_session(&mut tui, &mut server, /*cwd*/ None)
         .await?;
     let other = app.chat_widget.thread_id().unwrap();
+    assert_ne!(other, first);
+    assert_ne!(other, startup);
+    assert_eq!(
+        server
+            .thread_read(startup, /*include_turns*/ false)
+            .await?
+            .model
+            .as_deref(),
+        Some(chosen_model),
+        "the live backend retained the startup task's model"
+    );
     app.select_agents_overview_thread(&mut tui, &mut server, startup)
         .await?;
-    assert_eq!(app.chat_widget.current_model(), "gpt-local-choice");
+    if app.chat_widget.thread_id() != Some(startup) {
+        let messages = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| {
+            if let AppEvent::InsertHistoryCell(cell) = event {
+                Some(lines_to_single_string(&cell.display_lines(/*width*/ 160)))
+            } else {
+                None
+            }
+        });
+        color_eyre::eyre::bail!(
+            "opening startup task {startup} left {:?} selected. History: {:?}. Reads: {:?}. Pages: {:?}. Resumes: {:?}. Pending permissions: {:?}",
+            app.chat_widget.thread_id(),
+            messages.collect::<Vec<_>>(),
+            recorded_params(&requests, "thread/read"),
+            recorded_params(&requests, "thread/turns/list"),
+            recorded_params(&requests, "thread/resume"),
+            app.pending_server_profiles.keys().collect::<Vec<_>>(),
+        );
+    }
+    assert!(recorded_params(&requests, "thread/resume").is_empty());
+    assert_eq!(app.chat_widget.current_model(), chosen_model);
     app.select_agents_overview_thread(&mut tui, &mut server, first)
         .await?;
     assert_eq!(app.chat_widget.thread_id(), Some(first));

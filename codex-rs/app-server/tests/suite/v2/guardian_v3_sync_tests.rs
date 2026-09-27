@@ -11,6 +11,8 @@ use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadInjectItemsParams;
 use codex_app_server_protocol::ThreadInjectItemsResponse;
 use codex_exec_server::ReadFileOptions;
+use codex_message_board::Page;
+use codex_message_board::PostPreview;
 use codex_models_manager::model_info::model_info_from_slug;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::context_snapshot;
@@ -853,6 +855,63 @@ async fn send_recorded_review(
     .await
 }
 
+fn assert_recorded_routing_sources(
+    request: &responses::ResponsesRequest,
+    owner: &str,
+    injected: &[Value],
+) -> Vec<Value> {
+    assert!(expects_field(request, "routes"));
+    assert_eq!(
+        request.header("x-codex-parent-thread-id").as_deref(),
+        Some(owner),
+    );
+    let input = routing_input(&request.body_json());
+    let sources = input["sources"].as_array().expect("housekeeper sources");
+    assert_eq!(sources.len(), injected.len());
+    for (source, expected) in sources.iter().zip(injected) {
+        let original = &source["original"];
+        assert_eq!(original["type"], "response_item");
+        if expected["role"] == "user" {
+            assert!(
+                original["metadata"]["user_input_order"].is_u64(),
+                "user evidence must retain its host acceptance order"
+            );
+        }
+        let mut payload = original["payload"].clone();
+        let fields = payload.as_object_mut().expect("original payload");
+        fields.remove("id");
+        fields.remove("internal_chat_message_metadata_passthrough");
+        assert_eq!(&payload, expected);
+    }
+    sources.clone()
+}
+
+fn assert_recorded_board_sources(
+    request: &responses::ResponsesRequest,
+    call_id: &str,
+    expected: &[Value],
+) -> Result<Vec<PostPreview>> {
+    let output = request
+        .function_call_output_text(call_id)
+        .expect("board search output");
+    let page: Page<PostPreview> = serde_json::from_str(&output)?;
+    assert_eq!(page.next_cursor, None);
+    // Board search returns the newest post first. Each routed original starts a
+    // board discussion; this thread ID is not a Codex session or reviewer ID.
+    let mut sources = Vec::new();
+    for post in page.results.iter().rev() {
+        assert_eq!(post.metadata.author.as_str(), "/root");
+        assert_eq!(post.metadata.channel_name, "release");
+        assert_eq!(post.metadata.thread_id, post.metadata.message_id);
+        assert!(!post.truncated, "fixture should expose complete evidence");
+        sources.push(serde_json::from_str::<Value>(&post.text_preview)?);
+    }
+    // The full envelope, including its ordinal and authority metadata, must
+    // survive the board round trip unchanged.
+    assert_eq!(sources.as_slice(), expected);
+    Ok(page.results)
+}
+
 #[test_case(ReviewCase::V3; "reviews_sequential_batches_without_execution")]
 #[test_case(ReviewCase::LegacyHistory; "unsupported_history_is_an_error")]
 #[test_case(ReviewCase::EphemeralV3; "ephemeral_thread_is_an_error")]
@@ -973,7 +1032,9 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
             .await?;
         let _: Value = app.read_response(resume).await?;
     }
-    let review = send_recorded_review(&mut app, &thread.id, vec![instruction], &first_call).await?;
+    let first_items = vec![instruction];
+    let review =
+        send_recorded_review(&mut app, &thread.id, first_items.clone(), &first_call).await?;
     if routing_timeout {
         let error = timeout(
             TIMEOUT,
@@ -1055,11 +1116,15 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
         assert_eq!(result["callId"], "release-1");
         assert_eq!(result["assessment"]["outcome"], "allow");
         let calls = requests.requests();
-        let verdict = calls.last().expect("verdict");
-        let evidence = verdict
-            .function_call_output_text("find-release")
-            .expect("board search");
-        assert!(evidence.contains(user), "{evidence}");
+        let [routing, search, verdict] = calls.as_slice() else {
+            panic!("expected initial routing request followed by a board search and verdict");
+        };
+        assert!(expects_field(search, "outcome"));
+        assert!(expects_field(verdict, "outcome"));
+        let mut expected_sources =
+            assert_recorded_routing_sources(routing, &thread.id, &first_items);
+        let first_posts =
+            assert_recorded_board_sources(verdict, "find-release", &expected_sources)?;
 
         let next_user = "Update the release candidate.";
         let next_command = "echo updated > candidate.txt";
@@ -1069,18 +1134,43 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
             "call_id": "release-1",
             "output": "The recorded write succeeded.",
         });
-        let review = send_recorded_review(
-            &mut app,
-            &thread.id,
-            vec![first_call, output, instruction],
-            &next_call,
-        )
-        .await?;
+        let next_items = vec![first_call, output, instruction];
+        let review =
+            send_recorded_review(&mut app, &thread.id, next_items.clone(), &next_call).await?;
         let result: Value = app.read_response(review).await?;
         assert_eq!(result["callId"], "release-2");
         assert_eq!(result["assessment"]["outcome"], "allow");
 
         let all_calls = requests.requests();
+        let [routing, search, followup] = &all_calls[calls.len()..] else {
+            panic!("expected one new routing request followed by a board search and verdict");
+        };
+        expected_sources.extend(assert_recorded_routing_sources(
+            routing,
+            &thread.id,
+            &next_items,
+        ));
+        assert!(expects_field(search, "outcome"));
+        assert!(expects_field(followup, "outcome"));
+        let followup_posts =
+            assert_recorded_board_sources(followup, "find-release-followup", &expected_sources)?;
+        assert_eq!(followup_posts.last(), first_posts.first());
+        let first_body = verdict.body_json();
+        let reviewer = first_body["client_metadata"]["thread_id"]
+            .as_str()
+            .expect("first reviewer thread");
+        assert_ne!(reviewer, thread.id.as_str());
+        assert_eq!(
+            followup.body_json()["client_metadata"]["thread_id"],
+            reviewer,
+        );
+        assert!(
+            followup
+                .message_input_texts("user")
+                .iter()
+                .any(|text| text.contains(next_command))
+        );
+
         let env = app.auto_env()?;
         let selection = env.selection();
         let cwd = selection.cwd.inferred_native_path_string();
@@ -1098,44 +1188,6 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
                 &entries,
                 &ContextSnapshotOptions::default().rewrite_known_segments(),
             )
-        );
-        let [routing, search, followup] = &all_calls[calls.len()..] else {
-            panic!("expected one new routing request followed by a board search and verdict");
-        };
-        assert!(expects_field(routing, "routes"));
-        let routing = routing_input(&routing.body_json());
-        let sources = routing["sources"].as_array().expect("housekeeper sources");
-        let [recorded_call, recorded_output, instruction] = sources.as_slice() else {
-            panic!("expected only originals from the second batch: {sources:?}");
-        };
-        assert_eq!(recorded_call["original"]["payload"]["call_id"], "release-1");
-        let recorded_output = &recorded_output["original"]["payload"];
-        assert_eq!(recorded_output["type"], "function_call_output");
-        assert_eq!(recorded_output["call_id"], "release-1");
-        assert_eq!(
-            instruction["original"]["payload"]["content"][0]["text"],
-            next_user,
-        );
-        assert!(expects_field(search, "outcome"));
-        assert!(expects_field(followup, "outcome"));
-        let evidence = followup
-            .function_call_output_text("find-release-followup")
-            .expect("followup board search");
-        assert!(evidence.contains(user), "{evidence}");
-        assert!(evidence.contains(next_user), "{evidence}");
-        assert_eq!(
-            followup.body_json()["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("followup reviewer thread"),
-            verdict.body_json()["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("first reviewer thread"),
-        );
-        assert!(
-            followup
-                .message_input_texts("user")
-                .iter()
-                .any(|text| text.contains(next_command))
         );
     }
     let env = app.auto_env()?;

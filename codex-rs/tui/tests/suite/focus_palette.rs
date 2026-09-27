@@ -508,6 +508,7 @@ impl PtyCodex {
             command.env("VISUAL", editor);
         }
         let child = command
+            .current_dir(repo_root)
             .args(extra_args)
             .arg("-C")
             .arg(repo_root)
@@ -702,7 +703,10 @@ impl PtyCodex {
                 return Ok(());
             }
             if let Some(status) = self.child.try_wait()? {
-                bail!("Codex exited while waiting for {text:?} ({status})");
+                bail!(
+                    "Codex exited while waiting for {text:?} ({status}); screen:\n{}",
+                    self.screen_contents()
+                );
             }
         }
         bail!("missing {text:?}; screen:\n{}", self.screen_contents())

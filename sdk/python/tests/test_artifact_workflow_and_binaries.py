@@ -948,6 +948,11 @@ def test_stage_runtime_release_rejects_incomplete_package_layout(
 def test_stage_runtime_directory_matches_archive(tmp_path: Path) -> None:
     script = _load_update_script_module()
     package_dir = _write_fake_codex_package(tmp_path / "codex-package", script)
+    # Use deterministic fixture permissions regardless of the test runner's umask.
+    # The tar data filter deliberately strips group/world write bits.
+    for path in package_dir.rglob("*"):
+        if path.is_file():
+            path.chmod(0o644)
     (package_dir / "bin" / script.runtime_binary_name()).chmod(0o755)
     package_archive = tmp_path / "codex-package.tar.gz"
     _write_package_archive(package_dir, package_archive)

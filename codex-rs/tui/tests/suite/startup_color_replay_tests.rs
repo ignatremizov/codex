@@ -60,12 +60,14 @@ async fn startup_color_reply_consumed_inside_paste_does_not_delay_escape() -> Re
     let escape_deadline = Instant::now() + Duration::from_millis(/*millis*/ 250);
     while terminal.screen_contains("reverse-i-search:") {
         terminal.ensure_running()?;
-        terminal.read_output(Duration::from_millis(/*millis*/ 5))?;
+        // Check the redraw from the last bounded poll before reporting a timeout.
+        let remaining = escape_deadline.saturating_duration_since(Instant::now());
         ensure!(
-            Instant::now() < escape_deadline,
+            !remaining.is_zero(),
             "consumed color replies delayed Escape: {}",
             terminal.screen_contents(),
         );
+        terminal.read_output(remaining.min(Duration::from_millis(/*millis*/ 5)))?;
     }
     ensure!(
         terminal.screen_contains("paste-kept"),
@@ -76,16 +78,24 @@ async fn startup_color_reply_consumed_inside_paste_does_not_delay_escape() -> Re
 }
 
 async fn prepare_consumed_color_paste() -> Result<(PtyCodex, Instant)> {
-    let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
     let home = tempfile::tempdir()?;
-    prepare_timed_startup(home.path(), &repo_root).await?;
+    // Keep checkout discovery and welcome repainting out of the color reply window.
+    let workspace = home.path().canonicalize()?.join("workspace");
+    std::fs::create_dir(&workspace)?;
+    prepare_timed_startup(home.path(), &workspace).await?;
     let mut terminal = PtyCodex::start_binary(
         &codex,
-        &repo_root,
+        &workspace,
         home,
-        &["--no-daemon", "-c", "check_for_update_on_startup=false"],
+        &[
+            "--no-daemon",
+            "-c",
+            "check_for_update_on_startup=false",
+            "-c",
+            "tui.animations=false",
+        ],
         /*editor*/ None,
     )?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;

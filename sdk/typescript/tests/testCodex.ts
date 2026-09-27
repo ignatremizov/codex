@@ -24,6 +24,8 @@ export type TestClient = {
 export function createMockClient(url: string): TestClient {
   return createTestClient({
     config: {
+      // Keep mocked event streams independent of instructions in the checkout.
+      project_doc_max_bytes: 0,
       model_provider: "mock",
       model_providers: {
         mock: {

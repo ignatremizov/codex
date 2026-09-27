@@ -45,6 +45,7 @@ async fn resume_lists_all_providers_and_fork_keeps_provider_filter() -> Result<(
             }
             let (mut daemon, remote_endpoint) = super::unix_daemon::start(
                 home.path(),
+                &cwd,
                 &["-c", "model_provider=\"server-provider\""],
             )
             .await?;
