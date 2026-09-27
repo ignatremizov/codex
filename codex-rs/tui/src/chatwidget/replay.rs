@@ -398,7 +398,7 @@ impl ChatWidget {
                 if !from_replay && let Some(seen) = &mut self.transcript.replayed_cloud_text {
                     seen.entry(turn_id.clone())
                         .or_default()
-                        .insert(id, (true, 0));
+                        .insert(id.clone(), (true, 0));
                 }
                 let held = !from_replay && self.input_queue.recovered_answers;
                 if let Some(replies) = crate::async_question_reply::parse_input(&content) {

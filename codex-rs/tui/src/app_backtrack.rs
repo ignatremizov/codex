@@ -958,6 +958,10 @@ mod tests {
                 .items
                 .push(ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
                     id: "last".into(),
+                    summary: None,
+                    message: None,
+                    decode_error: None,
+                    available_skills: Vec::new(),
                 }));
         }
         let mut expected = turns[..3].to_vec();

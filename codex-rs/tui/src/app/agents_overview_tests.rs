@@ -3186,7 +3186,7 @@ async fn resume_round_trip_drains_buffered_completion_without_sending_on_other_t
 }
 
 #[tokio::test]
-async fn resume_round_trip_keeps_buffered_esc_retry_on_original_thread() -> Result<()> {
+async fn resume_round_trip_keeps_unconfirmed_steer_on_original_thread_after_esc() -> Result<()> {
     check_resume_round_trip(ResumeRoundTrip::BufferInterruption).await
 }
 
@@ -3314,15 +3314,8 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
                     .len(),
                 1
             );
-            tokio::time::timeout(
-                Duration::from_secs(/*secs*/ 5),
-                responses_server.wait_for_request_count(requests_before_return),
-            )
-            .await?;
-            assert_eq!(
-                responses_server.requests().await.len(),
-                requests_before_return
-            );
+            // An admitted steer is sampled after the held model response ends.
+            assert_eq!(responses_server.requests().await.len(), 1);
             let status = if interrupted {
                 let turn_id = app
                     .chat_widget
@@ -3464,16 +3457,16 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
                 .len(),
             1
         );
-        tokio::time::timeout(
-            Duration::from_secs(/*secs*/ 5),
-            responses_server.wait_for_request_count(/*count*/ 2),
-        )
-        .await?;
         // A is unsubscribed now. Leave the completion out of the TUI event queue so
         // resuming must discover it from the server's thread history.
         release.send(()).unwrap();
         wait_for_turn_status(&mut server, outgoing, TurnStatus::Completed).await?;
     }
+    let interrupted_steer_id = interrupted.then(|| {
+        app.agents_overview.input_states[&targets[0].thread_id].pending_steers[0]
+            .client_id
+            .clone()
+    });
     assert_eq!(
         responses_server.requests().await.len(),
         requests_before_return
@@ -3499,29 +3492,30 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
         }
     }
     let follow_up = format!("Follow-up for {}", targets[0].thread_id);
-    let expected_text = if interrupted {
-        steer_text.to_string()
-    } else {
-        follow_up.clone()
-    };
-    assert_eq!(
-        submitted,
-        vec![vec![codex_app_server_protocol::UserInput::Text {
-            text: expected_text,
-            text_elements: Vec::new(),
-        }]]
-    );
-    tokio::time::timeout(
-        Duration::from_secs(/*secs*/ 5),
-        responses_server.wait_for_request_count(requests_before_return + 1),
-    )
-    .await?;
-    assert_eq!(
-        responses_server.requests().await.len(),
-        requests_before_return + 1
-    );
-    if interrupted {
+    if let Some(client_id) = interrupted_steer_id {
+        assert!(submitted.is_empty(), "ambiguous admission must remain held");
+        assert_eq!(responses_server.requests().await.len(), 1);
         assert_eq!(app.chat_widget.queued_user_message_texts(), [follow_up]);
+        let input = app.chat_widget.capture_thread_input_state().unwrap();
+        assert_eq!(input.pending_steers.len(), 1);
+        assert_eq!(input.pending_steers[0].client_id, client_id);
+    } else {
+        assert_eq!(
+            submitted,
+            vec![vec![codex_app_server_protocol::UserInput::Text {
+                text: follow_up,
+                text_elements: Vec::new(),
+            }]]
+        );
+        tokio::time::timeout(
+            Duration::from_secs(/*secs*/ 5),
+            responses_server.wait_for_request_count(requests_before_return + 1),
+        )
+        .await?;
+        assert_eq!(
+            responses_server.requests().await.len(),
+            requests_before_return + 1
+        );
     }
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),

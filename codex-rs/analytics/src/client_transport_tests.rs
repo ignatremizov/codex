@@ -78,6 +78,8 @@ fn compaction_fact() -> CodexCompactionEvent {
         active_context_tokens_before: 120_000,
         active_context_tokens_after: 18_000,
         retained_image_count: None,
+        omitted_image_count: None,
+        omitted_inline_media_bytes: None,
         compaction_summary_tokens: None,
         cached_input_tokens: None,
         cache_write_input_tokens: None,

@@ -570,6 +570,9 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
         entry(ThreadItemPayload::AgentMessage {
             id: id.into(),
             text: format!("[{id}](./{id}.md)"),
+            inter_agent_source: None,
+            attribution: None,
+            input: None,
             phase: Some(MessagePhase::Commentary),
             memory_citation: None,
             moderation: None,

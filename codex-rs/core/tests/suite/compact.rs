@@ -1794,7 +1794,8 @@ async fn foreground_compaction_only_installs_and_bills_after_its_post_hook() -> 
                 },
                 "mcp_servers": { "observer": {
                     "url": url,
-                    "environment_id": super::rmcp_client::remote_aware_environment_id()
+                    // The loopback server runs on the test host, even when tools run remotely.
+                    "environment_id": codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID
                 } }
             });
             fs::write(home.join("config.toml"), toml::to_string(&config).unwrap()).unwrap();

@@ -472,16 +472,16 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
     .await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
-    let cursor = server.begin_older_history_page(id).expect("older page");
-    let page = server
-        .thread_items_page(
-            id,
-            /*turn_id*/ None,
-            Some(cursor.clone()),
-            /*limit*/ 100,
-        )
-        .await?;
-    app.handle_older_history_page(&mut tui, &mut server, id, &cursor, Ok(page))
+    let load = server.begin_older_history_page(id).expect("older page");
+    let request = load.request.clone();
+    let turns = app.thread_event_channels[&id]
+        .store
+        .lock()
+        .await
+        .turns
+        .clone();
+    let page = load.fetch(turns).await?;
+    app.handle_older_history_page(&mut tui, &mut server, id, &request, Ok(page))
         .await?;
     for (item_id, text) in [
         ("a", "Earlier final answer"),

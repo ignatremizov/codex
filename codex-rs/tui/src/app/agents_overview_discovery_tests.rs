@@ -221,6 +221,9 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
         vec![ThreadItemPayload::AgentMessage {
             moderation: None,
             id: "saved-reply".into(),
+            inter_agent_source: None,
+            attribution: None,
+            input: None,
             text: saved_reply.into(),
             phase: None,
             memory_citation: None,

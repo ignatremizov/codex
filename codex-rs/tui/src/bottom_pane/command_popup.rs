@@ -100,7 +100,12 @@ impl CommandPopup {
             frequencies.insert(primary.command().to_owned(), count);
         }
         self.commands.sort_by_key(|item| {
-            Reverse(frequencies.get(item.command()).copied().unwrap_or_default())
+            Reverse(
+                frequencies
+                    .get(item.command().as_ref())
+                    .copied()
+                    .unwrap_or_default(),
+            )
         });
         self
     }
@@ -205,7 +210,7 @@ impl CommandPopup {
         let filter_chars = filter.chars().count();
         let mut prefix = Vec::new();
         for command in &self.commands {
-            let matches = match match_command_name(command.command(), &filter_lower) {
+            let matches = match match_command_name(command.command().as_ref(), &filter_lower) {
                 Some(CommandMatch::Exact) => &mut out,
                 Some(CommandMatch::Prefix) => &mut prefix,
                 None => continue,

@@ -54,6 +54,9 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            input: None,
+            attribution: None,
+            sub_agent_completion: None,
         };
         chat.on_agent_message_item_completed(item, turn, from_replay);
     };
@@ -84,6 +87,9 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                input: None,
+                attribution: None,
+                inter_agent_source: None,
             },
         ));
     local.replay_backend_thread_turns(

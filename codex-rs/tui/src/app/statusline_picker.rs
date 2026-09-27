@@ -3,7 +3,9 @@
 use super::*;
 use crate::backend_id::BackendId;
 use crate::bottom_pane::ColumnWidthMode;
+use crate::bottom_pane::SelectionItem;
 use crate::bottom_pane::SelectionKeyAction;
+use crate::bottom_pane::SelectionViewParams;
 use crate::config_update::format_config_error;
 use crate::statusline_provider::McpServerName;
 use crate::statusline_provider::ProviderId;

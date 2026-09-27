@@ -875,6 +875,7 @@ mod tests {
                     id: "wait-without-targets".to_string(),
                     tool: CollabAgentTool::Wait,
                     status,
+                    lifecycle: None,
                     sender_thread_id: sender_thread_id.to_string(),
                     receiver_thread_ids: Vec::new(),
                     prompt: None,

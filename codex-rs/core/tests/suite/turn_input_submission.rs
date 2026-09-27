@@ -913,6 +913,7 @@ async fn recovery_preserves_durable_turn_attribution(
     let barrier = Arc::new(RecoveryLifecycleBarrier::default());
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.turn_lifecycle_contributor(barrier.clone());
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let mut builder = test_codex().with_extensions(Arc::new(extensions.build()));
     let mut test = builder.build_with_auto_env(&server).await?;
     barrier.block_stop.store(
@@ -970,20 +971,24 @@ async fn recovery_preserves_durable_turn_attribution(
         initiating_agent_path: initiating_agent_path.clone(),
         ..Default::default()
     });
-    let turn_id = if matches!(pause, RecoveryPause::AfterLateCompletion) {
-        let TurnInputSubmission::Started { turn_id, .. } =
-            test.codex.start_or_steer_turn(request).await?
-        else {
-            panic!("expected a new turn while the previous stop hook is pending");
-        };
-        turn_id
-    } else {
-        let StartIfIdleSubmission::Started { turn_id, .. } =
-            test.codex.start_turn_if_idle(request).await?
-        else {
-            panic!("expected a new turn");
-        };
-        turn_id
+    if matches!(pause, RecoveryPause::AfterLateCompletion) {
+        assert_eq!(
+            test.codex.start_turn_if_idle(request.clone()).await?,
+            StartIfIdleSubmission::NotSubmitted {
+                reason: NotSubmittedReason::NotIdle,
+            },
+        );
+        barrier.release_stop.notify_one();
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(event) if event.turn_id == previous_turn_id)
+        })
+        .await;
+        ThreadIdle::wait(&test.codex).await;
+    }
+    let StartIfIdleSubmission::Started { turn_id, .. } =
+        test.codex.start_turn_if_idle(request).await?
+    else {
+        panic!("expected a new turn");
     };
     timeout(Duration::from_secs(/*secs*/ 10), async {
         if matches!(pause, RecoveryPause::BeforeContext) {
@@ -993,13 +998,6 @@ async fn recovery_preserves_durable_turn_attribution(
         }
     })
     .await?;
-    if matches!(pause, RecoveryPause::AfterLateCompletion) {
-        barrier.release_stop.notify_one();
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::TurnComplete(event) if event.turn_id == previous_turn_id)
-        })
-        .await;
-    }
     let thread_settings = test.codex.restorable_thread_settings().await;
     if let Some(url) = test.executor_environment().exec_server_url() {
         builder = builder.with_exec_server_url(url);

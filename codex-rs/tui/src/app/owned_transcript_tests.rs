@@ -2468,11 +2468,14 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
     crate::chatwidget::tests::helpers::set_active_cell(
         &mut app.chat_widget,
         Box::new(crate::exec_cell::new_active_exec_command(
-            "hover".into(),
-            vec!["printf sample".into()],
-            Vec::new(),
-            codex_app_server_protocol::CommandExecutionSource::Agent,
-            /*interaction_input*/ None,
+            crate::exec_cell::ActiveExecCall {
+                call_id: "hover".into(),
+                command: vec!["printf sample".into()],
+                parsed: Vec::new(),
+                source: codex_app_server_protocol::CommandExecutionSource::Agent,
+                user_shell_response_handling: None,
+                interaction_input: None,
+            },
             /*animations_enabled*/ false,
         )),
     );
