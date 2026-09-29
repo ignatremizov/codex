@@ -43,14 +43,12 @@ Scenario: Astra uses the catalog question schema to ask who a launch update is f
 09:tool_search_output
 -- request 3 (request) --
 10:function_call/message_user.request_user_input_async:{"questions":[{"options":["Internal team","Customers"],"title":"Who should receive the launch update?"}]}
-11:function_call_output:{"accepted":true}
+11:function_call_output:{"accepted":true,"question_refs":["q1"]}
 -- request 4 (request) --
 12:message/assistant:
     I drafted a short launch update.
 13:message/user:
-    <send_user_message_question_reply>
-    [{"answer":"Customers","question":"Who should receive the launch update?","questionItemId":"[\\"request_user_input_async\\",\\"audience-question\\",0]"}]
-    </send_user_message_question_reply>
+    q1: Customers
 -- request 5 (request) --
 14:message/assistant:
     Here is the launch update for customers.

@@ -1470,10 +1470,15 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
         _ => None,
     })
     .await;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::ItemCompleted(event)
-            if matches!(&event.item, TurnItem::AgentMessage(message)
-                if message.delivery == Some(AgentMessageDelivery::Async)))
+    let question_batch_id = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ItemCompleted(event)
+            if let TurnItem::AgentMessage(message) = &event.item
+                && message.delivery == Some(AgentMessageDelivery::Async)
+                && message.questions.is_some() =>
+        {
+            Some(message.id.clone())
+        }
+        _ => None,
     })
     .await;
     tokio::time::timeout(
@@ -1487,7 +1492,7 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
     })
     .await;
 
-    let question_id = json!(["request_user_input_async", "audience-question", 0]).to_string();
+    let question_id = json!(["request_user_input_async", question_batch_id, 0]).to_string();
     let answer = AnsweredQuestion::new(&question_id, question, "Customers")
         .render()
         .expect_text();
