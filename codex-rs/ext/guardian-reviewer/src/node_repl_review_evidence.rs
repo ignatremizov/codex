@@ -253,22 +253,64 @@ impl NodeReplReviewEvidence {
         state.responses.push_back(Arc::new(response));
     }
 
-    pub fn snapshot_since(&self, reviewed_sequence: u64) -> Option<NodeReplReviewEvidenceSnapshot> {
+    /// Captures new evidence and, in multimodal reviews, previous inline screenshots.
+    /// First-step admission deduplicates screenshots against the post-compaction history.
+    pub fn snapshot_since(
+        &self,
+        reviewed_sequence: u64,
+        evidence_mode: NodeReplReviewEvidenceMode,
+    ) -> Option<NodeReplReviewEvidenceSnapshot> {
         let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.next_sequence <= reviewed_sequence {
-            return None;
-        }
-
         let mut responses = state
             .code_mode
             .responses
             .iter()
             .chain(&state.direct.responses)
-            .filter(|response| response.sequence > reviewed_sequence)
-            .cloned()
+            .filter_map(|response| {
+                if response.sequence > reviewed_sequence {
+                    return Some(Arc::clone(response));
+                }
+                // Compaction can remove screenshots while retaining the text that
+                // advanced the delivery cursor. Offer inline image candidates with
+                // original provenance, never already admitted text. Final input
+                // selection decides which images are missing after compaction.
+                if evidence_mode != NodeReplReviewEvidenceMode::Multimodal {
+                    return None;
+                }
+                let items = response
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        matches!(
+                            item,
+                            Image {
+                                image: ImageReference::Inline { .. },
+                                ..
+                            }
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!items.is_empty()).then(|| {
+                    Arc::new(NodeReplResponse {
+                        sequence: response.sequence,
+                        provenance: response.provenance.clone(),
+                        items,
+                    })
+                })
+            })
             .collect::<Vec<_>>();
+        if state.next_sequence <= reviewed_sequence && responses.is_empty() {
+            return None;
+        }
         responses.sort_unstable_by_key(|response| response.sequence);
-        let retained_since_review = u64::try_from(responses.len()).unwrap_or(u64::MAX);
+        let retained_since_review = u64::try_from(
+            responses
+                .iter()
+                .filter(|response| response.sequence > reviewed_sequence)
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
 
         Some(NodeReplReviewEvidenceSnapshot {
             omitted_responses: state

@@ -53,7 +53,10 @@ fn evidence_snapshots_keep_response_order_and_escape_closing_markers() {
     evidence.record("browser", "cell-2", "call-2", vec![closing_marker]);
 
     let first = evidence
-        .snapshot_since(/*reviewed_sequence*/ 0)
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
         .expect("completed responses should produce evidence");
     let body = first
         .context(NodeReplReviewEvidenceMode::TextOnly)
@@ -68,7 +71,10 @@ fn evidence_snapshots_keep_response_order_and_escape_closing_markers() {
     assert_eq!(inputs.len(), 1);
 
     let delta = evidence
-        .snapshot_since(/*reviewed_sequence*/ 1)
+        .snapshot_since(
+            /*reviewed_sequence*/ 1,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
         .expect("newer responses should produce delta evidence");
     assert!(
         !delta
@@ -77,7 +83,14 @@ fn evidence_snapshots_keep_response_order_and_escape_closing_markers() {
             .expect_text()
             .contains("first")
     );
-    assert!(evidence.snapshot_since(/*reviewed_sequence*/ 2).is_none());
+    assert!(
+        evidence
+            .snapshot_since(
+                /*reviewed_sequence*/ 2,
+                NodeReplReviewEvidenceMode::TextOnly
+            )
+            .is_none()
+    );
 }
 
 #[test]
@@ -85,7 +98,10 @@ fn evidence_bounds_visible_text_and_marks_empty_completed_responses() {
     let evidence = NodeReplReviewEvidence::default();
     evidence.record("js", "cell", "empty", Vec::new());
     let empty = evidence
-        .snapshot_since(/*reviewed_sequence*/ 0)
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
         .expect("empty successful responses should produce evidence")
         .context(NodeReplReviewEvidenceMode::TextOnly)
         .render()
@@ -94,7 +110,10 @@ fn evidence_bounds_visible_text_and_marks_empty_completed_responses() {
     let snapshot = "page-middle".repeat(2_000);
     evidence.record("js", "cell", "snapshot", vec![text_input(&snapshot)]);
     let full = evidence
-        .snapshot_since(/*reviewed_sequence*/ 1)
+        .snapshot_since(
+            /*reviewed_sequence*/ 1,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
         .expect("large DOM snapshots should produce evidence")
         .context(NodeReplReviewEvidenceMode::TextOnly)
         .render()
@@ -108,7 +127,10 @@ fn evidence_bounds_visible_text_and_marks_empty_completed_responses() {
     );
 
     let oversized = evidence
-        .snapshot_since(/*reviewed_sequence*/ 0)
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
         .expect("completed responses should produce evidence");
     assert!(
         rendered_text(oversized.responses.last().unwrap().items.iter()).len()
@@ -135,7 +157,12 @@ fn evidence_preserves_tail_text_after_oversized_image_response() {
         text_input("FINAL IMPORTANT"),
     ];
     evidence.record("browser", "cell", "long", items);
-    let fragment = evidence.snapshot_since(/*reviewed_sequence*/ 0).unwrap();
+    let fragment = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
+        .unwrap();
     let inputs = fragment
         .context(NodeReplReviewEvidenceMode::Multimodal)
         .render_inputs();
@@ -169,7 +196,9 @@ fn direct_screenshots_keep_response_order_and_have_their_own_retention_budget() 
     evidence.record_direct_images("cua_repl.js", "second", vec![second.clone()]);
 
     let snapshot_items = |reviewed_sequence| {
-        let snapshot = evidence.snapshot_since(reviewed_sequence).unwrap();
+        let snapshot = evidence
+            .snapshot_since(reviewed_sequence, NodeReplReviewEvidenceMode::TextOnly)
+            .unwrap();
         let items = snapshot
             .responses
             .iter()
@@ -179,11 +208,26 @@ fn direct_screenshots_keep_response_order_and_have_their_own_retention_budget() 
         (items, snapshot.omitted_responses)
     };
     let (items, omitted_responses) = snapshot_items(/*reviewed_sequence*/ 0);
-    assert_eq!(items, vec![first, nested.clone(), second.clone()]);
+    assert_eq!(items, vec![first.clone(), nested.clone(), second.clone()]);
     assert_eq!(omitted_responses, 0);
     assert_eq!(
         snapshot_items(/*reviewed_sequence*/ 1).0,
-        vec![nested.clone(), second]
+        vec![nested.clone(), second.clone()]
+    );
+    let replay = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 3,
+            NodeReplReviewEvidenceMode::Multimodal,
+        )
+        .expect("retained screenshots in both channels remain replay candidates");
+    assert_eq!(replay.omitted_responses, 0);
+    assert_eq!(
+        replay
+            .responses
+            .iter()
+            .flat_map(|response| response.items.iter().cloned())
+            .collect::<Vec<_>>(),
+        vec![first, nested.clone(), second],
     );
 
     let image_bytes = NodeReplReviewEvidence::MAX_RETAINED_BYTES - RESPONSE_OVERHEAD_BYTES;
@@ -211,6 +255,82 @@ fn direct_screenshots_keep_response_order_and_have_their_own_retention_budget() 
 }
 
 #[test]
+fn missing_screenshots_replay_without_readmitting_old_text() {
+    let evidence = NodeReplReviewEvidence::default();
+    let image_url = "data:image/png;base64,retained-screenshot";
+    evidence.record(
+        "node_repl.js",
+        "cell-1",
+        "call-1",
+        vec![
+            text_input("already admitted before"),
+            image_input(image_url),
+            file_image_input("unavailable-file"),
+            text_input("already admitted after"),
+        ],
+    );
+    let snapshot = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 1,
+            NodeReplReviewEvidenceMode::Multimodal,
+        )
+        .expect("missing screenshot survives an unchanged text cursor");
+    assert_eq!((snapshot.sequence, snapshot.omitted_responses), (1, 0));
+    assert_eq!(
+        snapshot
+            .responses
+            .iter()
+            .map(|response| {
+                (
+                    response.sequence,
+                    response.provenance.as_str(),
+                    response.items.clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![(
+            1,
+            "tool=node_repl.js cell=cell-1 call=call-1",
+            vec![image_input(image_url)],
+        )],
+    );
+
+    evidence.record(
+        "cua_repl.js",
+        "cell-2",
+        "call-2",
+        vec![text_input("new evidence")],
+    );
+    let snapshot = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 1,
+            NodeReplReviewEvidenceMode::Multimodal,
+        )
+        .expect("replay and new evidence share the bounded snapshot");
+    assert_eq!((snapshot.sequence, snapshot.omitted_responses), (2, 0));
+    assert_eq!(
+        snapshot
+            .responses
+            .iter()
+            .map(|response| (response.sequence, response.items.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (1, vec![image_input(image_url)]),
+            (2, vec![text_input("new evidence")]),
+        ],
+    );
+    assert!(
+        evidence
+            .snapshot_since(
+                /*reviewed_sequence*/ 2,
+                NodeReplReviewEvidenceMode::TextOnly
+            )
+            .is_none(),
+        "retained reviewer images must not generate another evidence delta"
+    );
+}
+
+#[test]
 fn file_backed_images_are_retained_but_omitted_from_guardian_views() {
     let evidence = NodeReplReviewEvidence::default();
     let file_id = format!("file_{}", "x".repeat(4_096));
@@ -218,7 +338,12 @@ fn file_backed_images_are_retained_but_omitted_from_guardian_views() {
 
     evidence.record("browser", "cell", "file", items.clone());
 
-    let snapshot = evidence.snapshot_since(/*reviewed_sequence*/ 0).unwrap();
+    let snapshot = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
+        .unwrap();
     assert_eq!(snapshot.responses.len(), 1);
     assert_eq!(snapshot.responses[0].items, items);
     assert!(
@@ -257,7 +382,12 @@ fn evidence_evicts_complete_oldest_responses_and_rejects_oversized_items() {
     let image = image_input(&format!("data:image/png;base64,{}", "c".repeat(max)));
     let items = vec![text_input(&"oversized text".repeat(128)), image];
     evidence.record("js", "cell", "oversized", items);
-    let retained = evidence.snapshot_since(/*reviewed_sequence*/ 0).unwrap();
+    let retained = evidence
+        .snapshot_since(
+            /*reviewed_sequence*/ 0,
+            NodeReplReviewEvidenceMode::TextOnly,
+        )
+        .unwrap();
     let body = retained
         .context(NodeReplReviewEvidenceMode::TextOnly)
         .body()
@@ -273,6 +403,12 @@ fn evidence_evicts_complete_oldest_responses_and_rejects_oversized_items() {
             .all(|item| !matches!(item, UserInput::Image { .. }))
     }));
     assert!(body.contains("node_repl_responses=\"1\""));
+    assert!(
+        evidence
+            .snapshot_since(retained.sequence, NodeReplReviewEvidenceMode::Multimodal)
+            .is_none(),
+        "image replay must not resurrect evicted payloads"
+    );
 }
 
 #[test]
@@ -285,7 +421,12 @@ fn mixed_evidence_bounds_headers_and_empty_response_placeholders() {
             evidence.record(&provenance, &provenance, &provenance, items);
         }
 
-        let fragment = evidence.snapshot_since(/*reviewed_sequence*/ 0).unwrap();
+        let fragment = evidence
+            .snapshot_since(
+                /*reviewed_sequence*/ 0,
+                NodeReplReviewEvidenceMode::TextOnly,
+            )
+            .unwrap();
         let text = rendered_text(
             fragment
                 .context(NodeReplReviewEvidenceMode::Multimodal)

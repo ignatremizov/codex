@@ -140,7 +140,9 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
             .services
             .thread_extension_data
             .get::<NodeReplReviewEvidence>()
-            .and_then(|evidence| evidence.snapshot_since(reviewed_node_repl_evidence_sequence))
+            .and_then(|evidence| {
+                evidence.snapshot_since(reviewed_node_repl_evidence_sequence, evidence_mode)
+            })
     } else {
         None
     };

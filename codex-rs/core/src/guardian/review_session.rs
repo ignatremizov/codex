@@ -539,9 +539,7 @@ async fn run_review_on_session(
                 Some(had_prior_review_context(&prompt_mode));
             let prompt_items = prompt_builder::build_guardian_prompt_items(
                 params,
-                review_session,
-                &model_info,
-                &reviewer_history,
+                reviewer_history.annotated_items(),
                 history,
                 prompt_mode,
                 last_admitted_node_repl_response_sequence,
