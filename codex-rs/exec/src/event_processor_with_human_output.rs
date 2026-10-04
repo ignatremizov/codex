@@ -33,6 +33,7 @@ pub(crate) struct EventProcessorWithHumanOutput {
     yellow: Style,
     show_agent_reasoning: bool,
     show_raw_agent_reasoning: bool,
+    show_compact_summary: bool,
     last_message_path: Option<PathBuf>,
     final_message: Option<String>,
     final_message_rendered: bool,
@@ -60,6 +61,7 @@ impl EventProcessorWithHumanOutput {
             yellow: style(Style::new().yellow(), Style::new()),
             show_agent_reasoning: config.is_none_or(|config| !config.hide_agent_reasoning),
             show_raw_agent_reasoning: config.is_some_and(|config| config.show_raw_agent_reasoning),
+            show_compact_summary: config.is_none_or(|config| config.show_compact_summary),
             last_message_path,
             final_message: None,
             final_message_rendered: false,
@@ -221,12 +223,37 @@ impl EventProcessorWithHumanOutput {
                     item.query
                 ));
             }
-            ThreadItemPayload::ContextCompaction { .. } => {
-                self.output
-                    .stderr(format_args!("{}", "context compacted".style(self.dimmed)));
+            ThreadItemPayload::ContextCompaction {
+                summary, message, ..
+            } => {
+                let detail = [
+                    ("Compacted prompt", message.as_deref()),
+                    ("Compacted summary", summary.as_deref()),
+                ]
+                .into_iter()
+                .find_map(|(title, text)| {
+                    text.filter(|text| !text.trim().is_empty())
+                        .map(|text| (title, text))
+                });
+                if self.show_compact_summary && let Some((title, text)) = detail {
+                    let section = self.compaction_section(title, text);
+                    self.output.stderr(format_args!("{section}"));
+                } else {
+                    self.output
+                        .stderr(format_args!("{}", "context compacted".style(self.dimmed)));
+                }
             }
             _ => {}
         }
+    }
+
+    fn compaction_section(&self, title: &str, content: &str) -> String {
+        let mut section = title.style(self.bold).to_string();
+        for line in content.split('\n') {
+            section.push_str("\n  ");
+            section.push_str(line);
+        }
+        section
     }
 }
 
@@ -427,6 +454,7 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                 }
                 CodexStatus::Running
             }
+            ServerNotification::ContextCompacted(_) => CodexStatus::Running,
             ServerNotification::TurnStarted(_) => {
                 self.last_turn_diff.clear();
                 CodexStatus::Running

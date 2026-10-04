@@ -678,6 +678,21 @@ async fn runtime_config_uses_tui_raw_output_mode() {
 }
 
 #[tokio::test]
+async fn runtime_config_uses_compact_summary_default_and_explicit_override() -> anyhow::Result<()> {
+    let codex_home = tempdir()?;
+    for (toml, expected) in [
+        ("", true),
+        ("[tui]", true),
+        ("[tui]\nshow_compact_summary = true", true),
+        ("[tui]\nshow_compact_summary = false", false),
+    ] {
+        let config = load_base_toml(codex_home.abs(), toml).await?;
+        assert_eq!(config.show_compact_summary, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn tui_auto_recap_defaults_and_cli_overrides() -> anyhow::Result<()> {
     for (toml, override_value, expected) in [
         ("", None, false),
