@@ -5330,6 +5330,7 @@ impl Session {
                         metadata: CompactedHistoryMetadata {
                             input_goal_ids: Default::default(),
                             message: String::new(),
+                            compaction_summary_tokens: None,
                             window_number,
                             window_ids,
                             compaction_response_id: None,
@@ -5431,6 +5432,7 @@ impl Session {
                 guardian_history: guardian_checkpoint::guardian_history_checkpoint(&state),
                 retained_context: Some(state.history.retained_context().clone()),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
+                compaction_summary_tokens: metadata.compaction_summary_tokens,
                 window_number: Some(metadata.window_number),
                 first_window_id: Some(metadata.window_ids.first_window_id),
                 previous_window_id: metadata.window_ids.previous_window_id,
@@ -5998,6 +6000,7 @@ impl Session {
                     CompactedHistoryMetadata {
                         input_goal_ids,
                         message: String::new(),
+                        compaction_summary_tokens: None,
                         window_number,
                         window_ids,
                         compaction_response_id: None,
