@@ -1,6 +1,6 @@
 //! The main thread owns Guardian's evidence board. The housekeeper routes originals to
 //! topic channels. Each live reviewer owns its subscriptions and inbox in memory.
-//! Hosts invoke permanent-deletion cleanup only when Guardian V3 is enabled.
+//! Hosts invoke non-destructive deletion preflight only when Guardian V3 is enabled.
 
 #![recursion_limit = "256"]
 
@@ -77,13 +77,14 @@ pub fn local_board(sqlite: SqliteConfig, root: SessionId) -> LocalBoard {
     LocalBoard::new(sqlite, root).with_options(local_board_options())
 }
 
-/// Permanently deletes evidence boards owned by these main threads.
+/// Preflights shared evidence before deleting these main threads.
+/// Populated boards block deletion rather than discarding evidence.
 /// Hosts invoke this only when Guardian V3 is enabled.
 pub async fn delete_local_boards(
     sqlite: &SqliteConfig,
     roots: &[SessionId],
 ) -> codex_protocol::error::Result<()> {
-    codex_message_board::LocalAgentMessageBoard::delete_boards(
+    codex_message_board::LocalAgentMessageBoard::ensure_thread_deletion_preserves_boards(
         sqlite,
         &local_board_options(),
         roots,
