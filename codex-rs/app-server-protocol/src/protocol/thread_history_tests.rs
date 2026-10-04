@@ -116,6 +116,7 @@ fn preserves_context_compaction_payload_in_thread_history() {
         RolloutItem::EventMsg(EventMsg::ContextCompacted(ContextCompactedEvent {
             summary: Some("Compact summary".into()),
             message: Some("Full compacted prompt".into()),
+            decode_error: None,
             available_skills: vec!["test-tui".into()],
         })),
         RolloutItem::Compacted(Box::new(CompactedItem {
@@ -143,6 +144,7 @@ fn preserves_context_compaction_payload_in_thread_history() {
             id: "item-1".into(),
             summary: Some("Compact summary".into()),
             message: Some("Full compacted prompt".into()),
+            decode_error: None,
             available_skills: vec!["test-tui".into()],
         })]
     );
@@ -158,6 +160,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                 id: "compact-1".to_string(),
                 summary: Some("summary".to_string()),
                 message: Some("complete compacted prompt".to_string()),
+                decode_error: Some("decoder failed".into()),
                 available_skills: vec!["test-tui".into()],
             };
             builder.handle_event_for_history_mode(
@@ -172,6 +175,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                         id: item.id.clone(),
                         summary: None,
                         message: None,
+                        decode_error: None,
                         available_skills: Vec::new(),
                     }),
                     started_at_ms: 100,
@@ -179,6 +183,18 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                 mode,
             );
             assert!(builder.active_turn_snapshot().unwrap().items.is_empty());
+            let status_changes = builder.collect_changes(|builder| {
+                builder.handle_event_for_history_mode(
+                    &EventMsg::ContextCompactionStatus(
+                        codex_protocol::protocol::ContextCompactionStatusEvent {
+                            item_id: item.id.clone(),
+                            message: "Decoding".into(),
+                        },
+                    ),
+                    mode,
+                );
+            });
+            assert_eq!(status_changes, ThreadHistoryChangeSet::default());
             let changes = builder.collect_changes(|builder| {
                 builder.handle_event_for_history_mode(
                     &EventMsg::ItemCompleted(ItemCompletedEvent {
@@ -197,6 +213,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                     id: "compact-1".to_string(),
                     summary: Some("summary".to_string()),
                     message: Some("complete compacted prompt".to_string()),
+                    decode_error: Some("decoder failed".into()),
                     available_skills: vec!["test-tui".into()],
                 },
                 started_at_ms: Some(100),
@@ -219,6 +236,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
             let legacy = EventMsg::ContextCompacted(ContextCompactedEvent {
                 summary: item.summary.clone(),
                 message: item.message.clone(),
+                decode_error: item.decode_error.clone(),
                 available_skills: item.available_skills.clone(),
             });
             builder.handle_event_for_history_mode(&legacy, mode);
@@ -237,6 +255,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                         id: "item-1".to_string(),
                         summary: Some("summary".to_string()),
                         message: Some("complete compacted prompt".to_string()),
+                        decode_error: Some("decoder failed".into()),
                         available_skills: vec!["test-tui".into()],
                     },
                 ));
@@ -254,6 +273,7 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
         id: "compact-1".to_string(),
         summary: Some("summary".to_string()),
         message: Some("prompt".to_string()),
+        decode_error: None,
         available_skills: vec!["test-tui".to_string()],
     };
     builder.handle_event(&EventMsg::ItemCompleted(ItemCompletedEvent {
@@ -267,6 +287,7 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
     builder.handle_event(&EventMsg::ContextCompacted(ContextCompactedEvent {
         summary: item.summary,
         message: item.message,
+        decode_error: None,
         available_skills: vec!["remote-tests".to_string()],
     }));
     let items = builder.finish().remove(0).items;
@@ -278,6 +299,7 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
                     id: "compact-1".to_string(),
                     summary: Some("summary".to_string()),
                     message: Some("prompt".to_string()),
+                    decode_error: None,
                     available_skills: vec!["test-tui".to_string()],
                 },
                 started_at_ms: Some(100),
@@ -287,7 +309,59 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
                 id: "item-1".to_string(),
                 summary: Some("summary".to_string()),
                 message: Some("prompt".to_string()),
+                decode_error: None,
                 available_skills: vec!["remote-tests".to_string()],
+            }),
+        ]
+    );
+}
+
+#[test]
+fn compaction_legacy_with_different_decode_error_is_not_suppressed() {
+    let mut builder = ThreadHistoryBuilder::new();
+    builder.handle_event(&turn_started("turn-1"));
+    let item = ContextCompactionItem {
+        id: "compact-1".to_string(),
+        summary: Some("summary".to_string()),
+        message: Some("prompt".to_string()),
+        decode_error: None,
+        available_skills: vec!["test-tui".to_string()],
+    };
+    builder.handle_event(&EventMsg::ItemCompleted(ItemCompletedEvent {
+        thread_id: ThreadId::new(),
+        turn_id: "turn-1".to_string(),
+        item: CoreTurnItem::ContextCompaction(item.clone()),
+        started_at_ms: Some(100),
+        completed_at_ms: 123,
+        content_token_count: None,
+    }));
+    builder.handle_event(&EventMsg::ContextCompacted(ContextCompactedEvent {
+        summary: item.summary.clone(),
+        message: item.message.clone(),
+        decode_error: Some("decoder failed".to_string()),
+        available_skills: item.available_skills.clone(),
+    }));
+    let items = builder.finish().remove(0).items;
+    assert_eq!(
+        items,
+        vec![
+            ThreadItem {
+                payload: ThreadItemPayload::ContextCompaction {
+                    id: "compact-1".to_string(),
+                    summary: Some("summary".to_string()),
+                    message: Some("prompt".to_string()),
+                    decode_error: None,
+                    available_skills: vec!["test-tui".to_string()],
+                },
+                started_at_ms: Some(100),
+                completed_at_ms: Some(123),
+            },
+            ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
+                id: "item-1".to_string(),
+                summary: item.summary,
+                message: item.message,
+                decode_error: Some("decoder failed".to_string()),
+                available_skills: item.available_skills,
             }),
         ]
     );
@@ -341,6 +415,7 @@ fn paginated_snapshot_keeps_reasoning_and_compaction_lifecycle() {
             id: "compaction".into(),
             summary: Some("summary".into()),
             message: Some("full prompt".into()),
+            decode_error: None,
             available_skills: vec!["test-tui".into()],
         }),
     ] {

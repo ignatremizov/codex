@@ -30,6 +30,7 @@ fn projects_completed_compaction_payload_and_timestamps() {
         id: "compaction-1".to_string(),
         summary: Some("summary".to_string()),
         message: Some("full compacted prompt".to_string()),
+        decode_error: Some("decoder failed".to_string()),
         available_skills: vec!["test-tui".to_string()],
     });
     assert_eq!(
@@ -42,6 +43,7 @@ fn projects_completed_compaction_payload_and_timestamps() {
                         id: "compaction-1".to_string(),
                         summary: Some("summary".to_string()),
                         message: Some("full compacted prompt".to_string()),
+                        decode_error: Some("decoder failed".to_string()),
                         available_skills: vec!["test-tui".to_string()],
                     },
                     started_at_ms: Some(100),
