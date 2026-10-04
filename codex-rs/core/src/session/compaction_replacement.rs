@@ -20,6 +20,7 @@ pub(crate) struct PrefixCompactionInstallation<'a> {
     pub(crate) reset_world_state_sections: Vec<&'static str>,
     pub(crate) model_info: &'a ModelInfo,
     pub(crate) compaction_response_id: String,
+    pub(crate) compaction_summary_tokens: Option<i64>,
     pub(crate) reviewer_compaction_hash: Option<String>,
     pub(crate) turn_context: &'a TurnContext,
     pub(crate) started_item: Option<&'a TurnItem>,
@@ -88,6 +89,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
             metadata: CompactedHistoryMetadata {
                 input_goal_ids,
                 message: String::new(),
+                compaction_summary_tokens: self.compaction_summary_tokens,
                 window_number,
                 window_ids,
                 compaction_response_id: Some(self.compaction_response_id),
