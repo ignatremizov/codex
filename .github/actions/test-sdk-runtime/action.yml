@@ -1,0 +1,66 @@
+name: Test SDKs against a Codex runtime
+description: Build and verify the TypeScript and Python SDKs with the supplied Codex executable.
+inputs:
+  codex-path:
+    description: Absolute path to Codex with its Code Mode host staged alongside it
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Setup pnpm
+      uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+      with:
+        run_install: false
+
+    - name: Setup Node.js
+      uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+
+    - name: Check the staged runtime
+      shell: bash
+      env:
+        CODEX_EXEC_PATH: ${{ inputs.codex-path }}
+      run: |
+        set -euo pipefail
+        test -x "$(dirname "$CODEX_EXEC_PATH")/codex-code-mode-host"
+        "$CODEX_EXEC_PATH" --version
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Build SDK packages and declarations
+      shell: bash
+      run: |
+        set -euo pipefail
+        pnpm -r --filter ./sdk/typescript run build
+        test -s sdk/typescript/dist/index.d.ts
+
+    - name: Lint SDK packages
+      shell: bash
+      run: pnpm -r --filter ./sdk/typescript run lint
+
+    - name: Test SDK packages
+      shell: bash
+      env:
+        CODEX_EXEC_PATH: ${{ inputs.codex-path }}
+      run: pnpm -r --filter ./sdk/typescript run test
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      with:
+        version: "0.13.5"
+
+    - name: Test Python SDK against the same CLI
+      shell: bash
+      working-directory: sdk/python
+      env:
+        CODEX_EXEC_PATH: ${{ inputs.codex-path }}
+      run: |
+        set -euo pipefail
+        uv sync --only-group dev --frozen
+        uv run --only-group dev --frozen --no-sync ruff check --output-format=github .
+        uv run --only-group dev --frozen --no-sync ruff format --check .
+        uv run --only-group dev --frozen --no-sync pytest

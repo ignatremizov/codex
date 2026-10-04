@@ -9,6 +9,7 @@ env:
 
 jobs:
   python-sdk-installation:
+    if: ${{ github.repository == 'openai/codex' }}
     runs-on:
       group: ${{ github.event.repository.name }}-runners
       labels: ${{ github.event.repository.name }}-linux-x64
@@ -40,6 +41,7 @@ jobs:
             '
 
   sdks:
+    if: ${{ github.repository == 'openai/codex' }}
     permissions:
       contents: read
       id-token: write
@@ -64,17 +66,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update -y
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
 
       - name: Prepare Bazel CI
         id: setup_bazel
@@ -122,38 +113,12 @@ jobs:
           install_dir="${GITHUB_WORKSPACE}/.tmp/sdk-ci"
           mkdir -p "${install_dir}"
           install -m 755 "${bazel_output_paths[@]}" "${install_dir}"
-          echo "CODEX_EXEC_PATH=${install_dir}/codex" >> "$GITHUB_ENV"
+          echo "codex-path=${install_dir}/codex" >> "$GITHUB_OUTPUT"
 
-      - name: Warm up Bazel-built codex
-        shell: bash
-        run: |
-          set -euo pipefail
-          "${CODEX_EXEC_PATH}" --version
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build SDK packages
-        run: pnpm -r --filter ./sdk/typescript run build
-
-      - name: Lint SDK packages
-        run: pnpm -r --filter ./sdk/typescript run lint
-
-      - name: Test SDK packages
-        run: pnpm -r --filter ./sdk/typescript run test
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Test SDKs against the staged Bazel runtime
+        uses: ./.github/actions/test-sdk-runtime
         with:
-          version: "0.13.5"
-
-      - name: Test Python SDK against the same CLI
-        working-directory: sdk/python
-        run: |
-          uv sync --only-group dev --frozen
-          uv run --only-group dev --frozen --no-sync ruff check --output-format=github .
-          uv run --only-group dev --frozen --no-sync ruff format --check .
-          uv run --only-group dev --frozen --no-sync pytest
+          codex-path: ${{ steps.build_bazel.outputs.codex-path }}
 
       - name: Save bazel repository cache
         if: always() && !cancelled() && steps.build_bazel.outcome == 'success' && steps.setup_bazel.outputs.repository-cache-hit != 'true'
