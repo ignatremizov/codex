@@ -18,6 +18,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
 use codex_protocol::items::CommandExecutionItem as CoreCommandExecutionItem;
 use codex_protocol::items::CommandExecutionStatus as CoreCommandExecutionStatus;
+use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::EnteredReviewModeItem as CoreEnteredReviewModeItem;
 use codex_protocol::items::ExitedReviewModeItem as CoreExitedReviewModeItem;
 use codex_protocol::items::HookPromptFragment as CoreHookPromptFragment;
@@ -109,6 +110,136 @@ fn indexed_sleep_item(id: &str, duration_ms: u64) -> ThreadItemPayload {
 }
 
 #[test]
+fn preserves_context_compaction_payload_in_thread_history() {
+    let items = vec![
+        RolloutItem::EventMsg(turn_started("turn-compact")),
+        RolloutItem::EventMsg(EventMsg::ContextCompacted(ContextCompactedEvent {
+            summary: Some("Compact summary".into()),
+            message: Some("Full compacted prompt".into()),
+        })),
+        RolloutItem::Compacted(Box::new(CompactedItem {
+            message: String::new(),
+            replacement_history: None,
+            retained_context: None,
+            guardian_history: None,
+            mcp_resource_origins: None,
+            window_number: None,
+            first_window_id: None,
+            previous_window_id: None,
+            window_id: None,
+            compaction_response_id: None,
+            latest_token_usage_record: None,
+            resume_metadata: None,
+        })),
+        RolloutItem::EventMsg(turn_completed("turn-compact")),
+    ];
+
+    let turns = build_turns_from_rollout_items(&items);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(
+        turns[0].items,
+        vec![ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
+            id: "item-1".into(),
+            summary: Some("Compact summary".into()),
+            message: Some("Full compacted prompt".into()),
+        })]
+    );
+}
+
+#[test]
+fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() {
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        for completed_started_at_ms in [Some(100), None] {
+            let thread_id = ThreadId::new();
+            let mut builder = ThreadHistoryBuilder::new();
+            let item = ContextCompactionItem {
+                id: "compact-1".to_string(),
+                summary: Some("summary".to_string()),
+                message: Some("complete compacted prompt".to_string()),
+            };
+            builder.handle_event_for_history_mode(
+                &turn_started("turn-1"),
+                mode,
+            );
+            builder.handle_event_for_history_mode(
+                &EventMsg::ItemStarted(ItemStartedEvent {
+                    thread_id,
+                    turn_id: "turn-1".to_string(),
+                    item: CoreTurnItem::ContextCompaction(ContextCompactionItem {
+                        id: item.id.clone(),
+                        summary: None,
+                        message: None,
+                    }),
+                    started_at_ms: 100,
+                }),
+                mode,
+            );
+            assert!(builder.active_turn_snapshot().unwrap().items.is_empty());
+            let changes = builder.collect_changes(|builder| {
+                builder.handle_event_for_history_mode(
+                    &EventMsg::ItemCompleted(ItemCompletedEvent {
+                        thread_id,
+                        turn_id: "turn-1".to_string(),
+                        item: CoreTurnItem::ContextCompaction(item.clone()),
+                        started_at_ms: completed_started_at_ms,
+                        completed_at_ms: 123,
+                        content_token_count: None,
+                    }),
+                    mode,
+                );
+            });
+            let expected = ThreadItem {
+                payload: ThreadItemPayload::ContextCompaction {
+                    id: "compact-1".to_string(),
+                    summary: Some("summary".to_string()),
+                    message: Some("complete compacted prompt".to_string()),
+                },
+                started_at_ms: Some(100),
+                completed_at_ms: Some(123),
+            };
+            assert_eq!(
+                changes.changed_items,
+                vec![ThreadHistoryItemChange {
+                    turn_id: "turn-1".to_string(),
+                    item: expected.clone(),
+                }]
+            );
+            // The canonical and compatibility sends are not one atomic operation.
+            builder.handle_event_for_history_mode(
+                &EventMsg::Warning(codex_protocol::protocol::WarningEvent {
+                    message: "unrelated producer".to_string(),
+                }),
+                mode,
+            );
+            let legacy = EventMsg::ContextCompacted(ContextCompactedEvent {
+                summary: item.summary.clone(),
+                message: item.message.clone(),
+            });
+            builder.handle_event_for_history_mode(&legacy, mode);
+            assert_eq!(
+                builder.active_turn_snapshot().unwrap().items,
+                vec![expected.clone()]
+            );
+            // Legacy history accepts an independent completion with identical
+            // text; paginated history continues to ignore id-less copies.
+            builder.handle_event_for_history_mode(&legacy, mode);
+            let items = builder.finish().remove(0).items;
+            let mut expected_items = vec![expected];
+            if mode == ThreadHistoryMode::Legacy {
+                expected_items.push(ThreadItem::untimed(
+                    ThreadItemPayload::ContextCompaction {
+                        id: "item-1".to_string(),
+                        summary: Some("summary".to_string()),
+                        message: Some("complete compacted prompt".to_string()),
+                    },
+                ));
+            }
+            assert_eq!(items, expected_items);
+        }
+    }
+}
+
+#[test]
 fn pushed_duplicates_resolve_to_first_occurrence_before_and_after_indexing() {
     for count in [2, TURN_ITEM_INDEX_THRESHOLD, TURN_ITEM_INDEX_THRESHOLD * 2] {
         let mut index = TurnItemIndex::default();
@@ -138,7 +269,6 @@ fn pushed_duplicates_resolve_to_first_occurrence_before_and_after_indexing() {
 
 #[test]
 fn paginated_snapshot_keeps_reasoning_and_compaction_lifecycle() {
-    use codex_protocol::items::ContextCompactionItem;
     use codex_protocol::items::ReasoningItem;
     use codex_protocol::protocol::HasLegacyEvent;
 
@@ -155,6 +285,8 @@ fn paginated_snapshot_keeps_reasoning_and_compaction_lifecycle() {
         }),
         CoreTurnItem::ContextCompaction(ContextCompactionItem {
             id: "compaction".into(),
+            summary: Some("summary".into()),
+            message: Some("full prompt".into()),
         }),
     ] {
         let started = ItemStartedEvent {
