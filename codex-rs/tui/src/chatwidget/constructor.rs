@@ -261,6 +261,7 @@ impl ChatWidget {
             active_side_conversation: false,
             read_only_thread: None,
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: false,
             confirmed_permissions: None,
             provider_error: None,

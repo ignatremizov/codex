@@ -705,6 +705,7 @@ pub(crate) struct ChatWidget {
     active_side_conversation: bool,
     read_only_thread: Option<ReadOnlyThread>,
     read_only_history: bool,
+    parent_controls_input: bool,
     thread_settings_confirmed: bool,
     confirmed_permissions: Option<Arc<crate::session_state::ConfirmedPermissions>>,
     provider_error: Option<codex_app_server_protocol::ModelProviderError>,

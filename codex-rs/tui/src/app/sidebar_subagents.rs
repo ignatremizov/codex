@@ -114,6 +114,14 @@ impl App {
         {
             return false;
         }
+        if self.chat_widget.parent_controls_input()
+            && self
+                .transcript_view
+                .navigate_pager(*key, &self.transcript_cells, &self.keymap.pager)
+        {
+            tui.frame_requester().schedule_frame();
+            return true;
+        }
         if key.kind != KeyEventKind::Press
             || self.keymap.list.action_for(*key) != Some(ListAction::Cancel)
         {

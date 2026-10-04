@@ -536,10 +536,22 @@ the entire network configuration.
 ## Live thread direct-input capability
 
 `thread/read` projects loaded threads from their live runtime while retaining available
-stored metadata. Start, read, resume, and fork responses for loaded threads report
-`canAcceptDirectInput: true`, including spawned children. Unloaded stored threads report
-`null` because their live capability is unavailable. This field does not bypass ordinary
-turn validation, active-turn requirements for steering, or managed provider requirements.
+stored metadata. Start, read, resume, fork, list, and search expose the loaded runtime's
+`canAcceptDirectInput` capability. Loaded V1 and V2 children report `true`. Spawned V3
+workers report `false` and remain parent-controlled. Unloaded stored threads report `null`.
+Direct input still requires ordinary turn validation, an active turn for steering, and
+the managed provider checks. Queueing via app-server for an unloaded spawned child
+requires resuming that child first.
+
+Stored V1 and V2 children can be resumed directly without first loading their parent. Cold resume
+applies caller configuration overrides under the ordinary config and permission rules.
+Overrides do not replace a loaded session that has subscribers or is running. An idle
+session without subscribers can be replaced only after its shutdown completes.
+Parent-driven follow-up tasks retain their separate inherited-instruction and role
+configuration behavior.
+
+On native V2 and V3 workers, `thread/inject_items` accepts only typed native agent mail.
+Direct user turns use the ordinary user input APIs.
 
 ## Stored thread attachments
 

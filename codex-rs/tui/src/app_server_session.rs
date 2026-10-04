@@ -3269,6 +3269,7 @@ async fn thread_session_state_from_thread_start_response(
         local_settings,
     )
     .await?;
+    session.parent_controls_input = response.thread.can_accept_direct_input == Some(false);
     session.daybreak_enabled = response
         .thread
         .daybreak_enabled
@@ -3309,6 +3310,7 @@ async fn thread_session_state_from_thread_resume_response(
         local_settings,
     )
     .await?;
+    session.parent_controls_input = response.thread.can_accept_direct_input == Some(false);
     session.collaboration_mode = response.collaboration_mode.clone().map(Box::new);
     session.daybreak_enabled = response.thread.daybreak_enabled.unwrap_or(false);
     Ok(session)
@@ -3348,6 +3350,7 @@ async fn thread_session_state_from_thread_fork_response(
         local_settings,
     )
     .await?;
+    session.parent_controls_input = response.thread.can_accept_direct_input == Some(false);
     session.daybreak_enabled = response.thread.daybreak_enabled.unwrap_or(false);
     Ok(session)
 }
@@ -3447,6 +3450,7 @@ async fn thread_session_state_from_thread_response(
     Ok(ThreadSessionState {
         confirmed_permissions,
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         daybreak_enabled: false,
         windows_sandbox_host: crate::windows_sandbox::host_from_environments(environments),
@@ -5662,8 +5666,7 @@ mod tests {
         assert_eq!(started.turns, vec![interrupted]);
         assert!(!started.is_subagent);
 
-        // Source, not an optional display path or an older server's capability flag, controls
-        // deferred MCP startup. It must not prevent direct input to the resumed child.
+        // Provenance controls deferred MCP startup independently of the server's admission flag.
         for capability in [None, Some(false), Some(true)] {
             let mut child_response = response.clone();
             child_response.thread.source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
@@ -5693,13 +5696,13 @@ mod tests {
                     crate::app_command::AppCommand::UserTurn { items, .. } => Some(items),
                     _ => None,
                 });
-            assert_eq!(
-                submitted,
-                Some(vec![codex_app_server_protocol::UserInput::Text {
+            let expected = (capability != Some(false)).then(|| {
+                vec![codex_app_server_protocol::UserInput::Text {
                     text: "Continue the child".to_string(),
                     text_elements: Vec::new(),
-                }])
-            );
+                }]
+            });
+            assert_eq!(submitted, expected);
         }
 
         // The first prompt after resume must preserve the server's restored mode.

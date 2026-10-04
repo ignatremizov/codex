@@ -101,6 +101,15 @@ impl ChatWidget {
         let connector_scope_changed = previous_thread_id != Some(session.thread_id) || cwd_changed;
         self.thread_id = Some(session.thread_id);
         self.read_only_history = session.read_only_history;
+        if self.parent_controls_input != session.parent_controls_input {
+            self.parent_controls_input = session.parent_controls_input;
+            let enabled = !self.direct_input_is_blocked();
+            self.bottom_pane.set_composer_input_enabled(
+                enabled,
+                self.parent_controls_input
+                    .then(|| "Send input to this subagent through its parent".to_string()),
+            );
+        }
         self.thread_settings_confirmed = session.thread_settings_confirmed;
         self.confirmed_permissions = session.confirmed_permissions.clone();
         self.sync_context_window_visibility();
@@ -313,6 +322,10 @@ impl ChatWidget {
             SessionConfiguredDisplay::Normal,
             fork_parent_title,
         );
+    }
+
+    pub(crate) fn parent_controls_input(&self) -> bool {
+        self.parent_controls_input
     }
 
     pub(crate) fn handle_thread_session_quiet(&mut self, session: ThreadSessionState) {

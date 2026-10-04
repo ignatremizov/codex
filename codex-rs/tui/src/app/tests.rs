@@ -7630,6 +7630,7 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
     let shared_root = test_path_buf("/tmp/shared").abs();
     let primary_session = ThreadSessionState {
         read_only_history: true,
+        parent_controls_input: false,
         collaboration_mode: Some(Box::new(CollaborationMode {
             mode: codex_protocol::config_types::ModeKind::Plan,
             settings: codex_protocol::config_types::Settings {
@@ -8990,6 +8991,7 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
     let make_header = |is_first| -> Arc<dyn HistoryCell> {
         let session = ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,
@@ -9733,6 +9735,7 @@ async fn replace_goal_confirmation_snapshot() {
 pub(super) fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSessionState {
     ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         primary_environment_cwd: None,
@@ -10988,6 +10991,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
     let make_header = |is_first| {
         let session = ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,
@@ -11065,6 +11069,7 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
     app.chat_widget
         .handle_thread_session(crate::session_state::ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,
@@ -12485,6 +12490,7 @@ async fn new_session_requests_shutdown_for_previous_conversation() {
         let thread_id = ThreadId::new();
         let event = crate::session_state::ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,
@@ -13280,6 +13286,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
     app.chat_widget
         .handle_thread_session(crate::session_state::ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,

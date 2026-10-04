@@ -2013,6 +2013,7 @@ enabled = false
         app.chat_widget
             .handle_thread_session(crate::session_state::ThreadSessionState {
                 read_only_history: false,
+                parent_controls_input: false,
                 thread_settings_confirmed: true,
                 confirmed_permissions: None,
                 primary_environment_cwd: None,

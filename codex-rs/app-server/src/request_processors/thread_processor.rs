@@ -2746,6 +2746,7 @@ impl ThreadRequestProcessor {
             .transpose()?;
 
         let (_, thread) = self.load_thread(&thread_id).await?;
+
         ensure_direct_input_allowed(thread.as_ref()).await?;
 
         // `thread/shellCommand` is app-server's local-host shell escape hatch,
@@ -4257,7 +4258,7 @@ impl ThreadRequestProcessor {
             .await;
         }
 
-        // Parent-owned V2 children must resume through their owner, not caller configuration.
+        // V3 workers resume through their owner with the captured configuration.
         if let InitialHistory::Resumed(resumed_history) = &thread_history
             && let Some((source, _)) = thread_history.get_resumed_session_sources()
             && !can_accept_direct_input(thread_history.get_multi_agent_version(), &source)
@@ -4273,10 +4274,10 @@ impl ThreadRequestProcessor {
                     tracing::warn!(
                         thread_id = %child_thread_id,
                         error = %err,
-                        "failed to resume a multi-agent v2 child through its parent"
+                        "failed to resume a multi-agent v3 child through its parent"
                     );
                     invalid_request(
-                        "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
+                        "cannot resume an unloaded multi-agent v3 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
                     )
                 })?;
 
@@ -4307,7 +4308,7 @@ impl ThreadRequestProcessor {
                     Ok(ControlFlow::Break(()))
                 }
                 RunningThreadResumeResult::NotRunning(_) => Err(invalid_request(
-                    "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
+                    "cannot resume an unloaded multi-agent v3 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
                 )),
                 RunningThreadResumeResult::NeedsExclusive => {
                     retry.upgrade(permit).await?;
@@ -4910,7 +4911,7 @@ impl ThreadRequestProcessor {
                 let is_running =
                     matches!(existing_thread.agent_status().await, AgentStatus::Running);
 
-                // Parent-owned V2 children must not be rebuilt from public resume overrides.
+                // V3 workers retain their parent's configuration.
                 // A recovery turn can already own the core slot before either status changes.
                 if can_accept_direct_input(
                     existing_thread.multi_agent_version(),
@@ -6231,6 +6232,18 @@ impl ThreadRequestProcessor {
 
         let parent_scoped =
             relation_filter.is_some_and(StoreThreadRelationFilter::is_parent_scoped);
+        let lists_subagents = source_kinds.as_ref().is_some_and(|source_kinds| {
+            source_kinds.iter().any(|kind| {
+                matches!(
+                    kind,
+                    ThreadSourceKind::SubAgent
+                        | ThreadSourceKind::SubAgentReview
+                        | ThreadSourceKind::SubAgentCompact
+                        | ThreadSourceKind::SubAgentThreadSpawn
+                        | ThreadSourceKind::SubAgentOther
+                )
+            })
+        });
         let model_provider_filter = match model_providers {
             Some(providers) => {
                 if providers.is_empty() {
@@ -6239,7 +6252,7 @@ impl ThreadRequestProcessor {
                     Some(providers)
                 }
             }
-            None if parent_scoped => None,
+            None if parent_scoped || lists_subagents => None,
             None => Some(vec![self.config.model_provider_id.clone()]),
         };
         let (allowed_sources_vec, source_kind_filter) = if parent_scoped && source_kinds.is_none() {

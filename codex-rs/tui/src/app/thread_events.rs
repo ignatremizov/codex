@@ -766,6 +766,7 @@ mod tests {
     fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSessionState {
         ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             primary_environment_cwd: None,
