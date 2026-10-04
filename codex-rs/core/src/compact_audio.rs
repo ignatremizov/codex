@@ -299,7 +299,7 @@ pub(crate) async fn install_checkpoint(
         turn_context: turn,
         started_item: &item,
     };
-    if !sess
+    if sess
         .replace_compacted_history(
             items,
             step.to_turn_context_item(),
@@ -308,6 +308,7 @@ pub(crate) async fn install_checkpoint(
             installation,
         )
         .await
+        .is_none()
     {
         return false;
     }

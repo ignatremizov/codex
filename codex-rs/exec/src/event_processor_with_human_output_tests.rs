@@ -177,6 +177,7 @@ fn compaction_preserves_complete_output_without_replacing_the_final_answer() {
                 id: "compact-1".to_string(),
                 summary: Some("summary".to_string()),
                 message: Some(message.to_string()),
+                available_skills: vec!["test-tui".to_string()],
             },
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 0,
@@ -186,6 +187,7 @@ fn compaction_preserves_complete_output_without_replacing_the_final_answer() {
             turn_id: "turn-1".to_string(),
             summary: Some("summary".to_string()),
             message: Some(message.to_string()),
+            available_skills: vec!["test-tui".to_string()],
         });
         assert_eq!(
             [
