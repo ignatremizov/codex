@@ -6,11 +6,11 @@
 
 use super::*;
 use crate::app_server_session::HistoryHydrationScope;
-use crate::app_server_session::thread_blocks_direct_input;
 use crate::backend_id::BackendId;
 use codex_app_server_client::CloudRecoveryRelease;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadItem;
+use codex_protocol::config_types::ModeKind;
 use std::io;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -65,6 +65,7 @@ pub(super) struct PreparedResume {
     pub(super) thread: AppServerStartedThread,
     pub(super) restored_blank_session: bool,
     pub(super) view: ThreadOpenState,
+    pub(super) use_session_model_settings: bool,
 }
 
 const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 15);
@@ -733,7 +734,10 @@ impl App {
                     }
                     let started = AppServerStartedThread {
                         session,
-                        blocks_direct_input: thread_blocks_direct_input(&thread),
+                        is_subagent: matches!(
+                            thread.source,
+                            codex_app_server_protocol::SessionSource::SubAgent(_)
+                        ),
                         turns: thread.turns,
                         task_tools_available: view.task_tools_available(thread_id),
                     };
@@ -933,8 +937,8 @@ impl App {
             };
             self.chat_widget
                 .set_task_mentions_enabled(thread.task_tools_available);
-            if thread.blocks_direct_input {
-                self.chat_widget.set_parent_owned_thread();
+            if thread.is_subagent {
+                self.threads.agent_navigation.mark_subagent(thread_id);
             }
             self.chat_widget.reconcile_cloud_input(&confirmed);
             self.chat_widget.prepare_automatic_question_recovery(&turns);
@@ -1001,10 +1005,13 @@ impl App {
             match self.wait_for_opening_task(tui, page).await {
                 Ok(page) => Some(page.data.is_empty() && page.next_cursor.is_none()),
                 Err(error) if Self::can_fallback_from_include_turns_error(&error) => Some(true),
+                // A settings update can make metadata readable before the history exists.
+                // Confirm the live blank session with thread/read in that case.
                 Err(error) if error.chain().any(|cause| matches!(
                     cause.downcast_ref::<TypedRequestError>(),
                     Some(TypedRequestError::Server { source, .. })
                         if crate::app_server_session::is_history_pagination_unsupported(source)
+                            || source.message == format!("no rollout found for thread id {thread_id}")
                 )) => None,
                 Err(_) => Some(false),
             }
@@ -1032,6 +1039,27 @@ impl App {
         }
         // An untouched task may have no rollout to resume yet.
         blank.session.thread_name.clone_from(&thread.name);
+        // The live read can already reflect an update whose notification is still queued.
+        if let Some(model) = &thread.model {
+            if blank
+                .session
+                .collaboration_mode
+                .as_ref()
+                .is_none_or(|mode| mode.mode == ModeKind::Default)
+            {
+                blank.session.model.clone_from(model);
+                blank
+                    .session
+                    .reasoning_effort
+                    .clone_from(&thread.reasoning_effort);
+            }
+            if let Some(mode) = &mut blank.session.collaboration_mode {
+                mode.settings.model.clone_from(model);
+                mode.settings
+                    .reasoning_effort
+                    .clone_from(&thread.reasoning_effort);
+            }
+        }
         Some(blank)
     }
 
@@ -1155,12 +1183,16 @@ impl App {
         {
             self.live_blank_session(tui, app_server, thread_id, &thread)
                 .await
+                .map(|blank| (blank, thread.model.is_some()))
         } else {
             None
         };
         let restored_blank_session = live_blank.is_some();
+        let use_session_model_settings = live_blank
+            .as_ref()
+            .is_none_or(|(_, has_live_model)| *has_live_model);
         let resumed = match live_blank {
-            Some(thread) => Ok((thread, ThreadOpenState::default())),
+            Some((thread, _)) => Ok((thread, ThreadOpenState::default())),
             None => {
                 crate::boxed_future!(self.open_thread_for_navigation(
                     tui,
@@ -1211,6 +1243,7 @@ impl App {
             thread: resumed,
             restored_blank_session,
             view,
+            use_session_model_settings,
         })
     }
 }

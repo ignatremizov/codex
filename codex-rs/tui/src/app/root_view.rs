@@ -496,9 +496,7 @@ impl App {
             navigation.upsert(id, nickname.clone(), role.clone(), closed);
             navigation.set_agent_path(id, source_agent_path(&thread.source));
             navigation.set_running(id, matches!(thread.status, ThreadStatus::Active { .. }));
-            if crate::app_server_session::thread_blocks_direct_input(thread) {
-                navigation.mark_parent_owned(id);
-            }
+            navigation.mark_subagent(id);
             if let Some(widget) = widget {
                 widget.set_collab_agent_metadata(id, nickname, role);
             }

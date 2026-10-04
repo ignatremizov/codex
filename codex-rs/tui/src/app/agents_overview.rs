@@ -1181,6 +1181,10 @@ impl App {
                 .await
             {
                 restored_blank_session = true;
+                resumed_mode = target_thread
+                    .model
+                    .as_ref()
+                    .map(|_| blank.session.collaboration_mode.is_some());
                 (blank, ThreadOpenState::default())
             } else {
                 match crate::boxed_future!(self.open_thread_for_navigation(

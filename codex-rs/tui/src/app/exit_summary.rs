@@ -31,7 +31,7 @@ impl App {
             || self.is_offline()
             || id != session.thread_id
             || self.should_attach_live_thread_for_selection(id)
-            || self.threads.agent_navigation.is_parent_owned(id)
+            || self.threads.agent_navigation.is_subagent(id)
             || self.chat_widget.thread_id() != self.current_displayed_thread_id()
             || session.read_only_history
             || (self.chat_widget.thread_id() == Some(id) && self.chat_widget.is_read_only_view())
@@ -73,7 +73,7 @@ impl App {
         let displayed = displayed_thread_id.or(self.primary_thread_id);
         let (thread_id, thread_name, rollout_path) =
             if matches!(self.app_server_target, AppServerTarget::Embedded)
-                && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
+                && displayed.is_some_and(|id| self.threads.agent_navigation.is_subagent(id))
             {
                 // The thread store sees renames after startup. Fall back to the initial session
                 // if the store is busy during shutdown.
@@ -86,10 +86,7 @@ impl App {
                     .and_then(|store| store.session.as_ref())
                     .or(self.primary_session_configured.as_ref())
                     .filter(|session| {
-                        !self
-                            .threads
-                            .agent_navigation
-                            .is_parent_owned(session.thread_id)
+                        !self.threads.agent_navigation.is_subagent(session.thread_id)
                     });
                 (
                     self.primary_thread_id.or(displayed),

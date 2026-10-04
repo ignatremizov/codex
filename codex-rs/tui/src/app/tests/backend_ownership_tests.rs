@@ -327,11 +327,12 @@ async fn prepared_resume_cannot_activate_through_another_backend() -> Result<()>
         thread: AppServerStartedThread {
             session: test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf()),
             turns: Vec::new(),
-            blocks_direct_input: false,
+            is_subagent: false,
             task_tools_available: true,
         },
         restored_blank_session: false,
         view: ThreadOpenState::default(),
+        use_session_model_settings: true,
     };
     requests.lock().unwrap().clear();
     while events.try_recv().is_ok() {}
@@ -434,11 +435,12 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
             thread: AppServerStartedThread {
                 session,
                 turns: vec![test_turn("resumed", status, items)],
-                blocks_direct_input: false,
+                is_subagent: false,
                 task_tools_available: true,
             },
             restored_blank_session: false,
             view,
+            use_session_model_settings: true,
         }
     };
 

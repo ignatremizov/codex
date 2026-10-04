@@ -127,7 +127,7 @@ async fn chooser_lists_subagents_by_observed_outcome() -> color_eyre::Result<()>
             /*is_closed*/ false,
         );
     }
-    app.threads.agent_navigation.mark_parent_owned(first);
+    app.threads.agent_navigation.mark_subagent(first);
     app.sidebar_mut()
         .agents
         .states
@@ -490,7 +490,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
             let (metadata, messages) = rollout.split_once('\n').expect("seeded child history");
             let mut metadata: serde_json::Value = serde_json::from_str(metadata)?;
             metadata["payload"]["multi_agent_version"] =
-                serde_json::to_value(codex_protocol::protocol::MultiAgentVersion::V2)?;
+                serde_json::to_value(codex_protocol::protocol::MultiAgentVersion::V3)?;
             std::fs::write(rollout_path, format!("{metadata}\n{messages}"))?;
             Ok(ThreadId::from_string(&id)?)
         };
@@ -714,6 +714,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     }
     assert_eq!(app.current_displayed_thread_id(), Some(child));
     assert_eq!(app.docked_agent(), Some((root, child)));
+    assert!(app.chat_widget.parent_controls_input());
     let screen = side_frame(&mut app, &mut tui, Size::new(180, 20))?;
     assert!(app.sidebar_has_focus());
     insta::assert_snapshot!(

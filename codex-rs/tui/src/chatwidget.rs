@@ -181,8 +181,6 @@ const CONNECTORS_SELECTION_VIEW_ID: &str = "connectors-selection";
 const PET_SELECTION_LOADING_VIEW_ID: &str = "pet-selection-loading";
 const AMBIENT_PET_WRAP_GAP_COLUMNS: u16 = 2;
 const TUI_STUB_MESSAGE: &str = "Not available in TUI yet.";
-const PARENT_OWNED_INPUT_MESSAGE: &str =
-    "This sub-agent is controlled by its parent. Direct input is disabled.";
 
 fn normalize_thread_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
@@ -733,7 +731,6 @@ pub(crate) struct ChatWidget {
     dot_typing: Option<crate::dot::cell::TypingIndicator>,
     pub(crate) dot_retry_draft: Option<crate::dot::RetryDraft>,
     pub(crate) dot_reply: Option<crate::dot::transport::ReplyTo>,
-    blocks_direct_input: bool,
     read_only_thread: Option<ReadOnlyThread>,
     pub(crate) read_only_history: bool,
     thread_settings_confirmed: bool,
@@ -1959,17 +1956,11 @@ impl ChatWidget {
         if self.rejects_misalignment_policy_op(&op) {
             return false;
         }
-        if self.blocks_direct_input
-            && matches!(
-                &op,
-                AppCommand::UserTurn { .. } | AppCommand::Review { .. } | AppCommand::Compact
-            )
+        if matches!(
+            &op,
+            AppCommand::UserTurn { .. } | AppCommand::Review { .. } | AppCommand::Compact
+        ) && self.reject_blocked_input()
         {
-            self.add_error_message(if let Some(reason) = self.read_only_thread {
-                reason.message().to_string()
-            } else {
-                PARENT_OWNED_INPUT_MESSAGE.to_string()
-            });
             return false;
         }
         self.prepare_local_op_submission(&op);

@@ -703,6 +703,9 @@ impl App {
         }
         if let Some(mut started) = thread {
             let id = started.session.thread_id;
+            if started.is_subagent {
+                self.threads.agent_navigation.mark_subagent(id);
+            }
             if pending_displayed_profile.is_none()
                 && let Some(channel) = self.threads.thread_event_channels.get(&id)
                 && let Some(cached) = channel.store.lock().await.session.as_ref()
@@ -726,9 +729,6 @@ impl App {
                     super::sidebar_subagents::OutcomeReplay::Reconnect,
                 );
                 self.primary_session_configured = Some(started.session.clone());
-            }
-            if started.blocks_direct_input {
-                self.threads.agent_navigation.mark_parent_owned(id);
             }
             let mut channel = ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY);
             channel.backend_id = Some(app_server.backend_id());

@@ -110,7 +110,7 @@ async fn check_reasoning_replay(attached: bool, heading: &str) {
                 AppServerStartedThread {
                     session,
                     turns: vec![turn],
-                    blocks_direct_input: false,
+                    is_subagent: false,
                     task_tools_available: false,
                 },
                 &mut snapshot,

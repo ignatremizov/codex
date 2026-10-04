@@ -62,7 +62,6 @@ impl ChatWidget {
 
     pub(crate) fn show_read_only_thread(&mut self, reason: ReadOnlyThread) {
         self.cancel_image_submission();
-        self.blocks_direct_input = true;
         self.read_only_thread = Some(reason);
         self.input_queue.suppress_queue_autosend = true;
         self.set_initial_user_message_submit_suppressed(/*suppressed*/ true);
@@ -80,8 +79,7 @@ impl ChatWidget {
                 tool.freeze_snapshot();
             }
         }
-        self.bottom_pane
-            .set_composer_input_enabled(/*enabled*/ false, /*placeholder*/ None);
+        self.bottom_pane.block_composer_input_until_replaced();
         self.request_redraw();
     }
 

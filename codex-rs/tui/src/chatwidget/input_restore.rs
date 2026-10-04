@@ -208,17 +208,15 @@ impl ChatWidget {
             }
             return;
         }
-        if self.blocks_direct_input {
-            if let Some(user_message) = self.initial_user_message.take() {
-                self.restore_user_message_to_composer(user_message);
-            }
-            return;
-        }
         self.dispatch_initial_user_message(/*queue*/ false);
     }
 
     pub(crate) fn dispatch_initial_user_message(&mut self, queue: bool) {
         if let Some(user_message) = self.initial_user_message.take() {
+            if self.direct_input_is_blocked() {
+                self.restore_user_message_to_composer(user_message);
+                return;
+            }
             // Command-line input bypasses the composer, which normally records local recall.
             let mut entry = HistoryEntry {
                 text: user_message.text.clone(),
@@ -1112,6 +1110,6 @@ impl ChatWidget {
     }
 
     pub(crate) fn set_queue_autosend_suppressed(&mut self, suppressed: bool) {
-        self.input_queue.suppress_queue_autosend = suppressed;
+        self.input_queue.suppress_queue_autosend = suppressed || self.direct_input_is_blocked();
     }
 }

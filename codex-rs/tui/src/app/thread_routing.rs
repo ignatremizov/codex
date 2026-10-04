@@ -1991,8 +1991,8 @@ impl App {
         started: AppServerStartedThread,
         snapshot: &mut ThreadEventSnapshot,
     ) {
-        if started.blocks_direct_input {
-            self.threads.agent_navigation.mark_parent_owned(thread_id);
+        if started.is_subagent {
+            self.threads.agent_navigation.mark_subagent(thread_id);
         }
         let AppServerStartedThread { session, turns, .. } = started;
         let keep = ThreadEventStore::event_survives_session_refresh;
