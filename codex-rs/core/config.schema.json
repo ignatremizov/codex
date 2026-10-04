@@ -1099,6 +1099,9 @@
             "file_backed_tool_audio": {
               "type": "boolean"
             },
+            "fork_prompt_edits": {
+              "type": "boolean"
+            },
             "gateway_setup_wizard": {
               "type": "boolean"
             },
@@ -8707,6 +8710,9 @@
           "type": "boolean"
         },
         "file_backed_tool_audio": {
+          "type": "boolean"
+        },
+        "fork_prompt_edits": {
           "type": "boolean"
         },
         "gateway_setup_wizard": {
