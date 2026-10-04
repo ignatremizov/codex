@@ -978,6 +978,7 @@ mod tests {
                     id: "last".into(),
                     summary: None,
                     message: None,
+                    available_skills: Vec::new(),
                 }));
         }
         let mut expected = turns[..3].to_vec();

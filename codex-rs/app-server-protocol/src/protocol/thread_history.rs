@@ -463,6 +463,7 @@ impl ThreadHistoryBuilder {
                 if let Some(completed) = self.pending_compaction_legacy_event.take()
                     && completed.summary == legacy.summary
                     && completed.message == legacy.message
+                    && completed.available_skills == legacy.available_skills
                 {
                     return;
                 }
@@ -798,6 +799,7 @@ impl ThreadHistoryBuilder {
             self.pending_compaction_legacy_event = Some(ContextCompactedEvent {
                 summary: item.summary.clone(),
                 message: item.message.clone(),
+                available_skills: item.available_skills.clone(),
             });
             return;
         }
@@ -1451,6 +1453,7 @@ impl ThreadHistoryBuilder {
             id,
             summary: payload.summary.clone(),
             message: payload.message.clone(),
+            available_skills: payload.available_skills.clone(),
         });
     }
 

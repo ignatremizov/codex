@@ -4574,6 +4574,14 @@ impl Session {
         &self,
         step_context: &step_context::StepContext,
     ) -> CodexResult<Arc<WorldState>> {
+        if self
+            .services
+            .thread_extension_data
+            .get::<crate::codex_delegate::compaction::CompactionDecoder>()
+            .is_some()
+        {
+            return Ok(Arc::new(WorldState::default()));
+        }
         let turn_context = step_context.turn.as_ref();
         // Render model-visible state from the same step used to build and run tools.
         let world_state = self
@@ -5252,7 +5260,7 @@ impl Session {
         world_state_baseline: WorldStateSnapshot,
         rejected_audio_file_ids: std::collections::BTreeSet<String>,
         installation: impl Into<CompactedHistoryInstallation<'a>>,
-    ) -> bool {
+    ) -> Option<Arc<Vec<ResponseItemEnvelope>>> {
         let installation = installation.into();
         let (compaction_model_hash, trace) = match &installation {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
@@ -5284,7 +5292,7 @@ impl Session {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let (compacted_item, world_state_baseline, started_item) = {
+        let (compacted_item, world_state_baseline, started_item, installed_history) = {
             let mut state = self.state.lock().await;
             let complete_replacement =
                 matches!(&installation, CompactedHistoryInstallation::Complete(..));
@@ -5295,7 +5303,7 @@ impl Session {
                     started_item,
                 } => {
                     if !state.history.same_audio_input(snapshot) {
-                        return false;
+                        return None;
                     }
                     let (window_number, window_ids) = state.advance_auto_compact_window();
                     CompactedHistoryReplacement {
@@ -5332,7 +5340,7 @@ impl Session {
                         world_state_baseline,
                         self.services.model_client.auth_owner(),
                     ) else {
-                        return false;
+                        return None;
                     };
                     replacement
                 }
@@ -5379,7 +5387,6 @@ impl Session {
                 );
             }
             state.history.checkpoint_sampling(&mut items);
-            let replacement_history = items.clone();
             state
                 .history
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
@@ -5390,6 +5397,8 @@ impl Session {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
+            // Share the installed items under the lock so display decoding sees this checkpoint.
+            let installed_history = state.history.clone().into_shared_annotated_items();
             state.reasoning_effort_pin = ReasoningEffortPin::Compacted;
             state
                 .history
@@ -5400,7 +5409,7 @@ impl Session {
             };
             let compacted_item = CompactedItem {
                 message: metadata.message,
-                replacement_history: Some(replacement_history),
+                replacement_history: Some(installed_history.as_ref().clone()),
                 guardian_history: guardian_checkpoint::guardian_history_checkpoint(&state),
                 retained_context: Some(state.history.retained_context().clone()),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
@@ -5412,7 +5421,7 @@ impl Session {
                 latest_token_usage_record: state.latest_token_usage_record.clone(),
                 resume_metadata: Some(resume_metadata),
             };
-            (compacted_item, world_state_baseline, started_item)
+            (compacted_item, world_state_baseline, started_item, installed_history)
         };
 
         // Use the replacement captured under the state lock, including goal edits retained
@@ -5443,7 +5452,7 @@ impl Session {
             let mut state = self.state.lock().await;
             state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
         }
-        true
+        Some(installed_history)
     }
 
     fn preserve_parent_tool_declarations(&self) -> bool {
@@ -5913,10 +5922,13 @@ impl Session {
     }
 
     pub(crate) fn allows_auto_compaction(&self) -> bool {
-        self.services
-            .thread_extension_data
+        let extensions = &self.services.thread_extension_data;
+        extensions
             .get::<compact::AutoCompactionDisabled>()
             .is_none()
+            && extensions
+                .get::<crate::codex_delegate::compaction::CompactionDecoder>()
+                .is_none()
     }
 
     pub(crate) async fn request_new_context_window(&self) {
@@ -5958,25 +5970,26 @@ impl Session {
                 .chain(retained_client_items.into_values())
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
-        self.replace_compacted_history(
-            context_items,
-            turn_context_item,
-            world_state_snapshot,
-            /*rejected_audio_file_ids*/ Default::default(),
-            CompactedHistoryInstallation::Complete(
-                CompactedHistoryMetadata {
-                    input_goal_ids,
-                    message: String::new(),
-                    window_number,
-                    window_ids,
-                    compaction_response_id: None,
-                    compaction_model_hash: None,
-                    reviewer_compaction_hash: None,
-                },
-                Some((trace, &history)),
-            ),
-        )
-        .await;
+        let _ = self
+            .replace_compacted_history(
+                context_items,
+                turn_context_item,
+                world_state_snapshot,
+                /*rejected_audio_file_ids*/ Default::default(),
+                CompactedHistoryInstallation::Complete(
+                    CompactedHistoryMetadata {
+                        input_goal_ids,
+                        message: String::new(),
+                        window_number,
+                        window_ids,
+                        compaction_response_id: None,
+                        compaction_model_hash: None,
+                        reviewer_compaction_hash: None,
+                    },
+                    Some((trace, &history)),
+                ),
+            )
+            .await;
         self.recompute_token_usage(turn_context).await;
     }
 
@@ -6003,6 +6016,16 @@ impl Session {
         &self,
         step_context: &StepContext,
     ) -> CodexResult<Arc<WorldState>> {
+        if self
+            .services
+            .thread_extension_data
+            .get::<crate::codex_delegate::compaction::CompactionDecoder>()
+            .is_some()
+        {
+            // A decoder consumes an already-installed snapshot. Do not rediscover or append
+            // current instructions, skills, or world state after its trailing decoder prompt.
+            return Ok(Arc::new(WorldState::default()));
+        }
         let previous = loop {
             if let Some(previous) = self.reference_context_item().await {
                 break previous;
