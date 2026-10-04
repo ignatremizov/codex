@@ -147,7 +147,7 @@ impl LegacyRolloutCanonicalizer {
             }
             RolloutItem::EventMsg {
                 event: EventMsg::TurnStarted(event),
-                ..
+                metadata,
             } => {
                 self.finish_implicit_turn(writer, &timestamp).await?;
                 self.known_turn_ids.insert(event.turn_id.clone());
@@ -160,7 +160,10 @@ impl LegacyRolloutCanonicalizer {
                 self.write_item(
                     writer,
                     &timestamp,
-                    RolloutItem::EventMsg(EventMsg::TurnStarted(event)),
+                    RolloutItem::EventMsg {
+                        event: EventMsg::TurnStarted(event),
+                        metadata,
+                    },
                 )
                 .await?;
             }
@@ -180,7 +183,7 @@ impl LegacyRolloutCanonicalizer {
             }
             RolloutItem::EventMsg {
                 event: EventMsg::TurnAborted(mut event),
-                ..
+                metadata,
             } => {
                 if event.turn_id.is_none() {
                     event.turn_id = self.active_turn.as_ref().map(|turn| turn.id.clone());
@@ -196,7 +199,10 @@ impl LegacyRolloutCanonicalizer {
                 self.write_item(
                     writer,
                     &timestamp,
-                    RolloutItem::EventMsg(EventMsg::TurnAborted(event)),
+                    RolloutItem::EventMsg {
+                        event: EventMsg::TurnAborted(event),
+                        metadata,
+                    },
                 )
                 .await?;
             }
@@ -247,18 +253,21 @@ impl LegacyRolloutCanonicalizer {
             }
             RolloutItem::EventMsg {
                 event: EventMsg::ItemCompleted(mut event),
-                ..
+                metadata,
             } => {
                 event.thread_id = self.thread_id;
                 self.reasoning = None;
                 self.write_item(
                     writer,
                     &timestamp,
-                    RolloutItem::EventMsg(EventMsg::ItemCompleted(event)),
+                    RolloutItem::EventMsg {
+                        event: EventMsg::ItemCompleted(event),
+                        metadata,
+                    },
                 )
                 .await?;
             }
-            RolloutItem::EventMsg { event, .. } => {
+            RolloutItem::EventMsg { event, metadata } => {
                 if let Some((item, turn_id)) =
                     legacy_event::completed_item(&event, &mut || self.next_item_id())?
                 {
@@ -298,7 +307,7 @@ impl LegacyRolloutCanonicalizer {
                         }
                     }
                 } else {
-                    let item = RolloutItem::EventMsg(event);
+                    let item = RolloutItem::EventMsg { event, metadata };
                     self.write_item(writer, &timestamp, item).await?;
                 }
             }
