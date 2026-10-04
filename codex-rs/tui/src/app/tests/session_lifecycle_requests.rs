@@ -2296,7 +2296,7 @@ async fn cloud_startup_loss_holds_input_and_preserves_event_order() -> Result<()
             Ok(AppServerStartedThread {
                 session: test_thread_session(id, app.config.cwd.to_path_buf()),
                 turns: Vec::new(),
-                blocks_direct_input: false,
+                is_subagent: false,
                 task_tools_available: false,
             }),
         )
@@ -2397,7 +2397,7 @@ async fn cloud_startup_loss_holds_input_and_preserves_event_order() -> Result<()
                         let started = AppServerStartedThread {
                             session: test_thread_session(destination, app.config.cwd.to_path_buf()),
                             turns: Vec::new(),
-                            blocks_direct_input: false,
+                            is_subagent: false,
                             task_tools_available: false,
                         };
                         app.replace_chat_widget_with_app_server_thread(
@@ -4798,7 +4798,8 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                         )?;
                         if let ClientRequest::ThreadStart { params, .. } = &mut request
                             && ((legacy_history && params.history_mode.is_none())
-                                || history_capabilities == HistoryCapabilities::FirstTurnPageUnsupported)
+                                || history_capabilities
+                                    == HistoryCapabilities::FirstTurnPageUnsupported)
                         {
                             // Emulate the old server's default without changing the recorded wire
                             // request or inheriting the current embedded server's Paginated default.
@@ -10135,11 +10136,6 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                         .last()
                         .map(|(thread_id, _)| *thread_id),
                     Some(discovered_thread_id)
-                );
-                assert!(
-                    !app.threads
-                        .agent_navigation
-                        .is_parent_owned(discovered_thread_id)
                 );
                 assert_eq!(
                     app.chat_widget.selected_index_for_present_view(

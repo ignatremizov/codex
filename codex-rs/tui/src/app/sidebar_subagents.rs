@@ -151,17 +151,6 @@ impl App {
         {
             return false;
         }
-        let thread_view = self.thread_views.current_mut();
-        if self.threads.agent_navigation.is_parent_owned(agent)
-            && thread_view.transcript_view.navigate_pager(
-                *key,
-                &thread_view.transcript_cells,
-                &self.keymap.pager,
-            )
-        {
-            tui.frame_requester().schedule_frame();
-            return true;
-        }
         if key.kind != KeyEventKind::Press
             || self.keymap.list.action_for(*key) != Some(ListAction::Cancel)
         {
@@ -431,9 +420,7 @@ impl App {
                         child,
                         matches!(e.thread.status, ThreadStatus::Active { .. }),
                     );
-                    if crate::app_server_session::thread_blocks_direct_input(&e.thread) {
-                        self.threads.agent_navigation.mark_parent_owned(child);
-                    }
+                    self.threads.agent_navigation.mark_subagent(child);
                 }
             }
             ServerNotification::ThreadStatusChanged(e) => {

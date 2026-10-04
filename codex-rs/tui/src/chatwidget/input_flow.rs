@@ -12,12 +12,6 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
 use crate::bottom_pane::slash_commands::find_slash_command;
 
 impl ChatWidget {
-    pub(crate) fn set_parent_owned_thread(&mut self) {
-        self.cancel_image_submission();
-        self.blocks_direct_input = true;
-        self.bottom_pane.set_parent_owned_thread();
-    }
-
     pub(super) fn cloud_input_waiting(&self) -> bool {
         self.thread_stream_disconnected
             || (self.has_queued_follow_up_messages()
@@ -113,10 +107,7 @@ impl ChatWidget {
             InputResult::Command(_)
             | InputResult::ServiceTierCommand(_)
             | InputResult::CommandWithArgs(..) => true,
-            InputResult::Submitted { .. }
-            | InputResult::Queued { .. }
-            | InputResult::ParentOwnedInputBlocked
-            | InputResult::None => false,
+            InputResult::Submitted { .. } | InputResult::Queued { .. } | InputResult::None => false,
         };
         if follow_transcript {
             self.app_event_tx.send(AppEvent::FollowTranscript);
@@ -187,9 +178,6 @@ impl ChatWidget {
             }
             InputResult::CommandWithArgs(cmd, args, text_elements) => {
                 self.handle_slash_command_with_args_dispatch(cmd, args, text_elements);
-            }
-            InputResult::ParentOwnedInputBlocked => {
-                self.add_error_message(PARENT_OWNED_INPUT_MESSAGE.to_string());
             }
             InputResult::None => {}
         }
@@ -339,7 +327,8 @@ impl ChatWidget {
         if !self.app_event_tx.view_focused() {
             return false;
         }
-        if self.thread_stream_disconnected
+        if self.direct_input_is_blocked()
+            || self.thread_stream_disconnected
             || self.pending_cloud_status.is_some()
             || !self.is_session_configured()
             || self.fork_in_progress
@@ -350,9 +339,6 @@ impl ChatWidget {
             || self.input_queue.recovered_answers
             || self.input_queue.has_unconfirmed_messages()
         {
-            return false;
-        }
-        if self.blocks_direct_input {
             return false;
         }
         if self.is_user_turn_pending_or_running() {
@@ -521,12 +507,7 @@ impl ChatWidget {
         text: String,
         mut collaboration_mode: CollaborationModeMask,
     ) {
-        if self.blocks_direct_input {
-            self.add_error_message(if let Some(reason) = self.read_only_thread {
-                reason.message().to_string()
-            } else {
-                PARENT_OWNED_INPUT_MESSAGE.to_string()
-            });
+        if self.reject_blocked_input() {
             return;
         }
         if collaboration_mode.mode == Some(ModeKind::Plan)

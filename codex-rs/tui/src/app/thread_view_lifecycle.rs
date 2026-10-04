@@ -276,9 +276,6 @@ impl App {
         self.chat_widget
             .note_rendered_width(tui.terminal.last_known_screen_size.width);
         archived_thread::show_cached_read_only_thread(self, thread_id);
-        if self.threads.agent_navigation.is_parent_owned(thread_id) {
-            self.chat_widget.set_parent_owned_thread();
-        }
     }
 
     pub(super) fn install_thread_widget(

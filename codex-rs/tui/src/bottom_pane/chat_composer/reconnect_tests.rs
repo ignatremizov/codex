@@ -194,7 +194,6 @@ fn unavailable_thread_dispatches_recovery_and_local_commands() {
         SlashCommand::Raw,
     ] {
         let (mut composer, _) = new_test_composer();
-        composer.blocks_direct_input = true;
         let text = format!("/{}", command.command());
         if command == SlashCommand::Status {
             for ch in text.chars() {
@@ -270,7 +269,6 @@ fn unavailable_thread_accepts_highlighted_recovery_completion() {
     assert_eq!(composer.current_text(), "/status ");
 
     composer.set_text_content("/".into(), Vec::new(), Vec::new());
-    composer.blocks_direct_input = true;
     let ActivePopup::Command(popup) = &composer.popups.active else {
         panic!("expected command popup");
     };
