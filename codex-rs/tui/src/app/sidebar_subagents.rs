@@ -151,6 +151,15 @@ impl App {
         {
             return false;
         }
+        let view = self.thread_views.current_mut();
+        if view.chat_widget.parent_controls_input()
+            && view
+                .transcript_view
+                .navigate_pager(*key, &view.transcript_cells, &self.keymap.pager)
+        {
+            tui.frame_requester().schedule_frame();
+            return true;
+        }
         if key.kind != KeyEventKind::Press
             || self.keymap.list.action_for(*key) != Some(ListAction::Cancel)
         {

@@ -531,7 +531,7 @@ impl App {
                 .paint_document_links(frame.buffer, link_pointer);
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
-                    let watch_only = self
+                    let docked_agent = self
                         .docked_agent()
                         .is_some_and(|(_, id)| id == panes.passive_thread);
                     let local_workspace = self.check_local_image_workspace(panes.passive_thread);
@@ -547,6 +547,7 @@ impl App {
                         .thread_views
                         .get_including_voice_mut(key, &mut self.background_voice)
                     {
+                        let watch_only = docked_agent && peer.chat_widget.parent_controls_input();
                         let view = &mut peer.transcript_view;
                         (
                             view.bidi_layout,
@@ -943,6 +944,14 @@ impl App {
         if let Some(painted) = self.paint_dot_replies(frame, prepared) {
             return painted;
         }
+        if self.docked_agent().is_some_and(|(_, id)| {
+            self.current_displayed_thread_id() == Some(id)
+                && self.chat_widget.parent_controls_input()
+        }) && self.chat_widget.no_modal_or_popup_active()
+            && !self.chat_widget.is_read_only_view()
+        {
+            return self.paint_agent_reader(frame, prepared);
+        }
         let PreparedConversation {
             area,
             transcript_width,
@@ -1127,6 +1136,124 @@ impl App {
                 blossom_tick,
                 (animating || loading).then_some(Duration::from_millis(50)),
             ],
+        }
+    }
+
+    fn paint_agent_reader(
+        &mut self,
+        frame: &mut Frame<'_>,
+        prepared: &PreparedConversation,
+    ) -> PaintedConversation {
+        use crate::keymap::ListAction;
+        use ratatui::widgets::Paragraph;
+
+        let area = prepared.area;
+        ratatui::widgets::Clear.render(area, frame.buffer);
+        let hint_focus = prepared.hint_focus;
+        let back = self
+            .keymap
+            .list
+            .primary_hint(ListAction::Cancel)
+            .filter(|_| hint_focus.is_active() && !self.transcript_view.has_active_interaction());
+        let heading = back.map_or_else(
+            || "Watch only".to_owned(),
+            |hint| format!("{} back to agents · Watch only", hint.display_label()),
+        );
+        Line::from(heading).dim().render(
+            Rect {
+                height: area.height.min(1),
+                ..area
+            },
+            frame.buffer,
+        );
+        let mut body = Rect {
+            y: area.y.saturating_add(1),
+            height: area.height.saturating_sub(1),
+            ..area
+        };
+        let thread_view = self.thread_views.current_mut();
+        let view = &mut thread_view.transcript_view;
+        let footer = hint_focus
+            .is_active()
+            .then(|| view.footer_with_navigation(body.width, prepared.motion, "end latest"))
+            .flatten();
+        let text = if self.pane_resize.is_some() {
+            crate::sidebar_chooser::resize_hint(side_pane::RESIZE_HINT, body.width).into()
+        } else if let Some(footer) = &footer {
+            footer.text.clone()
+        } else if !hint_focus.is_active()
+            && let Some((query, _)) = view.search_footer(body.width)
+        {
+            query.into()
+        } else {
+            let hints = sidebar_document::footer::reading_hints(
+                &self.keymap,
+                sidebar_document::footer::PagerHints::SingleKeys,
+                /*link*/ None,
+            );
+            hint_focus.render_row(hints, body.width).line.into()
+        };
+        let footer_height = body.height.saturating_sub(1).min(text.height() as u16);
+        body.height -= footer_height;
+        let gap = if body.height > 1 {
+            body.height -= 1;
+            Some(Rect {
+                y: body.bottom(),
+                height: 1,
+                ..body
+            })
+        } else {
+            None
+        };
+        let bottom_area = Rect {
+            y: area.bottom() - footer_height,
+            height: footer_height,
+            ..area
+        };
+        body.width = prepared.transcript_width;
+        view.render_with_turn_tip_space(
+            body,
+            frame.buffer,
+            &thread_view.transcript_cells,
+            /*tip*/ None,
+        );
+        view.finish_collapse_layout(&thread_view.transcript_cells);
+        // Escape returns to the agent list, so the transcript's Escape hint would be misleading.
+        let show_follow_control = std::mem::replace(&mut view.show_follow_control, false);
+        let feedback_tick =
+            view.render_composer_gap(gap, /*hint*/ None, frame.buffer, prepared.now);
+        view.show_follow_control = show_follow_control;
+        Paragraph::new(text).render(bottom_area, frame.buffer);
+        if footer_height > 0
+            && let Some(column) = footer.and_then(|footer| footer.cursor_column)
+        {
+            frame.set_cursor_position((bottom_area.x + column, bottom_area.y));
+        }
+        thread_view
+            .chat_widget
+            .rendered_selection
+            .borrow_mut()
+            .areas
+            .clear();
+        thread_view.chat_widget.note_rendered_width(area.width);
+        let first_image = frame.image_placements.len();
+        frame.image_placements.extend(view.image_placements());
+        let tick = (view.is_loading_history()
+            || (view.is_following()
+                && self
+                    .chat_widget
+                    .active_cell_transcript_key()
+                    .is_some_and(|key| key.animation_tick.is_some())))
+            && prepared.motion == MotionMode::Animated;
+        PaintedConversation {
+            image_range: first_image..frame.image_placements.len(),
+            bottom_area,
+            delayed_frames: [
+                feedback_tick,
+                None,
+                tick.then_some(Duration::from_millis(50)),
+            ],
+            ..Default::default()
         }
     }
 

@@ -17,6 +17,7 @@ fn paste_hidden_plan_shell_payload(chat: &mut ChatWidget) -> String {
 fn plan_test_session(thread_id: ThreadId) -> crate::session_state::ThreadSessionState {
     crate::session_state::ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         default_environment_cwd: None,
@@ -1241,6 +1242,7 @@ async fn submit_user_message_emits_structured_plugin_mentions_from_bindings() {
     let rollout_file = NamedTempFile::new().unwrap();
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         default_environment_cwd: None,

@@ -48,9 +48,9 @@ impl ChatWidget {
         self.provider_error.is_some()
     }
 
-    /// Child provenance does not restrict input; unavailable writers and providers do.
+    /// Blocks local input for an unavailable writer or provider, or a parent-controlled thread.
     pub(crate) fn direct_input_is_blocked(&self) -> bool {
-        self.is_read_only_view() || self.has_provider_error()
+        self.is_read_only_view() || self.has_provider_error() || self.parent_controls_input
     }
 
     /// Reject a local mutation with the reason for the current input quarantine.
@@ -59,6 +59,8 @@ impl ChatWidget {
             self.provider_error_message(error)
         } else if let Some(reason) = self.read_only_thread {
             reason.message().to_string()
+        } else if self.parent_controls_input {
+            "Send input to this subagent through its parent.".to_string()
         } else {
             return false;
         };

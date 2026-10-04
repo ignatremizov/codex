@@ -36,6 +36,7 @@ pub(in crate::app) fn user_cell(message: &str) -> Arc<dyn HistoryCell> {
 pub(in crate::app) fn attach_thread(app: &mut App, thread_id: ThreadId) {
     app.configure_test_session(ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         default_environment_cwd: None,

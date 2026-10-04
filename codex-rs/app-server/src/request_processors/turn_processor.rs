@@ -1,5 +1,5 @@
-use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
+use super::thread_input::is_runtime_spawned_child;
 use super::*;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ThreadEnvironmentAttachParams;
@@ -1253,10 +1253,11 @@ impl TurnRequestProcessor {
         // Only native children need the mailbox exception. Roots keep their existing
         // history injection path, which persists idle input before acknowledging it.
         let config_snapshot = thread.config_snapshot().await;
-        let agent_mail = !can_accept_direct_input(
+        let spawn_child = is_runtime_spawned_child(
             thread.multi_agent_version(),
             &config_snapshot.session_source,
-        ) && items.as_ref().is_ok_and(|items| {
+        );
+        let agent_mail = spawn_child && items.as_ref().is_ok_and(|items| {
             !items.is_empty()
                 && items.iter().all(|item| {
                     matches!(item.retention, ItemRetention::Unspecified)
@@ -1269,9 +1270,10 @@ impl TurnRequestProcessor {
                         )
                 })
         }) && !thread.config().await.multi_agent_v2.disable_native_tools;
-        if !agent_mail {
-            self.ensure_direct_input_allowed(request_id, thread.as_ref())
-                .await?;
+        if spawn_child && !agent_mail {
+            let error = invalid_request("only native agent mail can be injected into a spawned multi-agent worker");
+            self.track_error_response(request_id, &error, /*error_type*/ None);
+            return Err(error);
         }
         let items = items?;
         for item in &items {
