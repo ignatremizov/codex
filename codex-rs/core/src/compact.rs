@@ -12,6 +12,7 @@ use crate::compact_pending_input::is_retained_pending_mail;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
+use crate::context::McpServerUseInstructions;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::split_prefix_updates;
@@ -66,8 +67,8 @@ const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
 mod output;
 use output::COMPACT_TURN_TIMEOUT;
 use output::build_session_metadata_block;
-use output::compaction_output_token_limit;
 use output::compacted_history_prefix;
+use output::compaction_output_token_limit;
 use output::output_tokens_for_item;
 use output::summary_for_event;
 
@@ -802,7 +803,6 @@ fn build_compacted_history_with_limit(
 }
 
 fn append_compaction_summary(history: &mut Vec<ResponseItemEnvelope>, summary_text: &str) {
-
     let summary_text = if summary_text.is_empty() {
         "(no summary available)".to_string()
     } else {

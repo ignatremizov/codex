@@ -17,6 +17,8 @@ use std::future::Future;
 
 use crate::thread_state::ThreadStateManager;
 
+mod activation;
+
 const MCP_THREAD_ID_META_KEY: &str = "threadId";
 
 #[derive(Clone)]
@@ -414,7 +416,6 @@ impl McpRequestProcessor {
             McpServerStatusDetail::Full => McpSnapshotDetail::Full,
             McpServerStatusDetail::ToolsAndAuthOnly => McpSnapshotDetail::ToolsAndAuthOnly,
         };
-
         let runtime_statuses;
         let (keys, next_cursor);
         let (mcp_config, mut snapshot) = if let (Some(thread), Some(server)) =
@@ -611,6 +612,11 @@ impl McpRequestProcessor {
                     .remove(key)
                     .unwrap_or(CoreMcpAuthStatus::Unsupported)
                     .into(),
+                allow_implicit_invocation: mcp_config
+                    .mcp_server_catalog
+                    .server(key)
+                    .map(|server| server.config().allow_implicit_invocation)
+                    .unwrap_or(true),
             })
             .collect();
 

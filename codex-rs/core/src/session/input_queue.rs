@@ -155,8 +155,10 @@ impl TurnInput {
 #[derive(Default)]
 pub(crate) struct TurnInputQueue {
     items: Vec<InputQueueEntry>,
-    /// Activity from notifying writes. Passive response items do not wake a wait.
-    notified_activity: Option<InputQueueActivity>,
+    /// End positions of notifying writes of each kind, relative to `items`.
+    /// Passive context must not keep a consumed notification active.
+    notified_steer_end: usize,
+    notified_mailbox_end: usize,
 }
 
 /// Session-scoped pending input storage and active-turn mailbox delivery coordination.
@@ -165,6 +167,7 @@ pub(crate) struct InputQueue {
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: Mutex<VecDeque<PendingMailboxCommunication>>,
     pub(super) pending_work_wake: Notify,
+    idle_pending_input: Mutex<Vec<InputQueueEntry>>,
 }
 
 pub(crate) struct PendingMailboxCommunication {
@@ -193,6 +196,7 @@ impl InputQueue {
             controller: None,
             mailbox_pending_mails: Mutex::new(VecDeque::new()),
             pending_work_wake: Notify::new(),
+            idle_pending_input: Mutex::new(Vec::new()),
         }
     }
 
@@ -325,6 +329,41 @@ impl InputQueue {
                         })
                     )
                 }))
+    }
+
+    pub(crate) async fn queued_turn_inputs(&self) -> Vec<TurnInput> {
+        self.idle_pending_input
+            .lock()
+            .await
+            .iter()
+            .map(|entry| entry.input.clone())
+            .collect()
+    }
+
+    pub(crate) async fn queue_turn_inputs(&self, input: Vec<impl Into<InputQueueEntry>>) {
+        self.idle_pending_input
+            .lock()
+            .await
+            .extend(input.into_iter().map(Into::into));
+    }
+
+    pub(crate) async fn take_queued_turn_inputs(&self) -> Vec<InputQueueEntry> {
+        std::mem::take(&mut *self.idle_pending_input.lock().await)
+    }
+
+    pub(crate) async fn has_queued_turn_trigger(&self) -> bool {
+        self.idle_pending_input
+            .lock()
+            .await
+            .iter()
+            .map(|entry| &entry.input)
+            .any(|input| match input {
+                TurnInput::InterAgentCommunication(mail) => mail.trigger_turn,
+                TurnInput::ResponseItem(_) => {
+                    !input.is_queue_only_mail() && !super::mcp_prompt::is_mcp_use_input(input)
+                }
+                TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput(_) => true,
+            })
     }
 
     pub(crate) async fn has_trigger_turn_mailbox_items(&self) -> bool {
@@ -529,8 +568,16 @@ impl InputQueue {
             !input.is_empty() && input.iter().all(|entry| entry.input.is_queue_only_mail());
         {
             let mut turn_state = turn_state.lock().await;
-            turn_state.pending_input.notified_activity =
-                turn_state.pending_input.notified_activity.max(activity);
+            let previous_len = turn_state.pending_input.items.len();
+            for (index, entry) in input.iter().enumerate() {
+                let end = previous_len + index + 1;
+                match entry.input.wait_activity() {
+                    InputQueueActivity::Steer => turn_state.pending_input.notified_steer_end = end,
+                    InputQueueActivity::Mailbox => {
+                        turn_state.pending_input.notified_mailbox_end = end;
+                    }
+                }
+            }
             turn_state.pending_input.items.extend(input);
             if !queue_only_mail {
                 turn_state.accept_mailbox_delivery_for_current_turn();
@@ -564,26 +611,43 @@ impl InputQueue {
         &self,
         active_turn: &Mutex<Option<ActiveTurn>>,
     ) -> (Vec<InputQueueEntry>, TurnStartOptions) {
-        let (pending_input, accepts_mailbox_delivery) = {
+        let (pending_input, accepts_mailbox_delivery, mcp_boundary) = {
             let mut active = active_turn.lock().await;
             match active.as_mut() {
                 Some(active_turn) => {
                     let mut turn_state = active_turn.turn_state.lock().await;
                     let accepts_mailbox_delivery =
                         turn_state.accepts_mailbox_delivery_for_current_turn();
+                    let boundary = turn_state
+                        .pending_input
+                        .items
+                        .iter()
+                        .position(|entry| super::mcp_prompt::is_mcp_use_input(&entry.input));
                     let pending_input = if accepts_mailbox_delivery {
-                        std::mem::take(&mut turn_state.pending_input).items
+                        if let Some(end) = boundary {
+                            let pending_input = &mut turn_state.pending_input;
+                            pending_input.notified_steer_end =
+                                pending_input.notified_steer_end.saturating_sub(end);
+                            pending_input.notified_mailbox_end =
+                                pending_input.notified_mailbox_end.saturating_sub(end);
+                            turn_state.pending_input.items.drain(..end).collect()
+                        } else {
+                            std::mem::take(&mut turn_state.pending_input).items
+                        }
                     } else {
                         Vec::new()
                     };
-                    (pending_input, accepts_mailbox_delivery)
+                    (pending_input, accepts_mailbox_delivery, boundary.is_some())
                 }
-                None => (Vec::new(), true),
+                None => (Vec::new(), true, false),
             }
         };
-        if !accepts_mailbox_delivery {
+        if !accepts_mailbox_delivery || mcp_boundary {
             return (pending_input, TurnStartOptions::default());
         }
+        let mut queued = self.take_queued_turn_inputs().await;
+        queued.extend(pending_input);
+        let pending_input = queued;
         let (mailbox_items, start_options) = self.drain_mailbox_input_items().await;
         let mut pending_input = pending_input;
         pending_input.extend(mailbox_items.into_iter().map(InputQueueEntry::from));
@@ -595,17 +659,23 @@ impl InputQueue {
         reason = "active turn checks and turn state reads must remain atomic"
     )]
     pub(crate) async fn has_pending_input(&self, active_turn: &Mutex<Option<ActiveTurn>>) -> bool {
-        let (has_turn_pending_input, accepts_mailbox_delivery) = {
+        let (has_turn_pending_input, accepts_mailbox_delivery, mcp_boundary) = {
             let active = active_turn.lock().await;
             match active.as_ref() {
                 Some(active_turn) => {
                     let turn_state = active_turn.turn_state.lock().await;
+                    let boundary = turn_state
+                        .pending_input
+                        .items
+                        .iter()
+                        .position(|entry| super::mcp_prompt::is_mcp_use_input(&entry.input));
                     (
-                        !turn_state.pending_input.is_empty(),
+                        boundary.unwrap_or(turn_state.pending_input.items.len()) > 0,
                         turn_state.accepts_mailbox_delivery_for_current_turn(),
+                        boundary.is_some(),
                     )
                 }
-                None => (false, true),
+                None => (false, true, false),
             }
         };
         if !accepts_mailbox_delivery {
@@ -614,15 +684,40 @@ impl InputQueue {
         if has_turn_pending_input {
             return true;
         }
-        self.has_pending_mailbox_items().await
+        if mcp_boundary {
+            return false;
+        }
+        self.has_queued_turn_trigger().await || self.has_pending_mailbox_items().await
     }
 }
 
 impl TurnInputQueue {
+    pub(crate) fn append_to_front(&mut self, mut items: Vec<InputQueueEntry>) {
+        if self.notified_steer_end > 0 {
+            self.notified_steer_end += items.len();
+        }
+        if self.notified_mailbox_end > 0 {
+            self.notified_mailbox_end += items.len();
+        }
+        items.append(&mut self.items);
+        self.items = items;
+    }
+
+    pub(crate) fn as_slice(&self) -> &[InputQueueEntry] {
+        &self.items
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<TurnInput> {
+        std::mem::take(self).items
+    }
+
     pub(crate) fn has_user_input(&self) -> bool {
         self.items
             .iter()
-            .any(|entry| matches!(entry.input, TurnInput::UserInput { .. }))
+            // Input behind an explicit-use boundary belongs to the next turn, not
+            // the response watched by the current instant-interrupt observer.
+            .take_while(|input| !super::is_mcp_use_input(&input.input))
+            .any(|input| matches!(input.input, TurnInput::UserInput { .. }))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -630,17 +725,25 @@ impl TurnInputQueue {
     }
 
     fn pending_activity(&self) -> Option<InputQueueActivity> {
-        if self.notified_activity == Some(InputQueueActivity::Steer) {
-            return self.notified_activity;
-        }
+        let notified_activity = if self.notified_steer_end > 0 {
+            Some(InputQueueActivity::Steer)
+        } else if self.notified_mailbox_end > 0 {
+            Some(InputQueueActivity::Mailbox)
+        } else {
+            None
+        };
         self.items
             .iter()
             .filter(|entry| !matches!(entry.input, TurnInput::ResponseItem(_)))
             .map(|entry| entry.input.wait_activity())
-            .chain(self.notified_activity)
+            .chain(notified_activity)
             .max()
     }
 }
+
+#[cfg(test)]
+#[path = "input_queue_mcp_tests.rs"]
+mod mcp_boundary_tests;
 
 #[cfg(test)]
 mod tests {

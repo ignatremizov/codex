@@ -5438,6 +5438,7 @@ async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
                 supports_parallel_tool_calls: false,
                 tool_input_schema_max_bytes: None,
                 omit_tools_from: None,
+                allow_implicit_invocation: true,
                 disabled_reason: None,
                 startup_timeout_sec: None,
                 tool_timeout_sec: None,
@@ -5469,6 +5470,7 @@ async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
                 supports_parallel_tool_calls: false,
                 tool_input_schema_max_bytes: None,
                 omit_tools_from: None,
+                allow_implicit_invocation: true,
                 disabled_reason: None,
                 startup_timeout_sec: None,
                 tool_timeout_sec: None,
@@ -5587,6 +5589,7 @@ fn mcp_init_error_display_prompts_for_github_pat() {
         supports_parallel_tool_calls: false,
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
+        allow_implicit_invocation: true,
         disabled_reason: None,
         startup_timeout_sec: None,
         tool_timeout_sec: None,
@@ -5756,6 +5759,7 @@ fn mcp_init_error_display_reports_generic_errors() {
         supports_parallel_tool_calls: false,
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
+        allow_implicit_invocation: true,
         disabled_reason: None,
         startup_timeout_sec: None,
         tool_timeout_sec: None,
@@ -5838,6 +5842,7 @@ fn reusable_server_config(url: &str) -> McpServerConfig {
         supports_parallel_tool_calls: false,
         tool_input_schema_max_bytes: None,
         omit_tools_from: None,
+        allow_implicit_invocation: true,
         disabled_reason: None,
         startup_timeout_sec: None,
         tool_timeout_sec: None,
@@ -7557,4 +7562,70 @@ async fn view_only_changes_reuse_connection_and_preserve_the_old_step() {
         vec!["search".to_string()]
     );
     assert_eq!(new_call.tool_approval_mode(), AppToolApproval::Approve);
+
+    // Frozen prompt declarations may outlive a visibility update. An app-only
+    // declaration revokes model invocation even if the old prompt exposed it.
+    let mut hidden_search = create_test_tool("docs", "search");
+    hidden_search.tool.meta = Some(
+        serde_json::from_value(serde_json::json!({"ui": {"visibility": ["app"]}}))
+            .expect("visibility metadata"),
+    );
+    let client = reconciled
+        .test_client("docs")
+        .client()
+        .await
+        .expect("ready client");
+    client
+        .tool_catalog
+        .refresh(
+            || async {
+                Ok((
+                    vec![hidden_search, create_test_tool("docs", "write")],
+                    None,
+                    (),
+                ))
+            },
+            || Some(()),
+            |_, _, ()| {},
+        )
+        .await
+        .expect("refresh hidden catalog")
+        .expect("publish still-current hidden catalog");
+    let hidden = reconciled
+        .prepare_call_for_tool(Arc::clone(new_step.config()), old_call.tool_info())
+        .await
+        .err()
+        .expect("current model visibility rejects the retained declaration");
+    assert_eq!(
+        hidden.to_string(),
+        old_call
+            .tool_info()
+            .unavailable_to_model_error()
+            .to_string()
+    );
+    assert_eq!(old_call.tool_approval_mode(), AppToolApproval::Prompt);
+    let filtered_tool = create_test_tool("docs", "write");
+    let denied = reconciled
+        .prepare_call_for_tool(Arc::clone(new_step.config()), &filtered_tool)
+        .await
+        .err()
+        .expect("current enabled_tools filter rejects a retained declaration");
+    assert_eq!(
+        denied.to_string(),
+        filtered_tool.unavailable_to_model_error().to_string()
+    );
+    let mut revoked = new_step.config().as_ref().clone();
+    revoked.server_permissions.clear();
+    let denied = reconciled
+        .prepare_call_for_tool(Arc::new(revoked), old_call.tool_info())
+        .await
+        .err()
+        .expect("a hidden tool cannot recover revoked server permission");
+    assert_eq!(
+        denied.to_string(),
+        old_call
+            .tool_info()
+            .unavailable_to_model_error()
+            .to_string()
+    );
 }

@@ -680,6 +680,7 @@ pub(crate) async fn run_turn(
             }
 
             // Construct the input that we will send to the model.
+            sess.record_queued_mcp_use(step_context.as_ref()).await;
             let sampling_request_input = sess
                 .clone_history()
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
@@ -2490,12 +2491,20 @@ pub(super) async fn built_tools(
         }
         Some(PreparedToolRecommendations::Legacy(_)) | None => None,
     };
+    let exposure = sess.mcp_prompt.exposure(
+        mcp,
+        &turn_context.config,
+        apps_enabled,
+        &sess.get_connector_selection().await,
+        model_info.supports_search_tool,
+    );
     let router = build_tool_router(
         sess,
         turn_context,
         model_info,
         environments,
         mcp,
+        &exposure,
         apps_enabled,
         step_store,
         tool_suggest_candidates.as_ref(),
@@ -3283,6 +3292,15 @@ async fn try_run_sampling_request(
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;
     let mut response_completed = false;
     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+    if cancellation_token.is_cancelled() {
+        return Err(CodexErr::TurnAborted);
+    }
+    // Incremental requests carry declarations in history, leaving prompt.tools empty.
+    sess.mcp_prompt.freeze(
+        step_context.mcp.tools(),
+        &step_context.tool_router.model_visible_specs(),
+        &step_context.mcp.config().mcp_server_catalog,
+    );
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
@@ -3677,6 +3695,7 @@ async fn try_run_sampling_request(
                         .config
                         .features
                         .enabled(Feature::DeferMailboxPreemption)
+                    && !sess.active_turn_has_pending_mcp_server_use_boundary().await
                     && sess
                         .input_queue
                         .should_preempt_sampling_for_mail(&sess.active_turn, &turn_context.sub_id)

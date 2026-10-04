@@ -38,6 +38,7 @@ const COMMAND_COLUMN_WIDTH: ColumnWidthConfig = ColumnWidthConfig::new(
 pub(crate) enum CommandItem {
     Builtin(SlashCommand),
     ServiceTier(ServiceTierCommand),
+    Mcp(super::mcp_completion::McpCompletion),
 }
 
 pub(crate) struct CommandPopup {
@@ -47,6 +48,8 @@ pub(crate) struct CommandPopup {
     side_conversation_active: bool,
     state: ScrollState,
     daybreak_command_description: Option<&'static str>,
+    mcp_server_names: Vec<String>,
+    mcp_candidates: Option<Vec<super::mcp_completion::McpCompletion>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -110,6 +113,10 @@ impl CommandPopup {
         self
     }
 
+    pub(crate) fn set_mcp_server_names(&mut self, names: Vec<String>) {
+        self.mcp_server_names = names;
+    }
+
     pub(crate) fn new(
         flags: CommandPopupFlags,
         service_tier_commands: Vec<ServiceTierCommand>,
@@ -129,6 +136,8 @@ impl CommandPopup {
             side_conversation_active: flags.side_conversation_active,
             state: ScrollState::new(),
             daybreak_command_description: flags.daybreak_command_description,
+            mcp_server_names: Vec::new(),
+            mcp_candidates: None,
         }
     }
 
@@ -157,10 +166,15 @@ impl CommandPopup {
             .and_then(|line| line.strip_prefix('/'))
             .and_then(|rest| rest.split_whitespace().next())
             .unwrap_or_default();
-        if self.command_filter.as_deref() == Some(filter) {
+        let candidates = text
+            .lines()
+            .next()
+            .and_then(|line| super::mcp_completion::candidates(line, &self.mcp_server_names));
+        if self.command_filter.as_deref() == Some(filter) && self.mcp_candidates == candidates {
             return;
         }
         self.command_filter = Some(filter.to_owned());
+        self.mcp_candidates = candidates;
         self.state.reset();
         let items = self.filtered_items();
         // Shutdown commands require a full name or explicit navigation.
@@ -190,6 +204,13 @@ impl CommandPopup {
 
     /// Preserve usage order within each match tier and compute highlight indices.
     fn filtered(&self) -> Vec<(CommandItem, Option<Vec<usize>>)> {
+        if let Some(candidates) = &self.mcp_candidates {
+            return candidates
+                .iter()
+                .cloned()
+                .map(|item| (CommandItem::Mcp(item), None))
+                .collect();
+        }
         let filter = self.command_filter.as_deref().unwrap_or_default();
         let mut out: Vec<(CommandItem, Option<Vec<usize>>)> = Vec::new();
         if filter.is_empty() {
@@ -329,10 +350,16 @@ impl CommandPopup {
 }
 
 impl CommandItem {
-    pub(crate) fn command(&self) -> &str {
+    pub(crate) fn command(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::Builtin(cmd) => cmd.command(),
-            Self::ServiceTier(command) => &command.name,
+            Self::Builtin(cmd) => cmd.command().into(),
+            Self::ServiceTier(command) => command.name.as_str().into(),
+            Self::Mcp(completion) => completion
+                .text()
+                .trim_start_matches('/')
+                .trim_end()
+                .to_string()
+                .into(),
         }
     }
 
@@ -340,6 +367,7 @@ impl CommandItem {
         match self {
             Self::Builtin(cmd) => cmd.description(),
             Self::ServiceTier(command) => &command.description,
+            Self::Mcp(completion) => completion.description(),
         }
     }
 }
@@ -434,7 +462,7 @@ mod tests {
         let matches = popup.filtered_items();
         let has_init = matches.iter().any(|item| match item {
             CommandItem::Builtin(cmd) => cmd.command() == "init",
-            CommandItem::ServiceTier(_) => false,
+            CommandItem::ServiceTier(_) | CommandItem::Mcp(_) => false,
         });
         assert!(
             has_init,
@@ -456,6 +484,7 @@ mod tests {
                 panic!("expected init command, got service tier {command:?}")
             }
             None => panic!("expected a selected command for exact match"),
+            Some(CommandItem::Mcp(command)) => panic!("unexpected MCP completion {command:?}"),
         }
     }
 
@@ -470,6 +499,7 @@ mod tests {
                 panic!("expected model command, got service tier {command:?}")
             }
             None => panic!("expected at least one match for '/mo'"),
+            Some(CommandItem::Mcp(command)) => panic!("unexpected MCP completion {command:?}"),
         }
     }
 
@@ -562,6 +592,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::Mcp(command) => command.text(),
             })
             .collect();
         assert_eq!(
@@ -630,6 +661,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::Mcp(command) => command.text(),
             })
             .collect();
         assert!(
@@ -733,6 +765,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::Mcp(command) => command.text(),
             })
             .collect();
         assert!(
@@ -780,6 +813,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::Mcp(command) => command.text(),
             })
             .collect();
 

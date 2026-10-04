@@ -709,13 +709,22 @@ http_headers = {{ Authorization = "Bearer ordinary-access" }}
     let requests = mock.requests();
     assert_eq!(requests.len(), 4);
     assert_eq!(
+        requests
+            .iter()
+            .map(|request| (
+                request
+                    .tool_by_name("mcp__enterprise", "calendar_list_events")
+                    .is_some(),
+                request
+                    .tool_by_name("mcp__ordinary", "calendar_list_events")
+                    .is_some(),
+            ))
+            .collect::<Vec<_>>(),
+        [(true, true), (true, true), (false, true), (false, true)]
+    );
+    assert_eq!(
         requests[1].header("authorization").as_deref(),
         Some("Bearer account-access"),
-    );
-    let output = requests[1].function_call_output("enterprise-call");
-    assert_eq!(
-        output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"],
-        json!([{"name": "mcp__enterprise__calendar_list_events", "arguments": {}}]),
     );
     let calls = mcp
         .received_requests()

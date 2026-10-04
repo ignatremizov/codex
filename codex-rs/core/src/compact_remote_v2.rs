@@ -23,6 +23,7 @@ use crate::compact_model_fallback::should_retry_with_current_model;
 use crate::compact_pending_input::MAX_RETAINED_AGENT_MESSAGE_TOKENS;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_history::newest_history_item_groups;
+use crate::context::McpServerUseInstructions;
 use crate::context::world_state::WorldState;
 use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -773,9 +774,10 @@ fn select_retained_items(
     let mut remaining = max_tokens;
     let mut selected = BTreeMap::new();
     for group in newest_history_item_groups(items, is_pinned) {
-        if is_pinned(group.source)
-            && group.source.has_explicit_retention_pin()
-            && should_retain(group.source)
+        if McpServerUseInstructions::matches_response_item(&group.source.item)
+            || (is_pinned(group.source)
+                && group.source.has_explicit_retention_pin()
+                && should_retain(group.source))
         {
             group.keep(&mut selected, group.source.clone());
         }
@@ -968,6 +970,10 @@ fn truncate_message_text_to_token_budget(
     }
     Some(envelope)
 }
+
+#[cfg(test)]
+#[path = "compact_remote_v2_mcp_tests.rs"]
+mod mcp_tests;
 
 #[cfg(test)]
 mod tests {

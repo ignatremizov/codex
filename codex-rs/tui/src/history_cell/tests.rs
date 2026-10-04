@@ -982,6 +982,7 @@ unset it, then restart Codex"
 fn mcp_tools_output_from_statuses_renders_status_only_servers() {
     let statuses = vec![McpServerStatus {
         environment_id: None,
+        allow_implicit_invocation: true,
         server_capabilities: None,
         tool_list_meta: None,
         tools_error: None,
@@ -1019,6 +1020,7 @@ fn mcp_tools_output_from_statuses_renders_status_only_servers() {
 fn mcp_tools_output_from_statuses_renders_verbose_inventory() {
     let statuses = vec![McpServerStatus {
         environment_id: None,
+        allow_implicit_invocation: true,
         server_capabilities: None,
         tool_list_meta: None,
         tools_error: None,
