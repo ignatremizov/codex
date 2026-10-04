@@ -624,12 +624,10 @@ async fn additional_context_tool_outputs(tool_outputs: bool) -> Result<()> {
     let configure = move |config: &mut Config| {
         configure_scenario_catalog(config);
         config.include_environment_context = false;
-        if !tool_outputs {
-            config
-                .features
-                .disable(Feature::UntrustedAsToolOutput)
-                .expect("test config should allow feature update");
-        }
+        config
+            .features
+            .set_enabled(Feature::UntrustedAsToolOutput, tool_outputs)
+            .expect("test config should allow feature update");
     };
     let mut test = test_codex()
         .with_config(configure)
@@ -761,6 +759,10 @@ async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(|config| {
             configure_scenario_catalog(config);
+            config
+                .features
+                .enable(Feature::UntrustedAsToolOutput)
+                .expect("keep the untrusted automation payload in a tool output");
             config.model_auto_compact_token_limit = Some(2000);
             config.update_plan_enabled = true;
         })
@@ -2887,6 +2889,10 @@ async fn astra_reads_code_mode_call_timing() -> Result<()> {
         .with_config(|config| {
             configure_scenario_catalog(config);
             config.features.enable(Feature::CodeMode).unwrap();
+            config
+                .features
+                .enable(Feature::CodeModeHostOutputTruncation)
+                .expect("enable the collector whose omission notice this scenario checks");
             // Use the selected cwd as the workspace root on local and remote executors.
             config.workspace_roots = vec![config.cwd.clone()];
             config.code_mode.experimental_show_cell_overhead = true;

@@ -16,6 +16,7 @@ use codex_login::CodexAuth;
 use codex_protocol::AgentPath;
 use codex_protocol::TranscriptFormat;
 use codex_protocol::config_types::ApprovalsReviewer;
+use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::ImageReference;
@@ -24,6 +25,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
@@ -47,6 +49,7 @@ use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
@@ -60,6 +63,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 use test_case::test_case;
 use tokio::sync::oneshot;
 
@@ -110,13 +114,21 @@ async fn guardian_history_survives_restart_and_user_fork(
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
         });
-    let initial = builder.build_with_auto_env(&server).await?;
+    let initial = builder.build_with_remote_and_local_env(&server).await?;
+    // The message-rewriting hook runs on the host. Keep the fixture executor
+    // attached separately so the review still targets the remote command in Docker.
+    let mut environments = local_requests(initial.cwd_path().try_into()?);
+    let executor = initial.executor_environment();
+    if executor.environment().is_remote() {
+        environments.environment_requests.push(executor.request());
+    }
     let authorization = "You may publish the reviewed release.";
     let reply = "Yes";
-    // Keep the first response open until the user's reply preempts it.
+    // Tools dispatch after the first response settles. Hold the continuation
+    // so the user's reply can interrupt the same turn after the question is delivered.
     let (hold_response, gate) = oneshot::channel();
-    let (stream, _) = start_streaming_sse_server(vec![vec![
-        StreamingSseChunk {
+    let (stream, _) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
             gate: None,
             body: sse(vec![
                 ev_response_created("authorized"),
@@ -125,36 +137,68 @@ async fn guardian_history_survives_restart_and_user_fork(
                     "send_message_to_user_async",
                     &json!({"message": original_question}).to_string(),
                 ),
+                ev_completed("authorized"),
             ]),
-        },
-        StreamingSseChunk {
-            gate: Some(gate),
-            body: sse(vec![ev_completed("authorized")]),
-        },
-    ]])
+        }],
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: sse(vec![ev_response_created("waiting-for-reply")]),
+            },
+            StreamingSseChunk {
+                gate: Some(gate),
+                body: sse(vec![ev_completed("waiting-for-reply")]),
+            },
+        ],
+    ])
     .await;
-    mount_response_once(
-        &server,
-        wiremock::ResponseTemplate::new(/*s*/ 307)
-            .insert_header("location", format!("{}/v1/responses", stream.uri())),
-    )
-    .await;
+    for _ in 0..2 {
+        mount_response_once(
+            &server,
+            wiremock::ResponseTemplate::new(/*s*/ 307)
+                .insert_header("location", format!("{}/v1/responses", stream.uri())),
+        )
+        .await;
+    }
     mount_sse_once(&server, sse(vec![ev_completed("confirmed")])).await;
     let input = |text: &str| {
         TurnInputRequest::user_input(vec![UserInput::Text {
             text: text.to_owned(),
             text_elements: Vec::new(),
         }])
+        .with_thread_settings(ThreadSettingsOverrides {
+            environments: Some(environments.clone()),
+            ..Default::default()
+        })
     };
     initial
         .codex
         .start_or_steer_turn(input(authorization))
         .await?;
-    wait_for_event(&initial.codex, |event| {
-        matches!(event, EventMsg::ItemStarted(started)
-            if matches!(&started.item, TurnItem::AgentMessage(message) if message.id == "question"))
-    })
-    .await;
+    let delivered = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        wait_for_event_match(&initial.codex, |event| match event {
+            EventMsg::ItemCompleted(completed) => match &completed.item {
+                TurnItem::AgentMessage(message) if message.id == "question" => {
+                    Some(message.content.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }),
+    )
+    .await
+    .context("async question delivery")?;
+    assert!(
+        matches!(delivered.as_slice(), [AgentMessageContent::Text { text }] if text == delivered_question),
+        "rewritten async question: {delivered:?}"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        stream.wait_for_request_count(/*count*/ 2),
+    )
+    .await
+    .context("question turn continuation")?;
     initial.submit_text_turn(reply).await?;
     drop(hold_response);
     stream.shutdown().await;
@@ -187,6 +231,10 @@ async fn guardian_history_survives_restart_and_user_fork(
         history: Arc::new(items),
         rollout_path: None,
     });
+    let fork_options = codex_core::StartThreadOptions {
+        environments: Some(environments.environment_requests.clone()),
+        ..codex_core::StartThreadOptions::new(initial.config.clone())
+    };
     let fork = if history_mode == ThreadHistoryMode::Paginated {
         let prepared = initial
             .thread_store
@@ -198,7 +246,7 @@ async fn guardian_history_survives_restart_and_user_fork(
         initial
             .thread_manager
             .fork_prepared_thread(
-                codex_core::StartThreadOptions::new(initial.config.clone()),
+                fork_options,
                 prepared,
                 codex_thread_store::InheritedHistoryVisibility::Full,
             )
@@ -206,11 +254,7 @@ async fn guardian_history_survives_restart_and_user_fork(
     } else {
         initial
             .thread_manager
-            .fork_thread_from_history(
-                ForkSnapshot::Interrupted,
-                codex_core::StartThreadOptions::new(initial.config.clone()),
-                history.clone(),
-            )
+            .fork_thread_from_history(ForkSnapshot::Interrupted, fork_options, history.clone())
             .await?
     };
     let resumed = initial
@@ -223,6 +267,12 @@ async fn guardian_history_survives_restart_and_user_fork(
             ClientMcpExtensions::default(),
         )
         .await?;
+    let publish_args = json!({
+        "cmd": "echo publish",
+        "environment_id": executor.selection().environment_id,
+        "sandbox_permissions": "require_escalated",
+    })
+    .to_string();
     for thread in [&fork.thread, &resumed.thread] {
         if pathless_store.is_some() {
             assert_eq!(thread.rollout_path(), None);
@@ -231,11 +281,7 @@ async fn guardian_history_survives_restart_and_user_fork(
             &server,
             vec![
                 sse(vec![
-                    ev_function_call(
-                        "publish",
-                        "exec_command",
-                        r#"{"cmd":"echo publish","sandbox_permissions":"require_escalated"}"#,
-                    ),
+                    ev_function_call("publish", "exec_command", &publish_args),
                     ev_completed("publish"),
                 ]),
                 sse(vec![
@@ -438,6 +484,14 @@ async fn guardian_attributes_local_compaction_to_assistant(
             let authors = text
                 .lines()
                 .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .map(|mut entry| {
+                    if let Some(text) = entry["text"].as_str()
+                        && let Some((summary, _)) = text.split_once("\n\n[SESSION_METADATA]")
+                    {
+                        entry["text"] = json!(summary);
+                    }
+                    entry
+                })
                 .filter(|entry| entry["text"] == summary || entry["text"] == INSTRUCTION)
                 .map(|entry| (entry["text"].clone(), entry["author"].clone()))
                 .collect::<Vec<_>>();

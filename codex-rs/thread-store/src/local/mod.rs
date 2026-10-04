@@ -1909,17 +1909,18 @@ mod tests {
             .await
             .expect("open state db");
         sqlx::query(
-            "CREATE TRIGGER fail_attached_index BEFORE UPDATE OF memory_mode ON threads WHEN NEW.attached_thread_parent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'index failed'); END",
+            "CREATE TRIGGER fail_attached_index AFTER INSERT ON threads WHEN NEW.attached_thread_parent_id IS NOT NULL AND NEW.memory_mode = 'disabled' BEGIN SELECT RAISE(ABORT, 'index failed'); END",
         )
         .execute(&pool)
         .await
         .expect("inject index failure");
         let mut failing_params = params.clone();
         failing_params.metadata.memory_mode = ThreadMemoryMode::Disabled;
-        second
+        let failure = second
             .create_thread(failing_params)
             .await
             .expect_err("indexing must fail");
+        assert!(failure.to_string().contains("index failed"), "{failure}");
         first
             .preflight_delete_threads(&[parent], /*include_fork_references*/ false)
             .await

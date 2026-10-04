@@ -31,6 +31,8 @@ use codex_app_server_protocol::CommandExecutionApprovalDecision;
 use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::CommandExecutionStatus;
 use codex_app_server_protocol::CyberAccessProgram;
+use codex_app_server_protocol::EnvironmentInfoParams;
+use codex_app_server_protocol::EnvironmentInfoResponse;
 use codex_app_server_protocol::FileChangeApprovalDecision;
 use codex_app_server_protocol::FileChangePatchUpdatedNotification;
 use codex_app_server_protocol::FileChangeRequestApprovalResponse;
@@ -906,9 +908,10 @@ async fn turn_start_additional_context_flows_to_model_input(
     let ThreadStartResponse { thread, .. } = mcp
         .start_thread(ThreadStartParams {
             model: Some("mock-model".to_string()),
-            config: (!tool_outputs).then(|| {
-                HashMap::from([("features.untrusted_as_tool_output".to_owned(), json!(false))])
-            }),
+            config: Some(HashMap::from([(
+                "features.untrusted_as_tool_output".to_owned(),
+                json!(tool_outputs),
+            )])),
             ..Default::default()
         })
         .await?;
@@ -3174,13 +3177,13 @@ async fn turn_start_reports_personality_overrides_v2(
 }
 
 #[tokio::test]
-async fn turn_start_defaults_local_image_detail_to_original() -> Result<()> {
+async fn turn_start_defaults_local_image_detail_to_high() -> Result<()> {
     let input_images = run_local_image_turn(/*detail*/ None).await?;
 
     assert_eq!(input_images.len(), 1);
     assert_eq!(
         input_images[0].get("detail").and_then(Value::as_str),
-        Some("original")
+        Some("high")
     );
 
     Ok(())
@@ -3197,6 +3200,33 @@ async fn turn_start_forwards_custom_local_image_detail() -> Result<()> {
     );
 
     Ok(())
+}
+
+async fn executor_login_command_display(
+    app: &mut TestAppServer,
+    environment_id: &str,
+    command: &str,
+) -> Result<String> {
+    let response: EnvironmentInfoResponse = app
+        .request(|request_id| ClientRequest::EnvironmentInfo {
+            request_id,
+            params: EnvironmentInfoParams {
+                environment_id: environment_id.to_owned(),
+            },
+        })
+        .await?;
+    // The test requests use the default login shell on the selected executor.
+    let command_flag = match response.shell.name.as_str() {
+        "bash" | "zsh" | "sh" => "-lc",
+        "powershell" => "-Command",
+        "cmd" => "/c",
+        name => anyhow::bail!("unexpected shell reported by executor {environment_id}: {name}"),
+    };
+    Ok(shlex::try_join([
+        response.shell.path.as_str(),
+        command_flag,
+        command,
+    ])?)
 }
 
 #[tokio::test]
@@ -3217,19 +3247,15 @@ async fn turn_start_exec_approval_toggle_v2() -> Result<()> {
         "import sys, time; time.sleep(0.5); print(sys.argv[1].endswith('7890'))".to_string(),
         format!("Authorization: Bearer {bearer_token}"),
     ];
-    let expected_approval_command = format_with_current_shell_display(&shlex::try_join(
-        first_shell_command.iter().map(String::as_str),
-    )?);
-    let expected_display_command =
-        expected_approval_command.replace(bearer_token, "[REDACTED_SECRET]");
+    let first_command = shlex::try_join(first_shell_command.iter().map(String::as_str))?;
 
-    // Mock server: first turn requests a shell call (elicitation), then completes.
+    // Mock server: first turn requests a command execution (elicitation), then completes.
     // Second turn same, but we'll set approval_policy=never to avoid elicitation.
     let responses = vec![
         create_escalated_command_execution_sse_response(
             first_shell_command,
             /*workdir*/ None,
-            Some(5000),
+            /*yield_time_ms*/ Some(5000),
             "call1",
         )?,
         create_final_assistant_message_sse_response("done 1")?,
@@ -3240,7 +3266,7 @@ async fn turn_start_exec_approval_toggle_v2() -> Result<()> {
                 "print(42)".to_string(),
             ],
             /*workdir*/ None,
-            Some(5000),
+            /*yield_time_ms*/ Some(5000),
             "call2",
         )?,
         create_final_assistant_message_sse_response("done 2")?,
@@ -3264,6 +3290,10 @@ async fn turn_start_exec_approval_toggle_v2() -> Result<()> {
             ..Default::default()
         })
         .await?;
+    let expected_approval_command =
+        executor_login_command_display(&mut mcp, &expected_environment_id, &first_command).await?;
+    let expected_display_command =
+        expected_approval_command.replace(bearer_token, "[REDACTED_SECRET]");
 
     // turn/start — expect CommandExecutionRequestApproval request from server
     let first_turn_id = mcp
@@ -3472,16 +3502,12 @@ async fn run_turn_start_exec_approval_rejection_v2(
         "print(42)".to_string(),
         format!("Authorization: Bearer {bearer_token}"),
     ];
-    let expected_approval_command = format_with_current_shell_display(&shlex::try_join(
-        shell_command.iter().map(String::as_str),
-    )?);
-    let expected_display_command =
-        expected_approval_command.replace(bearer_token, "[REDACTED_SECRET]");
+    let command = shlex::try_join(shell_command.iter().map(String::as_str))?;
 
     let mut responses = vec![create_escalated_command_execution_sse_response(
         shell_command,
         /*workdir*/ None,
-        Some(5000),
+        /*yield_time_ms*/ Some(5000),
         "call-decline",
     )?];
     if expected_rejection.is_some() {
@@ -3496,6 +3522,7 @@ async fn run_turn_start_exec_approval_rejection_v2(
         .with_codex_home(codex_home.as_path())
         .build_initialized()
         .await?;
+    let expected_environment_id = mcp.auto_env_params()?.environment_id;
 
     let ThreadStartResponse { thread, .. } = mcp
         .start_thread(ThreadStartParams {
@@ -3504,6 +3531,10 @@ async fn run_turn_start_exec_approval_rejection_v2(
             ..Default::default()
         })
         .await?;
+    let expected_approval_command =
+        executor_login_command_display(&mut mcp, &expected_environment_id, &command).await?;
+    let expected_display_command =
+        expected_approval_command.replace(bearer_token, "[REDACTED_SECRET]");
 
     let TurnStartResponse { turn } = mcp
         .request(|request_id| ClientRequest::TurnStart {
@@ -3557,6 +3588,10 @@ async fn run_turn_start_exec_approval_rejection_v2(
     assert_eq!(params.item_id, "call-decline");
     assert_eq!(params.thread_id, thread.id);
     assert_eq!(params.turn_id, turn.id);
+    assert_eq!(
+        params.environment_id.as_deref(),
+        Some(expected_environment_id.as_str())
+    );
     assert_eq!(
         params.command.as_deref(),
         Some(expected_approval_command.as_str())

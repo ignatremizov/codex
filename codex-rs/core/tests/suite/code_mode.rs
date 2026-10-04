@@ -319,6 +319,10 @@ fn code_mode_test_builder(disabled_features: &'static [Feature]) -> TestCodexBui
         .with_model("test-gpt-5.1-codex")
         .with_config(move |config| {
             config.features.enable(Feature::CodeMode).unwrap();
+            config
+                .features
+                .enable(Feature::CodeModeHostOutputTruncation)
+                .unwrap();
             for &feature in disabled_features {
                 config.features.disable(feature).unwrap();
             }
@@ -5044,7 +5048,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 // The outer directive limits output after JavaScript emits it; it does not
 // limit `result.output` returned by the nested command.
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
-#[test_case(&[]; "default_grpc")]
+#[test_case(&[]; "server_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_exec_outer_limit_truncates_emitted_output(
@@ -5121,7 +5125,7 @@ Error:\ boom\n
 
 // An overflow notice is outside the observation budget. This distinguishes
 // actual server formatting from Core silently repeating client truncation.
-#[test_case(None; "default")]
+#[test_case(None; "server_grpc")]
 #[test_case(Some(Feature::CodeModeHostOutputTruncation); "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_zero_budget_reports_host_truncation(
@@ -5139,6 +5143,10 @@ text("x".repeat(2 * 1024 * 1024));
 text("end");
 "#,
         move |config| {
+            config
+                .features
+                .enable(Feature::CodeModeHostOutputTruncation)
+                .unwrap();
             if let Some(feature) = disabled_feature {
                 config.features.disable(feature).unwrap();
             }
@@ -5963,7 +5971,7 @@ impl ToolLifecycleContributor for TerminationOutputReady {
 }
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
-#[test_case(&[]; "default_grpc")]
+#[test_case(&[]; "server_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_wait_can_terminate_and_continue(
@@ -6744,7 +6752,7 @@ async fn code_mode_interrupt_terminates_active_cells_and_nested_tools() -> Resul
     Ok(())
 }
 
-#[test_case(&[]; "default_grpc")]
+#[test_case(&[]; "server_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_wait_uses_its_own_max_tokens_budget(
@@ -7140,7 +7148,12 @@ image({{
         "emit images with legacy detail arguments and MCP metadata",
         &code,
         "gpt-5.5",
-        |_| {},
+        |config| {
+            config
+                .features
+                .enable(Feature::UnifiedImageBudget)
+                .expect("enable unified image budget");
+        },
     )
     .await?;
 
@@ -7276,9 +7289,9 @@ async fn code_mode_can_use_view_image_result_with_image_helper(
         .with_model("gpt-5.5")
         .with_config(move |config| {
             let _ = config.features.enable(Feature::CodeMode);
-            if !unified_image_budget {
-                let _ = config.features.disable(Feature::UnifiedImageBudget);
-            }
+            let _ = config
+                .features
+                .set_enabled(Feature::UnifiedImageBudget, unified_image_budget);
         });
     let test = builder.build(&server).await?;
 
@@ -7872,6 +7885,12 @@ async fn code_mode_node_repl_text_evidence_is_visible_only_to_guardian(
             config.guardian_sync_elastic_budget = None;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            if check_detail {
+                config
+                    .features
+                    .enable(Feature::UnifiedImageBudget)
+                    .expect("enable unified image budget");
+            }
             if reviewer_constraint.is_some_and(|value| value != "large_prompt") || check_detail {
                 let reviewer = config
                     .model_catalog

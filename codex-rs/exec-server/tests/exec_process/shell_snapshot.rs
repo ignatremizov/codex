@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
@@ -25,6 +27,75 @@ impl Drop for StartupProcesses {
             }
         }
     }
+}
+
+#[test_case("bash"; "bash")]
+#[test_case("sh"; "sh")]
+#[test_case("zsh"; "zsh")]
+#[tokio::test]
+async fn shell_snapshot_replay_silently_clears_filtered_startup_exports(shell: &str) -> Result<()> {
+    let shell_bin = format!("/bin/{shell}");
+    if shell == "zsh" && !std::path::Path::new(&shell_bin).is_file() {
+        eprintln!("skipping shell snapshot test: {shell_bin} is unavailable");
+        return Ok(());
+    }
+
+    let home = TempDir::new()?;
+    let wrapper = home.path().join(shell);
+    // Introduce the same benign export before capture and replay, as a shell
+    // startup file can do, without depending on machine-wide shell profiles.
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nexport PROFILE_FILTERED=fixture\nexec '{shell_bin}' \"$@\"\n"),
+    )?;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(/*mode*/ 0o700))?;
+    let wrapper = wrapper.to_string_lossy().into_owned();
+    let context = create_process_context(/*use_remote*/ false).await?;
+    let command = r#"test -z "${PROFILE_FILTERED+x}" &&
+    test -z "${__CODEX_SHELL_SNAPSHOT_STATE_0+x}" &&
+    printf 'filtered'"#;
+    let started = context
+        .backend
+        .start(ExecParams {
+            metadata: Default::default(),
+            process_id: "filtered-startup-exports".into(),
+            argv: vec![wrapper.clone(), "-lc".to_string(), command.to_string()],
+            cwd: PathUri::from_host_native_path(home.path())?,
+            env: HashMap::from([
+                (
+                    "HOME".to_string(),
+                    home.path().to_string_lossy().into_owned(),
+                ),
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ]),
+            env_policy: Some(ExecEnvPolicy {
+                inherit: ShellEnvironmentPolicyInherit::None,
+                ignore_default_excludes: false,
+                exclude: vec!["PROFILE_FILTERED".to_string()],
+                r#set: HashMap::new(),
+                include_only: Vec::new(),
+            }),
+            shell_snapshot: Some(ShellSnapshotRequest {
+                scope_id: "filtered-startup-exports".to_string(),
+                shell: ShellInfo {
+                    name: shell.to_string(),
+                    path: wrapper,
+                },
+            }),
+            tty: false,
+            pipe_stdin: false,
+            arg0: None,
+            sandbox: None,
+            enforce_managed_network: false,
+            managed_network: None,
+            network_proxy: None,
+        })
+        .await?;
+    assert_eq!(
+        collect_process_output_from_events(started.process).await?,
+        ("filtered".to_string(), String::new(), Some(0), true)
+    );
+    Ok(())
 }
 
 #[test_case("bash"; "bash")]

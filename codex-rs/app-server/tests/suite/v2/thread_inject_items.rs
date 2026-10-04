@@ -67,6 +67,7 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
         .enable_feature(Feature::Sqlite)
         .enable_feature(Feature::MultiAgentV2)
         .enable_feature(Feature::RetainClientDeveloperMessages)
+        .enable_feature(Feature::UntrustedAsToolOutput)
         .with_extra_config("[memories]\ndisable_on_external_context = true");
     if wake_on_agent_messages {
         config.enable_feature(Feature::WakeOnAgentMessages)
@@ -454,7 +455,32 @@ async fn thread_inject_items_adds_raw_response_items_to_thread_history(
         .await?;
     let ThreadResumeResponse { thread, .. } =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_req)).await??;
-    assert_eq!(thread.turns.len(), expected_requests + 1);
+    // The standalone agent message creates a history-only turn in addition to
+    // the provider requests, including when its delivery wakes the root.
+    assert_eq!(thread.turns.len(), expected_requests + 2);
+    assert_eq!(
+        thread
+            .turns
+            .iter()
+            .filter(|turn| {
+                turn.status == TurnStatus::Completed
+                    && turn.started_at.is_none()
+                    && turn.item_payloads().any(|item| {
+                        matches!(
+                            item,
+                            ThreadItemPayload::AgentMessage {
+                                text,
+                                inter_agent_source: Some(source),
+                                ..
+                            } if text == "Agent message from `/root/worker`:\n\nThe report is ready."
+                                && source.author == "/root/worker"
+                                && source.recipient == "/root"
+                        )
+                    })
+            })
+            .count(),
+        1
+    );
     assert!(thread.turns.iter().any(|turn| {
         turn.id == turn_started.turn.id
             && turn.status == TurnStatus::Completed
@@ -776,7 +802,9 @@ async fn turn_tool_output_retention_preserves_sender_metadata() -> Result<()> {
     )
     .await;
     let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    MockResponsesConfig::new(&server.uri())
+        .enable_feature(Feature::RetainClientToolOutputs)
+        .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build()

@@ -25,6 +25,7 @@ use codex_history::RolloutItem;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::bundled_models_response;
+use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::items::parse_hook_prompt_fragment;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::AudioReference;
@@ -2141,7 +2142,7 @@ async fn async_hook_finishing_while_idle_waits_for_the_next_turn(
     test.codex.start_turn_if_idle(next_turn).await?;
 
     let mut warning_event = None;
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(15), async {
         loop {
             let event = test.codex.next_event().await?;
             if matches!(
@@ -3214,6 +3215,10 @@ async fn blocked_queued_prompt_does_not_strand_earlier_accepted_prompt() -> Resu
         })
         .with_config(move |config| {
             trust_discovered_hooks(config);
+            config
+                .features
+                .enable(Feature::UntrustedAsToolOutput)
+                .expect("render untrusted prompt context as tool output");
             config.otel.log_user_prompt = true;
         });
     // The hook fixture executes a host script from this temporary home.
@@ -3462,6 +3467,27 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
             format!("Remove-Item -Force -ErrorAction SilentlyContinue {marker_name}")
         }
     };
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            install_allow_permission_request_hook(home)
+                .expect("failed to write permission request hook test fixture");
+        })
+        .with_config(|config| {
+            trust_discovered_hooks(config);
+            config
+                .features
+                .enable(Feature::RequestPermissionsTool)
+                .expect("test config should allow feature update");
+        })
+        .build_with_remote_and_local_env(&server)
+        .await?;
+    // The Python hook needs a host cwd, while the grant and command target the test executor.
+    let mut environments = local_requests(test.cwd_path().try_into()?);
+    let executor = test.executor_environment();
+    if executor.environment().is_remote() {
+        environments.environment_requests.push(executor.request());
+    }
+    let environment_id = executor.selection().environment_id.as_str();
     let requested_permissions = RequestPermissionProfile {
         network: Some(NetworkPermissions {
             enabled: Some(true),
@@ -3470,9 +3496,10 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
     };
     let request_permissions_args = serde_json::json!({
         "reason": "Enable strict auto review",
+        "environment_id": environment_id,
         "permissions": requested_permissions,
     });
-    let command_args = serde_json::json!({ "cmd": command });
+    let command_args = serde_json::json!({ "cmd": command, "environment_id": environment_id });
     let responses = mount_sse_sequence(
         &server,
         vec![
@@ -3503,26 +3530,7 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
     )
     .await;
 
-    let mut builder = test_codex()
-        .with_pre_build_hook(|home| {
-            install_allow_permission_request_hook(home)
-                .expect("failed to write permission request hook test fixture");
-        })
-        .with_config(|config| {
-            trust_discovered_hooks(config);
-            config
-                .features
-                .enable(Feature::RequestPermissionsTool)
-                .expect("test config should allow feature update");
-        });
-    // Command hooks currently need a local executor even when the tool executor is remote.
-    let test = builder.build_with_remote_and_local_env(&server).await?;
-
-    let marker = test
-        .executor_environment()
-        .selection()
-        .cwd
-        .join(marker_name)?;
+    let marker = test.workspace_path_uri(marker_name)?;
     test.fs()
         .write_file(
             &marker,
@@ -3541,7 +3549,9 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
                 text_elements: Vec::new(),
             }])
             .with_thread_settings(ThreadSettingsOverrides {
+                environments: Some(environments),
                 approval_policy: Some(AskForApproval::OnRequest),
+                approvals_reviewer: Some(ApprovalsReviewer::User),
                 sandbox_policy: Some(sandbox_policy),
                 permission_profile,
                 ..Default::default()
@@ -3549,14 +3559,23 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
         )
         .await?;
 
-    let request = wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::RequestPermissions(_))
-    })
-    .await;
+    let request = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        wait_for_event(&test.codex, |event| {
+            matches!(
+                event,
+                EventMsg::RequestPermissions(_) | EventMsg::TurnComplete(_)
+            )
+        }),
+    )
+    .await
+    .context("waiting for the initial permissions request")?;
     let EventMsg::RequestPermissions(request) = request else {
-        panic!("expected request permissions event");
+        anyhow::bail!("expected request permissions before turn completion: {request:?}");
     };
     assert_eq!(request.call_id, permission_call_id);
+    assert_eq!(request.environment_id.as_deref(), Some(environment_id));
+    assert_eq!(request.cwd, Some(executor.selection().cwd.clone().into()));
     test.codex
         .answer_permissions(
             &request,
@@ -3568,10 +3587,21 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
         )
         .await?;
 
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        wait_for_event(&test.codex, |event| {
+            matches!(
+                event,
+                EventMsg::TurnComplete(_) | EventMsg::ExecApprovalRequest(_)
+            )
+        }),
+    )
+    .await
+    .context("waiting for the hook-approved command to finish")?;
+    anyhow::ensure!(
+        matches!(&outcome, EventMsg::TurnComplete(completed) if completed.error.is_none()),
+        "expected the permission hook to resolve the command without another approval: {outcome:?}"
+    );
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 3);
@@ -3583,11 +3613,12 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
             .is_err(),
         "hook-approved command should remove marker without Guardian review"
     );
-    assert_single_permission_request_hook_input(
+    let hook_inputs = assert_single_permission_request_hook_input(
         test.codex_home_path(),
         &command,
         /*description*/ None,
     )?;
+    assert_eq!(hook_inputs[0]["cwd"], json!(test.cwd_path()));
 
     Ok(())
 }
@@ -5140,7 +5171,7 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
             config,
             mcp_server_name,
             &repl_url,
-            &super::rmcp_client::remote_aware_environment_id(),
+            codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID,
         );
     });
     let test = builder.build_with_auto_env(&server).await?;

@@ -117,6 +117,26 @@ impl App {
         }
         let contexts = self.key_chord_contexts(tui);
         let select_mode_chord = self.select_mode_owns_chord(tui, key_event);
+        // A Dot can enter message selection from an accepted Find hit.
+        let select_entry_chord = self.key_chord_matcher.is_pending()
+            && self.dot_is_active()
+            && matches!(
+                &self.overlay,
+                Some(Overlay::Transcript(overlay))
+                    if !overlay.is_dot_exchange()
+                        && overlay.is_search_active()
+                        && !overlay.is_search_editing()
+                        && !overlay.is_select_mode()
+            )
+            && matches!(
+                self.key_chord_matcher.clone().advance(
+                    key_event,
+                    &self.keymap.chords,
+                    contexts,
+                ),
+                crate::keymap::KeyChordMatch::Completed(event)
+                    if self.keymap.app.select_transcript.is_pressed(event)
+            );
         if (self
             .overlay
             .as_ref()
@@ -141,6 +161,7 @@ impl App {
                                     .is_none())
                     },
                 )))
+            && !select_entry_chord
             && !select_mode_chord
             && !self.workspace_center_owns_input()
         {

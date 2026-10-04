@@ -1523,9 +1523,10 @@ async fn continue_turn_if_idle_starts_new_turn_with_internal_input() {
         .with_model("gpt-5.6-sol")
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
+            config.features.enable(Feature::FastMode).unwrap();
             config
                 .features
-                .enable(codex_features::Feature::FastMode)
+                .enable(Feature::UntrustedAsToolOutput)
                 .unwrap();
         })
         .build_with_auto_env(&server)
@@ -2249,6 +2250,12 @@ async fn tool_output_retention_is_submission_metadata() -> anyhow::Result<()> {
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::RetainClientToolOutputs)
+                .expect("enable client tool output retention");
+        })
         .build_with_streaming_server(&server)
         .await?;
     for (name, retain) in [("started", true), ("steered", true), ("ordinary", false)] {

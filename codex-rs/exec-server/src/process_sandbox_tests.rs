@@ -500,7 +500,7 @@ async fn sandbox_request_preserves_executor_local_proxy_unix_socket_policy() {
     .await
     .expect("prepare sandbox request with executor-local proxy");
     let capture = wrapped
-        .shell_snapshot_capture_command(&params.argv, "true")
+        .shell_snapshot_capture_command(&params.argv, /*flags*/ None, "true")
         .expect("prepared workload");
     let argv = capture
         .get_args()

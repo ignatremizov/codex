@@ -2391,6 +2391,26 @@ impl ThreadManagerState {
         config: &Config,
     ) -> MultiAgentVersion {
         let inherited = self
+            .multi_agent_version_for_spawn(
+                initial_history,
+                session_source,
+                parent_thread_id,
+                forked_from_thread_id,
+                config,
+            )
+            .await;
+        config.multi_agent_version_for_model(inherited)
+    }
+
+    async fn multi_agent_version_for_spawn(
+        &self,
+        initial_history: &InitialHistory,
+        session_source: Option<&SessionSource>,
+        parent_thread_id: Option<ThreadId>,
+        forked_from_thread_id: Option<ThreadId>,
+        config: &Config,
+    ) -> Option<MultiAgentVersion> {
+        let inherited_multi_agent_version = self
             .initial_multi_agent_version_for_spawn(
                 initial_history,
                 session_source,
@@ -2398,7 +2418,23 @@ impl ThreadManagerState {
                 forked_from_thread_id,
             )
             .await;
-        config.multi_agent_version_for_model(inherited)
+        let configured_multi_agent_version = config.multi_agent_version_from_features();
+        if matches!(
+            session_source,
+            Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }))
+        ) && matches!(
+            initial_history,
+            InitialHistory::New | InitialHistory::Cleared
+        ) && configured_multi_agent_version == MultiAgentVersion::V2
+            && matches!(
+                inherited_multi_agent_version,
+                None | Some(MultiAgentVersion::V1)
+            )
+        {
+            return Some(MultiAgentVersion::V2);
+        }
+
+        inherited_multi_agent_version
     }
 
     async fn initial_multi_agent_version_for_spawn(
@@ -3031,11 +3067,12 @@ impl ThreadManagerState {
             }
             SessionIsolation::Inherit => (
                 inherited_exec_policy,
-                self.initial_multi_agent_version_for_spawn(
+                self.multi_agent_version_for_spawn(
                     &initial_history,
                     Some(&session_source),
                     parent_thread_id,
                     forked_from_thread_id,
+                    &config,
                 )
                 .await,
             ),

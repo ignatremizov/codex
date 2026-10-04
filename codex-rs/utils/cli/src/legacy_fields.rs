@@ -1,12 +1,11 @@
 //! Frozen field names from the config schema, including serde aliases, flattened maps,
 //! and accepted fields omitted from the schema. Do not regenerate with new config fields.
-//! The last addition preserves per-launch revocation of MCP helper environment grants.
+//! Includes maintained fork fields at the integration boundary.
 //! `*` matches one map key. `**` denotes an opaque user payload.
 
 pub(super) fn fields(path: &str) -> &'static str {
     match path {
-        "" => concat!(
-            "agents allow_login_shell allow_symlinked_codex_home analytics approval_policy approvals_reviewer
+        "" => "agents allow_login_shell allow_symlinked_codex_home analytics approval_policy approval_timeout_ms approvals_reviewer
             apps apps_mcp_product_sku audio auto_review background_terminal_max_timeout browser_use
             chatgpt_base_url check_for_update_on_startup cli_auth_credentials_store cloud code_mode
             compact_prompt computer_use daybreak default_permissions desktop developer_instructions
@@ -20,24 +19,26 @@ pub(super) fn fields(path: &str) -> &'static str {
             include_environment_context_time include_permissions_instructions instructions
             js_repl_node_module_dirs js_repl_node_path log_dir marketplaces mcp_enterprise_managed_auth
             mcp_oauth_callback_port mcp_oauth_callback_url mcp_oauth_credentials_store
-            mcp_optional_startup_grace_ms mcp_servers memories model model_auto_compact_token_limit
+            mcp_optional_startup_grace_ms mcp_servers mcp_tool_approvals memories model model_auto_compact_token_limit
             model_auto_compact_token_limit_scope model_catalog_json model_context_window model_instructions_file
             model_post_turn_compact_threshold_percent model_provider model_providers model_reasoning_effort
             model_reasoning_summary model_verbosity notice notify openai_base_url orchestrator oss_provider otel
             permissions personality plan_mode_reasoning_effort plugins profile profiles
             project_doc_fallback_filenames project_doc_max_bytes project_root_markers projects realtime
-            responses responses_api_metadata review_model rollout_trace sandbox_mode sandbox_workspace_write
+            remote_compaction_handoff_fallback_model remote_compaction_handoff_model responses
+            responses_api_metadata review_model rollout_trace sandbox_mode sandbox_workspace_write
             service_tier shell_environment_policy show_raw_agent_reasoning skills sqlite_home
             suppress_unstable_features_warning thread_unload_delay_secs tool_output_token_limit tool_suggest
-            tools tui web_search windows",
-        ),
-        "agents" => "* default_subagent_model default_subagent_reasoning_effort enabled interrupt_message
+            tools tui unified_exec_write_stdin_yield_time_ms unified_exec_yield_time_ms
+            user_shell_command_timeout_ms web_search windows",
+        "agents" => "* allow_history_forks default_subagent_model default_subagent_reasoning_effort enabled interrupt_message
             job_max_runtime_seconds max_concurrent_threads_per_session max_depth max_threads",
         "agents.*" => "config_file description nickname_candidates",
         "analytics" | "cloud.skills" | "feedback" | "orchestrator.mcp" | "orchestrator.skills"
-        | "plugins._default" | "profiles.*.analytics"
-        | "profiles.*.tools.experimental_request_user_input" | "profiles.*.tools.update_plan"
-        | "skills.bundled" | "tools.experimental_request_user_input" | "tools.update_plan" => "enabled",
+        | "plugins._default" | "profiles.*.analytics" | "profiles.*.tools.compact"
+        | "profiles.*.tools.experimental_request_user_input" | "profiles.*.tools.list_agents"
+        | "profiles.*.tools.update_plan" | "skills.bundled" | "tools.compact"
+        | "tools.experimental_request_user_input" | "tools.list_agents" | "tools.update_plan" => "enabled",
         "approval_policy" | "profiles.*.approval_policy" => "granular",
         "approval_policy.granular" | "profiles.*.approval_policy.granular" => "mcp_elicitations request_permissions rules sandbox_approval skill_approval",
         "apps" | "plugins" => "* _default",
@@ -48,7 +49,8 @@ pub(super) fn fields(path: &str) -> &'static str {
         | "features.guardianv2.sync_elastic_sections" | "features.network_proxy.credentials"
         | "features.network_proxy.domains" | "features.network_proxy.unix_sockets" | "hooks.state"
         | "marketplaces" | "mcp_servers" | "mcp_servers.*.env" | "mcp_servers.*.env_http_headers"
-        | "mcp_servers.*.http_headers" | "mcp_servers.*.tools" | "model_providers"
+        | "mcp_servers.*.http_headers" | "mcp_servers.*.tools" | "mcp_tool_approvals"
+        | "mcp_tool_approvals.*" | "model_providers"
         | "model_providers.*.env_http_headers" | "model_providers.*.http_headers"
         | "model_providers.*.query_params"
         | "notice.external_config_migration_prompts.project_last_prompted_at"
@@ -94,8 +96,7 @@ pub(super) fn fields(path: &str) -> &'static str {
         | "hooks.SubagentStop.hooks.input" | "hooks.UserPromptSubmit.hooks.input"
         | "plugins.*.mcp_servers.*.ema_auth" => "**",
         "experimental_thread_store" | "tool_suggest.disabled_tools" | "tool_suggest.discoverables" => "id type",
-        "features" | "profiles.*.features" => concat!(
-            "agent_message_board agent_message_board_mcp analytics_plan_history api_key_cyber_access_programs
+        "features" | "profiles.*.features" => "agent_message_board agent_message_board_mcp analytics_plan_history api_key_cyber_access_programs
             api_key_model_discovery app_server_websocket_compression apply_patch_freeform
             apply_patch_preserve_line_endings apply_patch_streaming_events apps apps_early_resource_discovery
             apps_mcp_path_override artifact async_compaction async_compaction_root_only auth_elicitation
@@ -114,7 +115,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             enable_mcp_apps enable_request_compression exec_permission_approvals executed_tool_call_metadata
             executor_capability_discovery executor_capability_discovery_v2 experimental_use_unified_exec_tool
             experimental_windows_sandbox external_agent_memory_import external_migration fast_mode
-            file_backed_tool_audio gateway_setup_wizard gcp_setup_wizard goals guardian_approval
+            file_backed_tool_audio fork_prompt_edits gateway_setup_wizard gcp_setup_wizard goals guardian_approval
             guardian_conversation_history_tools guardian_denial_reconsideration
             guardian_enhanced_node_repl_transcripts guardian_ext guardian_include_additional_context
             guardian_native_action_framing guardian_native_multi_agent_history guardian_nested_approval_context
@@ -134,7 +135,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             omit_skill_descriptions output_token_replay per_environment_context personality
             plugin_discovery_prefetch plugin_hooks plugin_sharing plugins powershell_shell_version
             prediction_preserve_parent_tools prefer_mxc prevent_idle_sleep psp realtime_conversation
-            realtime_frames_local reasoning_effort_override recommended_plugins remote_compaction_v2
+            realtime_frames_local reasoning_effort_override recommended_plugins remote_compaction remote_compaction_v2
             remote_control remote_models remote_plugin request_permissions request_permissions_tool request_rule
             resize_all_images respect_system_proxy responses_websockets responses_websockets_v2
             restored_history_prewarm retain_client_developer_messages retain_client_tool_outputs rollout_budget
@@ -150,10 +151,9 @@ pub(super) fn fields(path: &str) -> &'static str {
             ultrafast_mode unavailable_dummy_tools unbounded_connection_retries undo unified_exec
             unified_exec_tty unified_exec_zsh_fork unified_image_budget untrusted_as_tool_output
             use_agent_identity use_legacy_landlock use_linux_sandbox_bwrap use_xaa utc_environment_date
-            view_image wake_on_agent_messages web_search web_search_cached web_search_indexed_default
+            view_image voice_transcription wake_on_agent_messages web_search web_search_cached web_search_indexed_default
             web_search_request windows_sandbox_service workspace_dependencies workspace_owner_usage_nudge
             worktrees write_stdin_approval",
-        ),
         "features.apps_mcp_path_override" | "profiles.*.features.apps_mcp_path_override" => "enabled path",
         "features.async_compaction" | "profiles.*.features.async_compaction" => "enabled model_async_compact_threshold_percent",
         "features.code_mode" | "profiles.*.features.code_mode" => "default_exec_yield_time_ms direct_only_tool_namespaces enabled excluded_tool_namespaces
@@ -177,15 +177,13 @@ pub(super) fn fields(path: &str) -> &'static str {
             max_instruction_tokens",
         "features.guardianv3.housekeeper" | "profiles.*.features.guardianv3.housekeeper" => "routing_instructions batch_timeout_ms",
         "features.guardianv3.reviewer" | "profiles.*.features.guardianv3.reviewer" => "retrieval_instructions",
-        "features.multi_agent_v2" | "profiles.*.features.multi_agent_v2" => concat!(
-            "default_wait_timeout_ms disable_direct_message disable_native_tools enabled
+        "features.multi_agent_v2" | "profiles.*.features.multi_agent_v2" => "default_fork_turns default_wait_timeout_ms disable_direct_message disable_native_tools enabled
             expose_spawn_agent_model_overrides expose_spawn_agent_service_tier hide_spawn_agent_metadata
             interrupt_at_item_boundary max_concurrent_threads_per_session max_wait_timeout_ms
-            message_board_in_memory message_board_remote min_wait_timeout_ms multi_agent_mode_hint_text
+            message_board_in_memory message_board_remote message_delivery min_wait_timeout_ms multi_agent_mode_hint_text
             non_code_mode_only preserve_fork_prefix root_agent_usage_hint_text subagent_developer_instructions
             subagent_usage_hint_text tool_namespace usage_hint_enabled
             usage_hint_text wait_agent_enabled",
-        ),
         "features.multi_agent_v2.message_board_remote"
         | "profiles.*.features.multi_agent_v2.message_board_remote" => "bearer_token bearer_token_env_var url",
         "features.network_proxy" | "profiles.*.features.network_proxy" => "allow_local_binding allow_upstream_proxy credential_broker credentials
@@ -193,18 +191,14 @@ pub(super) fn fields(path: &str) -> &'static str {
             enable_socks5_udp enabled mode proxy_url socks_url transparent_tcp unix_sockets",
         "features.network_proxy.credentials.*" | "profiles.*.features.network_proxy.credentials.*" => "auth env header patterns prefix url_prefix_from_env url_prefixes",
         "features.non_prefixed_mcp_tool_names" | "profiles.*.features.non_prefixed_mcp_tool_names" => "enabled server_names",
-        "features.rollout_budget" | "profiles.*.features.rollout_budget" => concat!(
-            "enabled enforce_limit limit_budget limit_tokens prefill_token_weight reminder_at_context_start
+        "features.rollout_budget" | "profiles.*.features.rollout_budget" => "enabled enforce_limit limit_budget limit_tokens prefill_token_weight reminder_at_context_start
             reminder_at_remaining_tokens sampling_token_weight",
-        ),
         "features.runtime_agent_instances" | "features.sleep_tool"
         | "profiles.*.features.runtime_agent_instances" | "profiles.*.features.sleep_tool" => "enabled mode",
         "features.send_message_to_user_async" | "profiles.*.features.send_message_to_user_async" => "direct_only root_agent subagents",
-        "features.token_budget" | "profiles.*.features.token_budget" => concat!(
-            "auto_compact_fallback_buffer_tokens auto_compact_fallback_prompt context_window_as_tool_output
+        "features.token_budget" | "profiles.*.features.token_budget" => "auto_compact_fallback_buffer_tokens auto_compact_fallback_prompt context_window_as_tool_output
             enabled guidance_message reminder_message_template
             reminder_threshold_tokens use_history_notes_extension",
-        ),
         "features.tool_registry" | "profiles.*.features.tool_registry" => "error_on_tool_collisions turn_metadata_includes_tool_info",
         "ghost_snapshot" => "disable_warnings ignore_large_untracked_dirs ignore_large_untracked_files
             ignore_untracked_files_over_bytes large_untracked_dir_warning_threshold",
@@ -226,7 +220,8 @@ pub(super) fn fields(path: &str) -> &'static str {
         "marketplaces.*" => "auto_update last_revision last_updated ref source source_type sparse_paths",
         "mcp_enterprise_managed_auth" => "idp",
         "mcp_enterprise_managed_auth.idp" => "client_id client_secret issuer token_endpoint_auth_method",
-        "mcp_servers.*" => "args auth bearer_token bearer_token_env_var command cwd default_tools_approval_mode disabled_tools
+        "mcp_servers.*" => "allow_implicit_invocation args auth bearer_token bearer_token_env_var command cwd
+            default_tools_approval_mode disabled_tools
             enabled enabled_tools env env_http_headers env_vars environment_id http_headers http_headers_helper
             http_headers_helper_env_vars name oauth oauth_resource omit_tools_from required scopes
             startup_readiness startup_timeout_ms startup_timeout_sec supports_parallel_tool_calls
@@ -253,7 +248,7 @@ pub(super) fn fields(path: &str) -> &'static str {
         "model_providers.*.gateway_oauth.delivery" => "kind name scheme",
         "notice" => "external_config_migration_prompts fast_default_opt_out hide_full_access_warning
             hide_gov_cloud_guidance hide_gpt-5.1-codex-max_migration_prompt hide_gpt5_1_migration_prompt
-            hide_rate_limit_model_nudge hide_world_writable_warning model_migrations",
+            hide_rate_limit_model_nudge hide_security_setup_notice hide_world_writable_warning model_migrations",
         "notice.external_config_migration_prompts" => "home home_last_prompted_at project_last_prompted_at projects",
         "orchestrator" => "mcp skills",
         "otel" => "environment exporter headers_helper headers_helper_refresh_interval_ms log_agent_responses
@@ -285,14 +280,14 @@ pub(super) fn fields(path: &str) -> &'static str {
         "permissions.*.network.mitm.hooks.*" => "action body headers host methods path_prefixes ports query schemes",
         "plugins.*" => "apps auto_provision enabled mcp_servers release_id remote_plugin_id",
         "plugins.*.mcp_servers.*" => "default_tools_approval_mode disabled_tools ema_auth enabled enabled_tools tools",
-        "profiles.*" => "analytics approval_policy approvals_reviewer chatgpt_base_url experimental_compact_prompt_file
+        "profiles.*" => "analytics approval_policy approval_timeout_ms approvals_reviewer chatgpt_base_url experimental_compact_prompt_file
             experimental_use_unified_exec_tool features include_apps_instructions
             include_collaboration_mode_instructions include_environment_context include_environment_context_time
             include_permissions_instructions js_repl_node_module_dirs js_repl_node_path model model_catalog_json
             model_instructions_file model_provider model_reasoning_effort model_reasoning_summary
             model_verbosity oss_provider personality plan_mode_reasoning_effort sandbox_mode service_tier tools
             tui web_search windows",
-        "profiles.*.tools" | "tools" => "experimental_request_user_input update_plan web_search",
+        "profiles.*.tools" | "tools" => "compact experimental_request_user_input list_agents update_plan web_search",
         "profiles.*.tools.web_search" | "tools.web_search" => "allowed_domains context_size location",
         "profiles.*.tools.web_search.location" | "tools.web_search.location" => "city country region timezone",
         "profiles.*.tui" => "session_picker_view whimsy",
@@ -306,13 +301,17 @@ pub(super) fn fields(path: &str) -> &'static str {
         "skills" => "bundled config include_instructions max_context_tokens",
         "skills.config" => "enabled name path",
         "tool_suggest" => "disabled_tools discoverables",
-        "tui" => "agents_overview_grouping alternate_screen animations auto_recap collapse_turn_details copy_on_select
-            copy_on_select_clear_selection default_hosts disable_paste_burst effects fullscreen_transcript
+        "tui" => "agent_notification_preview_graphemes agent_prompt_preview_lines agent_response_preview_lines
+            agents_overview_grouping alternate_screen animations auto_recap collapse_turn_details
+            command_output_preview_lines copy_on_select copy_on_select_clear_selection default_hosts
+            diff_add_bg diff_background diff_del_bg disable_paste_burst effects
+            exec_approval_notification_preview_graphemes expand_patch_edits fullscreen_transcript
             keymap model_availability_nux mouse_scroll_speed notification_condition notification_method
-            notifications pet pet_anchor presets question_esc_back raw_output_mode rendering resume_cwd
-            right_click_paste screen_reader_detection_done session_picker_view show_server_version_notice
-            show_tooltips sidebar_width_percent status_line status_line_provider status_line_use_colors
-            terminal_resize_reflow_max_rows terminal_title theme vim_mode_default whimsy",
+            notifications pet pet_anchor presets question_esc_back raw_output_mode rename_prompt rendering
+            resume_cwd right_click_paste screen_reader_detection_done session_picker_view show_compact_summary
+            show_server_version_notice show_tooltips sidebar_width_percent status_line status_line_provider
+            status_line_use_colors terminal_resize_reflow_max_rows terminal_title theme
+            user_input_notification_preview_graphemes user_shell_output_preview_lines vim_mode_default whimsy",
         "tui.effects" => "effort progress shimmer starfield title welcome",
         "tui.keymap" => "agents approval chat composer editor global list pager vim_normal vim_operator vim_search
             vim_text_object",
@@ -322,7 +321,7 @@ pub(super) fn fields(path: &str) -> &'static str {
         "tui.keymap.chat" => "decrease_reasoning_effort edit_queued_message increase_reasoning_effort interrupt_turn
             next_permission_mode open_presets previous_permission_mode prompt_stack_back skip_question
             toggle_voice toggle_voice_mute",
-        "tui.keymap.composer" => "history_search_next history_search_previous queue redo submit toggle_shortcuts undo",
+        "tui.keymap.composer" => "history_search_next history_search_previous queue redo submit toggle_dictation toggle_shortcuts undo",
         "tui.keymap.editor" => "delete_backward delete_backward_word delete_forward delete_forward_word insert_newline kill_line_end
             kill_line_start kill_whole_line move_down move_left move_line_end move_line_start move_right move_up
             move_word_left move_word_right yank",

@@ -258,6 +258,7 @@ fn localize_config_arg(mut command: clap::Command) -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pretty_assertions::assert_eq;
 
     #[test]
     fn legacy_override_labels_mask_names_and_deduplicate_spellings() {
@@ -277,7 +278,7 @@ mod tests {
             .map(String::from)
             .into(),
         };
-        pretty_assertions::assert_eq!(
+        assert_eq!(
             overrides.legacy_keys().expect("legacy keys"),
             BTreeSet::from([
                 "features.guardianv2.thread_context".to_string(),
@@ -293,6 +294,156 @@ mod tests {
                 "tui.effects.starfield".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn legacy_overrides_accept_maintained_fork_fields() {
+        let overrides = CliConfigOverrides {
+            raw_overrides: [
+                "agents.allow_history_forks=true",
+                "approval_timeout_ms=30000",
+                "remote_compaction_handoff_fallback_model='fallback'",
+                "remote_compaction_handoff_model='handoff'",
+                "unified_exec_write_stdin_yield_time_ms=500",
+                "unified_exec_yield_time_ms=1000",
+                "user_shell_command_timeout_ms=60000",
+                "features.remote_compaction=true",
+                "features.fork_prompt_edits=true",
+                "features.voice_transcription=false",
+                "features.multi_agent_v2={enabled=true, default_fork_turns='none', message_delivery='encrypted', preserve_fork_prefix=true}",
+                "mcp_servers.local.allow_implicit_invocation=false",
+                "mcp_tool_approvals.local.list=true",
+                "mcp_tool_approvals={'example.org'={'tool.name'=false}}",
+                "notice.hide_security_setup_notice=true",
+                "profiles.dev.approval_timeout_ms=15000",
+                "profiles={dev={features={fork_prompt_edits=true, remote_compaction=false, voice_transcription=true}}}",
+                "profiles.dev.features.multi_agent_v2.default_fork_turns='none'",
+                "profiles.dev.features.multi_agent_v2.message_delivery='plaintext'",
+                "profiles.dev.tools.compact={enabled=true}",
+                "profiles.dev.tools.list_agents.enabled=false",
+                "tools.compact.enabled=false",
+                "tools.list_agents={enabled=true}",
+                "tui.agent_notification_preview_graphemes=100",
+                "tui.agent_prompt_preview_lines=4",
+                "tui.agent_response_preview_lines=4",
+                "tui.collapse_turn_details=true",
+                "tui.command_output_preview_lines=4",
+                "tui.diff_add_bg='#001100'",
+                "tui.diff_background='auto'",
+                "tui.diff_del_bg='#110000'",
+                "tui.exec_approval_notification_preview_graphemes=100",
+                "tui.expand_patch_edits=true",
+                "tui.keymap.composer.toggle_dictation=[]",
+                "tui.rename_prompt='Name the task'",
+                "tui.show_compact_summary=true",
+                "tui.user_input_notification_preview_graphemes=100",
+                "tui.user_shell_output_preview_lines=4",
+                "model=example",
+                "thread_unload_delay_secs=60",
+            ]
+            .map(String::from)
+            .into(),
+        };
+        assert_eq!(
+            overrides.legacy_keys().expect("maintained fork fields"),
+            [
+                "agents.allow_history_forks",
+                "approval_timeout_ms",
+                "features.fork_prompt_edits",
+                "features.multi_agent_v2.default_fork_turns",
+                "features.multi_agent_v2.enabled",
+                "features.multi_agent_v2.message_delivery",
+                "features.multi_agent_v2.preserve_fork_prefix",
+                "features.remote_compaction",
+                "features.voice_transcription",
+                "mcp_servers.*.allow_implicit_invocation",
+                "mcp_tool_approvals.*.*",
+                "model",
+                "notice.hide_security_setup_notice",
+                "profiles.*.approval_timeout_ms",
+                "profiles.*.features.fork_prompt_edits",
+                "profiles.*.features.multi_agent_v2.default_fork_turns",
+                "profiles.*.features.multi_agent_v2.message_delivery",
+                "profiles.*.features.remote_compaction",
+                "profiles.*.features.voice_transcription",
+                "profiles.*.tools.compact.enabled",
+                "profiles.*.tools.list_agents.enabled",
+                "remote_compaction_handoff_fallback_model",
+                "remote_compaction_handoff_model",
+                "thread_unload_delay_secs",
+                "tools.compact.enabled",
+                "tools.list_agents.enabled",
+                "tui.agent_notification_preview_graphemes",
+                "tui.agent_prompt_preview_lines",
+                "tui.agent_response_preview_lines",
+                "tui.collapse_turn_details",
+                "tui.command_output_preview_lines",
+                "tui.diff_add_bg",
+                "tui.diff_background",
+                "tui.diff_del_bg",
+                "tui.exec_approval_notification_preview_graphemes",
+                "tui.expand_patch_edits",
+                "tui.keymap.composer.toggle_dictation",
+                "tui.rename_prompt",
+                "tui.show_compact_summary",
+                "tui.user_input_notification_preview_graphemes",
+                "tui.user_shell_output_preview_lines",
+                "unified_exec_write_stdin_yield_time_ms",
+                "unified_exec_yield_time_ms",
+                "user_shell_command_timeout_ms",
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
+    fn legacy_overrides_reject_unknown_fork_fields_and_scopes() {
+        for (raw, unknown_path) in [
+            (
+                "features.multi_agent_v2={message_delivery='encrypted', future_key=true}",
+                "features.multi_agent_v2.future_key",
+            ),
+            (
+                "profiles.dev.features.multi_agent_v2.future_key=true",
+                "profiles.*.features.multi_agent_v2.future_key",
+            ),
+            (
+                "mcp_tool_approvals={server={tool={future_key=true}}}",
+                "mcp_tool_approvals.*.*.future_key",
+            ),
+            (
+                "mcp_tool_approvals.server.tool.future_key=true",
+                "mcp_tool_approvals.*.*.future_key",
+            ),
+            ("tools.compact.future_key=true", "tools.compact.future_key"),
+            (
+                "profiles.dev.tools.list_agents={future_key=true}",
+                "profiles.*.tools.list_agents.future_key",
+            ),
+            (
+                "profiles.dev.tui.show_compact_summary=true",
+                "profiles.*.tui.show_compact_summary",
+            ),
+            (
+                "profiles.dev.mcp_tool_approvals.server.tool=true",
+                "profiles.*.mcp_tool_approvals",
+            ),
+            (
+                "plugins.example.mcp_servers.local.allow_implicit_invocation=false",
+                "plugins.*.mcp_servers.*.allow_implicit_invocation",
+            ),
+        ] {
+            let overrides = CliConfigOverrides {
+                raw_overrides: vec![raw.into()],
+            };
+            let error = overrides.legacy_keys().expect_err(raw);
+            assert!(
+                error.contains(&format!("unknown configuration field `{unknown_path}`")),
+                "{raw}: {error}"
+            );
+        }
     }
 
     #[test]

@@ -775,8 +775,18 @@ async fn returning_from_replies_preserves_the_accepted_find_hit() -> Result<()> 
         TuiEvent::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
         TuiEvent::Key(KeyCode::Char('[').into()),
         TuiEvent::Draw,
-        TuiEvent::Key(KeyCode::Enter.into()),
-        TuiEvent::Draw,
+    ] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, event)).await?;
+    }
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::Transcript(reader)) if reader.is_select_mode() && reader.is_search_active()
+    ));
+    for event in [TuiEvent::Key(KeyCode::Enter.into()), TuiEvent::Draw] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, event)).await?;
+    }
+    assert!(matches!(&app.overlay, Some(Overlay::Transcript(reader)) if reader.is_dot_exchange()));
+    for event in [
         TuiEvent::Key(KeyCode::Esc.into()),
         TuiEvent::Draw,
         TuiEvent::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
@@ -785,7 +795,13 @@ async fn returning_from_replies_preserves_the_accepted_find_hit() -> Result<()> 
     ] {
         Box::pin(app.handle_tui_event(&mut tui, &mut server, event)).await?;
     }
-    assert_eq!(app.chat_widget.dot_reply.as_ref().unwrap().message_id, "8");
+    assert_eq!(
+        app.chat_widget
+            .dot_reply
+            .as_ref()
+            .map(|reply| reply.message_id.as_str()),
+        Some("8")
+    );
     server.shutdown().await?;
     Ok(())
 }

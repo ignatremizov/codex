@@ -42,6 +42,8 @@ use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
+use codex_app_server_protocol::ThreadSetNameParams;
+use codex_app_server_protocol::ThreadSetNameResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnStartParams;
@@ -692,10 +694,21 @@ async fn deleted_project_is_dropped_before_first_durable_thread_persistence() ->
     let started = server
         .start_thread(ThreadStartParams {
             project_id: Some(project.project.id.clone()),
+            history_mode: Some(ThreadHistoryMode::Paginated),
             ..Default::default()
         })
         .await?;
     let _: serde_json::Value = server.read_notification("thread/started").await?;
+    let materialized: ThreadReadResponse = server
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: started.thread.id.clone(),
+                include_turns: true,
+            },
+        })
+        .await?;
+    assert!(materialized.thread.turns.is_empty());
 
     server.clear_message_buffer();
     let _: ProjectDeleteResponse = server
@@ -717,6 +730,15 @@ async fn deleted_project_is_dropped_before_first_durable_thread_persistence() ->
         })
         .await?;
     assert_eq!(read_after_delete.thread.project_id, None);
+    let _: ThreadSetNameResponse = server
+        .request(|request_id| ClientRequest::ThreadSetName {
+            request_id,
+            params: ThreadSetNameParams {
+                thread_id: started.thread.id.clone(),
+                name: "Saved after project deletion".to_string(),
+            },
+        })
+        .await?;
     server
         .start_turn_and_wait_for_completion(TurnStartParams {
             thread_id: started.thread.id.clone(),
@@ -757,6 +779,10 @@ async fn deleted_project_is_dropped_before_first_durable_thread_persistence() ->
         .await?;
     assert_eq!(unassigned.data.len(), 1);
     assert_eq!(unassigned.data[0].id, started.thread.id);
+    assert_eq!(
+        unassigned.data[0].name.as_deref(),
+        Some("Saved after project deletion")
+    );
     Ok(())
 }
 

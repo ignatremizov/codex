@@ -170,7 +170,8 @@ async fn capture_reaches_remote_rtp_and_mute_discards_queued_and_partial_audio()
             .with_interceptor_registry(crate::incoming::rtp_registry(move |packet, _| {
                 sender.try_send(packet).unwrap()
             }))
-            .with_udp_addrs(vec!["0.0.0.0:0"])
+            // Keep the synthetic answer's ICE candidates independent of the host's interfaces.
+            .with_udp_addrs(vec!["127.0.0.1:0"])
             .build()
             .await
             .unwrap();

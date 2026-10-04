@@ -33,7 +33,7 @@ impl State {
 
 impl App {
     /// Settings can disable Dots one event before the visible widget is replaced.
-    pub(super) fn dot_is_active(&self) -> bool {
+    pub(in crate::app) fn dot_is_active(&self) -> bool {
         self.chat_widget.dot_room.is_some() && self.config.features.enabled(Feature::TuiDots)
     }
 

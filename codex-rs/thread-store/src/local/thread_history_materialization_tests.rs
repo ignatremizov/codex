@@ -3451,8 +3451,12 @@ async fn live_paginated_history_is_readable_before_metadata_is_indexed()
         })
     ));
 
-    // Exercise the store between writing the rollout and LiveThread's metadata update.
-    crate::local::live_writer::persist_thread(&store, thread_id).await?;
+    // Stop at the recorder barrier, before the store seeds the index from the header.
+    {
+        let (recorder, _, _) =
+            crate::local::live_writer::live_writer_parts(&store, thread_id).await?;
+        recorder.persist().await?;
+    }
     let runtime = store.state_db().await.unwrap();
     assert_eq!(runtime.get_thread(thread_id).await?, None);
     assert!(store.list_turns(turns.clone()).await?.turns.is_empty());
@@ -3533,6 +3537,8 @@ async fn live_paginated_history_is_readable_before_metadata_is_indexed()
     // A resumed archive cannot use the creation-time fallback to bypass archive filtering.
     let path = store.live_rollout_path(thread_id).await?;
     store.shutdown_thread(thread_id).await?;
+    // Shutdown indexes the materialized header. Exercise a resumed archive with no index row.
+    runtime.delete_thread(thread_id).await?;
     let archive = home.path().join(codex_rollout::ARCHIVED_SESSIONS_SUBDIR);
     std::fs::create_dir_all(&archive)?;
     let archived_path = archive.join(path.file_name().unwrap());

@@ -57,20 +57,27 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
                 .with_lite(/*lite*/ true)
                 .build();
             let (media, mut remote_audio) = crate::audio_track::AudioTrack::new().unwrap();
-            let builder = PeerConnectionBuilder::new()
+            // Both peers need a loopback candidate: TCP dials loopback from a
+            // loopback source, which wildcard ICE gathering does not advertise.
+            let (udp_addrs, tcp_addrs) = if tcp {
+                (Vec::new(), vec!["127.0.0.1:0"])
+            } else {
+                (vec!["127.0.0.1:0"], Vec::new())
+            };
+            let remote = PeerConnectionBuilder::new()
                 .with_media_engine(media)
                 .with_setting_engine(settings)
-                .with_handler(Arc::new(RemoteEvents(sender, gathered.clone())));
-            let remote = if tcp {
-                builder.with_tcp_addrs(vec!["0.0.0.0:0"])
-            } else {
-                builder.with_udp_addrs(vec!["0.0.0.0:0"])
-            }
-            .build()
-            .await
-            .unwrap();
+                .with_handler(Arc::new(RemoteEvents(sender, gathered.clone())))
+                .with_udp_addrs(udp_addrs.clone())
+                .with_tcp_addrs(tcp_addrs.clone())
+                .build()
+                .await
+                .unwrap();
             remote.add_track(remote_audio.track.clone()).await.unwrap();
-            let mut local = Transport::with_runtime(runtime.clone()).await.unwrap();
+            let mut local =
+                Transport::with_runtime_and_addrs(runtime.clone(), udp_addrs, tcp_addrs)
+                    .await
+                    .unwrap();
             let offer = RTCSessionDescription::offer(local.offer().await.unwrap()).unwrap();
             remote.set_remote_description(offer).await.unwrap();
             let answer = remote.create_answer(/*options*/ None).await.unwrap();
@@ -83,15 +90,19 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
                 .map(str::to_owned)
                 .collect();
             // Normal generated UDP/TCP answers still connect at the admission boundary.
-            assert!(!candidates.is_empty() && candidates.len() <= MAX_REMOTE_CANDIDATES);
-            for _ in candidates.len()..MAX_REMOTE_CANDIDATES {
+            let candidate_count = candidates.len();
+            assert!(
+                (1..=MAX_REMOTE_CANDIDATES).contains(&candidate_count),
+                "tcp={tcp}: expected 1..={MAX_REMOTE_CANDIDATES} ICE candidates, got {candidate_count}"
+            );
+            for _ in candidate_count..MAX_REMOTE_CANDIDATES {
                 answer.push_str(&format!("{}\r\n", candidates[0]));
             }
             let outcome = local
                 .apply_answer(answer)
                 .await
                 .unwrap_or_else(|error| panic!("tcp={tcp}: {error}"));
-            assert_eq!(outcome, super::AnswerOutcome::Ready);
+            assert_eq!(outcome, super::AnswerOutcome::Ready, "tcp={tcp}");
             let channel = channels.recv().await.unwrap();
             assert_eq!(
                 (

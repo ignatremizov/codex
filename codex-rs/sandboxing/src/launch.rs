@@ -112,18 +112,23 @@ impl WrappedSandboxCommand {
         Some(prefix_len + 2)
     }
 
-    /// Build a capture command by replacing only the matched shell script.
+    /// Build a capture command by replacing the matched shell's script and optional flags.
     pub fn shell_snapshot_capture_command(
         &self,
         expected: &[String],
+        flags: Option<&[&str]>,
         script: &str,
     ) -> Option<Command> {
         let index = self.shell_script_index(expected)?;
         let request = &self.request;
         let (program, _) = request.program_and_args()?;
         let mut command = Command::new(program);
+        command.args(&request.command[1..index - 1]);
+        match flags {
+            Some(flags) => command.args(flags),
+            None => command.arg(&request.command[index - 1]),
+        };
         command
-            .args(&request.command[1..index])
             .arg(script)
             .args(&request.command[index + 1..])
             .current_dir(request.cwd.to_abs_path().ok()?)
@@ -145,6 +150,21 @@ impl WrappedSandboxCommand {
         let index = self.shell_script_index(expected)?;
         let [flag, script] = self.request.command[index - 1..].first_chunk_mut()?;
         Some((flag, script, &mut self.request.env))
+    }
+
+    /// Replace the matched shell's flags and script inside the prepared launcher.
+    pub fn replace_shell_snapshot_invocation(
+        &mut self,
+        expected: &[String],
+        flags: &[&str],
+        script: String,
+    ) -> Option<()> {
+        let index = self.shell_script_index(expected)?;
+        self.request.command.splice(
+            index - 1..=index,
+            flags.iter().copied().map(str::to_owned).chain([script]),
+        );
+        Some(())
     }
 
     /// Spawn the command in its prepared sandbox.

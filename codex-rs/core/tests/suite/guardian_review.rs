@@ -16,6 +16,7 @@ use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_core::config::Constrained;
 use codex_core::config::CurrentTimeReminderConfig;
+use codex_core::guardian_review::GuardianReviewSession;
 use codex_core::sandboxing::SandboxPermissions;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -25,6 +26,7 @@ use codex_extension_api::ToolLifecycleFuture;
 use codex_extension_api::ToolStartInput;
 use codex_features::CurrentTimeSource;
 use codex_features::Feature;
+use codex_guardian_reviewer::ReviewerPool;
 use codex_history::RolloutItem;
 use codex_login::AuthHeaders;
 use codex_login::CodexAuth;
@@ -61,6 +63,7 @@ use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
 use core_test_support::fs_wait;
+use core_test_support::responses::WebSocketConnectionConfig;
 use core_test_support::responses::assert_parent_turn;
 use core_test_support::responses::assert_root_turn;
 use core_test_support::responses::ev_assistant_message;
@@ -75,8 +78,9 @@ use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_failed;
 use core_test_support::responses::start_mock_server;
-use core_test_support::responses::start_websocket_server;
+use core_test_support::responses::start_websocket_server_with_headers;
 use core_test_support::skip_if_no_network;
+use core_test_support::skip_if_remote;
 use core_test_support::skip_if_sandbox;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
@@ -1182,7 +1186,7 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     })
     .to_string();
     let parent_response_id = "approval-request";
-    let server = start_websocket_server(vec![
+    let connections = [
         vec![vec![ev_response_created("warm-1"), ev_completed("warm-1")]],
         vec![vec![ev_response_created("warm-2"), ev_completed("warm-2")]],
         vec![vec![
@@ -1204,7 +1208,21 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
             ),
             ev_completed("guardian-review"),
         ]],
-    ])
+    ];
+    let server = start_websocket_server_with_headers(
+        connections
+            .into_iter()
+            .enumerate()
+            .map(|(index, requests)| WebSocketConnectionConfig {
+                requests,
+                response_headers: Vec::new(),
+                accept_delay: None,
+                // Force the two startup sockets to reconnect, but do not close
+                // an active request's transport as soon as its last frame is sent.
+                close_after_requests: index < 2,
+            })
+            .collect(),
+    )
     .await;
     let time_provider = Arc::new(RecordingTimeProvider {
         thread_ids: Mutex::new(Vec::new()),
@@ -1251,6 +1269,7 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
 
     let test = builder.build_with_websocket_server(&server).await?;
     let root_thread_id = test.session_configured.thread_id;
+    let root_thread_id_str = root_thread_id.to_string();
     let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
             server.wait_for_request(/*connection_index*/ 0, /*request_index*/ 0),
@@ -1258,14 +1277,6 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
         )
     })
     .await?;
-    assert!(
-        time_provider
-            .thread_ids
-            .lock()
-            .expect("time-provider thread ids lock should not be poisoned")
-            .is_empty(),
-        "startup prewarm must not request the external clock"
-    );
     let prewarm_requests = [first.body_json(), second.body_json()];
     for prewarm in &prewarm_requests {
         assert_root_turn(prewarm, /*expected*/ None)?;
@@ -1292,6 +1303,41 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     let guardian_thread_id = guardian_prewarm["client_metadata"]["thread_id"]
         .as_str()
         .expect("guardian thread id");
+    let root_prewarm = prewarm_requests
+        .iter()
+        .find(|request| request["client_metadata"]["thread_id"] == root_thread_id_str.as_str())
+        .expect("root startup prewarm request");
+    assert_eq!(root_prewarm["generate"], false);
+    assert_ne!(guardian_thread_id, root_thread_id_str.as_str());
+
+    // Seeing response.create does not mean the prewarm completed or the pool
+    // published the reviewer. Start the user turn only after both boundaries.
+    assert!(
+        server
+            .wait_for_closed_connections(/*expected*/ 2, Duration::from_secs(5))
+            .await,
+        "startup sockets did not complete their scripted warmups"
+    );
+    let pool = test
+        .codex
+        .thread_extension_data()
+        .get::<ReviewerPool<GuardianReviewSession>>()
+        .expect("Guardian reviewer pool");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pool.trunk().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("Guardian startup prewarm did not publish its reviewer")?;
+    assert!(
+        time_provider
+            .thread_ids
+            .lock()
+            .expect("time-provider thread ids lock should not be poisoned")
+            .is_empty(),
+        "startup prewarm must not request the external clock"
+    );
 
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -1306,6 +1352,17 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     .await?
     .body_json();
     let parent_request = server.connections()[2][0].body_json();
+    assert_eq!(
+        parent_request["client_metadata"]["thread_id"],
+        root_thread_id_str.as_str(),
+        "the command must be proposed by the root"
+    );
+    assert_eq!(
+        guardian_review["client_metadata"]["thread_id"].as_str(),
+        Some(guardian_thread_id),
+        "the first verdict must use the prewarmed Guardian reviewer"
+    );
+    assert_eq!(guardian_review.get("generate"), None);
     let parent_turn_id = parent_request["client_metadata"]["turn_id"]
         .as_str()
         .expect("reviewed parent turn id");
@@ -1379,10 +1436,6 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
         )?;
         assert_eq!(metadata["thread_source"], "guardian_review");
     }
-    assert_eq!(
-        guardian_review["client_metadata"]["thread_id"].as_str(),
-        Some(guardian_thread_id)
-    );
     let guardian_review_text = guardian_review.to_string();
     assert!(guardian_review_text.contains("Retry reason:"));
     assert!(guardian_review_text.contains("Explicit policy approval required"));
@@ -1415,7 +1468,6 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
             "clock requests should use the corresponding agent's own thread id: {thread_ids:?}"
         );
     }
-    assert_eq!(guardian_review.get("generate"), None);
 
     let guardian_rollout_path = test
         .codex
@@ -2100,6 +2152,10 @@ async fn guardian_reviews_delayed_and_new_actions_after_catalog_refresh() -> Res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guardian_session_is_reused_for_consecutive_tool_reviews_without_prewarm() -> Result<()> {
+    skip_if_remote!(
+        Ok(()),
+        "the lifecycle fixture verifies local command outputs and denied host paths"
+    );
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
     skip_if_wine_exec!(

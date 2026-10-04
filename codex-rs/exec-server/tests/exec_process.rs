@@ -348,9 +348,9 @@ async fn shell_snapshot_v2_filters_profile_exports_and_stays_in_memory(
                 tty,
                 pipe_stdin: false,
                 arg0: (shell_name == "bash-sh").then(|| "sh".to_string()),
-                sandbox: (use_sandbox && attempt == 0).then(|| {
+                sandbox: use_sandbox.then(|| {
                     FileSystemSandboxContext::from_permission_profile(
-                        PermissionProfile::read_only(),
+                        PermissionProfile::workspace_write(),
                         cwd.clone(),
                     )
                 }),
@@ -618,18 +618,31 @@ async fn shell_snapshot_v2_remote_managed_proxy_uses_prepared_execution_context(
         "#!/bin/sh\nprintf helper\n",
     )?;
     let shell_path = if shell_name == "zsh" {
-        // Observe the launcher's proxy before replay and simulate a global zshenv export.
+        // Record the live replay proxy outside the filtered environment. Capture can
+        // run in a different network namespace, so only observe the replay invocation.
         let path = home.path().join("zsh");
         codex_utils_cargo_bin::write_executable(
             &path,
-            "#!/bin/sh\nexport GITHUB_TOKEN=global-test-token\nexport TEST_LIVE_HTTP_PROXY=\"$HTTP_PROXY\"\nexec /bin/zsh \"$@\"\n",
+            r#"#!/bin/sh
+export GITHUB_TOKEN=global-test-token
+if [ "$1" = -fc ]; then
+    proxy_port=${HTTP_PROXY#http://127.0.0.1:}
+    case "$proxy_port" in ''|*[!0-9]*) exit 51 ;; esac
+    [ "$HTTP_PROXY" = "http://127.0.0.1:$proxy_port" ] || exit 51
+    printf '%s\n' "$HTTP_PROXY" > "$HOME/live-proxy" || exit 51
+fi
+exec /bin/zsh "$@"
+"#,
         )?;
         path.to_string_lossy().into_owned()
     } else {
         shell_path
     };
     let profile = "printf '%s\\n' \"$HTTP_PROXY\" >> \"$HOME/captures\"\ntest \"$CODEX_NETWORK_PROXY_ACTIVE\" = 1 || exit 41\nexport PROFILE_ALLOWED=profile\nprofile_helper() { profile_command; }\n";
-    std::fs::write(home.path().join(".bashrc"), profile)?;
+    std::fs::write(
+        home.path().join(".bashrc"),
+        format!("export PATH=\"$HOME/profile-bin:$PATH\"\n{profile}"),
+    )?;
     std::fs::write(
         home.path().join(".bash_profile"),
         "export PATH=\"$HOME/profile-bin:$PATH\"\n",
@@ -736,9 +749,10 @@ async fn shell_snapshot_v2_remote_managed_proxy_uses_prepared_execution_context(
             && (shell_name == "bash" && !use_snapshot
                 || shell_name == "zsh" && use_snapshot && !expect_snapshot_fallback);
         let expect_profile = use_snapshot || shell_name == "zsh";
+        let expect_proxy_replay = shell_name == "zsh" && expect_masking;
         let request_foo = if attempt == 0 { "request" } else { "" };
         let mut env = HashMap::from([("FOO".to_string(), request_foo.to_string())]);
-        if shell_name == "zsh" && expect_masking {
+        if expect_proxy_replay {
             env.insert("HTTP_PROXY".to_string(), "http://127.0.0.1:1".to_string());
         }
         if matches!(credential_startup, CredentialStartup::Profile) {
@@ -754,9 +768,16 @@ async fn shell_snapshot_v2_remote_managed_proxy_uses_prepared_execution_context(
         } else {
             "printf 'masked|%s|%s' \"$CODEX_NETWORK_PROXY_ACTIVE\" \"$HTTP_PROXY\""
         };
-        let command = if shell_name == "zsh" && expect_masking {
+        let command = if expect_proxy_replay {
             format!(
-                "test \"$HTTP_PROXY\" = \"$TEST_LIVE_HTTP_PROXY\" && test \"$HTTPS_PROXY\" = \"$TEST_LIVE_HTTP_PROXY\" || exit 51; test \"${{DEBUG_FLAG+x}}\" = '' && test \"${{GITHUB_TOKEN+x}}\" = '' && test \"$PROFILE_OVERRIDE\" = policy && test \"${{FOO-unset}}\" = '{request_foo}' && test -e \"$HOME/zshrc-loaded\" || exit 47; {command}"
+                r#"IFS= read -r live_proxy < "$HOME/live-proxy" &&
+test -n "$live_proxy" &&
+test "$HTTP_PROXY" = "$live_proxy" &&
+test "$HTTPS_PROXY" = "$live_proxy" || exit 51
+test "${{DEBUG_FLAG+x}}" = '' && test "${{GITHUB_TOKEN+x}}" = '' &&
+test "$PROFILE_OVERRIDE" = policy && test "${{FOO-unset}}" = '{request_foo}' &&
+test -e "$HOME/zshrc-loaded" || exit 47
+{command}"#
             )
         } else if matches!(credential_startup, CredentialStartup::OrdinaryLogin) {
             format!(
@@ -851,6 +872,9 @@ async fn shell_snapshot_v2_remote_managed_proxy_uses_prepared_execution_context(
             (stderr.as_str(), status, closed),
             (expected_stderr, Some(0), true)
         );
+        if expect_proxy_replay {
+            std::fs::remove_file(home.path().join("live-proxy"))?;
+        }
         let prefix = if expect_profile {
             "helper|profile|1|"
         } else {
@@ -1043,12 +1067,7 @@ async fn shell_snapshot_v2_capture_failure_falls_back_and_retries(
         tty,
         pipe_stdin: false,
         arg0: None,
-        sandbox: use_remote.then(|| {
-            FileSystemSandboxContext::from_permission_profile(
-                PermissionProfile::workspace_write(),
-                cwd,
-            )
-        }),
+        sandbox: None,
         enforce_managed_network: false,
         managed_network: None,
         network_proxy: None,

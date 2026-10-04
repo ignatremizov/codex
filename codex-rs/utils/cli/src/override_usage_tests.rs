@@ -11,6 +11,9 @@ fn launch_counts_redact_dynamic_names_and_deduplicate_keys() {
             "model=private-model".into(),
             "model=another-model".into(),
             "mcp_servers.private-server.env.SECRET=private-value".into(),
+            "mcp_tool_approvals={private-server={SECRET=true}}".into(),
+            "profiles.private-profile.features.multi_agent_v2={message_delivery='plaintext'}"
+                .into(),
         ],
     })
     .unwrap();
@@ -30,8 +33,16 @@ fn launch_counts_redact_dynamic_names_and_deduplicate_keys() {
         },
     );
     assert_eq!(launches, 1);
-    assert_eq!(keys, ["mcp_servers._.env._", "model"]);
-    assert_eq!(usage.explicit_entries(), 3);
+    assert_eq!(
+        keys,
+        [
+            "mcp_servers._.env._",
+            "mcp_tool_approvals._._",
+            "model",
+            "profiles._.features.multi_agent_v2.message_delivery",
+        ]
+    );
+    assert_eq!(usage.explicit_entries(), 5);
     usage.record(Some(false), "resume", "auto_start", |_, _| {
         panic!("analytics opt-out must suppress all override metrics");
     });

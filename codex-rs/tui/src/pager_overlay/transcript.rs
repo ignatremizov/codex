@@ -329,6 +329,10 @@ impl TranscriptOverlay {
         self.pending_select_mode || self.view.is_select_mode()
     }
 
+    pub(crate) fn is_search_active(&self) -> bool {
+        self.view.is_search_active()
+    }
+
     pub(crate) fn owns_interaction_key(&self, key: KeyEvent) -> bool {
         self.pending_select_mode || self.view.owns_interaction_key(key)
     }

@@ -88,10 +88,19 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) async fn new() -> Result<Self> {
-        Self::with_runtime(Arc::new(crate::transport_runtime::VoiceRuntime::default())).await
+        Self::with_runtime_and_addrs(
+            Arc::new(crate::transport_runtime::VoiceRuntime::default()),
+            vec!["0.0.0.0:0", "[::]:0"],
+            vec!["0.0.0.0:0", "[::]:0"],
+        )
+        .await
     }
 
-    async fn with_runtime(runtime: Arc<dyn webrtc::runtime::Runtime>) -> Result<Self> {
+    async fn with_runtime_and_addrs(
+        runtime: Arc<dyn webrtc::runtime::Runtime>,
+        udp_addrs: Vec<&'static str>,
+        tcp_addrs: Vec<&'static str>,
+    ) -> Result<Self> {
         let (media, audio) = crate::audio_track::AudioTrack::new()?;
         let (incoming, ingress) = crate::incoming::Incoming::new();
         let events = Arc::new(Events::default());
@@ -111,8 +120,8 @@ impl Transport {
                 .with_runtime(runtime)
                 .with_setting_engine(settings)
                 .with_handler(events.clone())
-                .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
-                .with_tcp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+                .with_udp_addrs(udp_addrs)
+                .with_tcp_addrs(tcp_addrs)
                 .with_data_channel_send_buffer_limit(/*bytes*/ 64 * 1024)
                 .build()
                 .await

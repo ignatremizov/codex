@@ -47,7 +47,7 @@ def test_private_goal_operation_coalesces_runtime_continuations(tmp_path) -> Non
         )
 
         with Codex(config=harness.app_server_config()) as codex:
-            thread = codex.thread_start()
+            thread = codex.thread_start(config={"features.untrusted_as_tool_output": True})
             state, turn_id = codex._client.start_goal_operation(  # noqa: SLF001
                 thread.id,
                 "Improve benchmark coverage",
