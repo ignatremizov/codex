@@ -64,6 +64,7 @@ use tracing::error;
 use tracing::info;
 use tracing::instrument;
 use tracing::instrument::WithSubscriber;
+use tracing::trace;
 use tungstenite::extensions::ExtensionsConfig;
 use tungstenite::extensions::compression::deflate::DeflateConfig;
 use tungstenite::protocol::WebSocketConfig;
@@ -1190,7 +1191,19 @@ async fn run_websocket_response_stream(
                 let event = match event {
                     Ok(event) => event,
                     Err(err) => {
-                        debug!("failed to parse websocket event: {err}, data: {text}");
+                        trace!(
+                            target: "codex_api::raw_response_event",
+                            transport = "websocket",
+                            payload = %text,
+                            "raw malformed response event"
+                        );
+                        debug!(
+                            error_category = ?err.classify(),
+                            error_line = err.line(),
+                            error_column = err.column(),
+                            payload_bytes = text.len(),
+                            "failed to parse websocket event"
+                        );
                         continue;
                     }
                 };
