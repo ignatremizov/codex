@@ -12,6 +12,7 @@ use crate::compact_pending_input::is_retained_pending_mail;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
+use crate::context::McpServerUseInstructions;
 use crate::context::world_state::ActiveInputContext;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
@@ -69,8 +70,8 @@ const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
 mod output;
 use output::COMPACT_TURN_TIMEOUT;
 use output::build_session_metadata_block;
-use output::compaction_output_token_limit;
 use output::compacted_history_prefix;
+use output::compaction_output_token_limit;
 use output::output_tokens_for_item;
 use output::summary_for_event;
 

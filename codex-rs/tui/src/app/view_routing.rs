@@ -51,6 +51,13 @@ impl App {
             ThreadBufferedEvent::FeedbackSubmission(feedback) => {
                 view.handle_feedback_thread_event(feedback);
             }
+            ThreadBufferedEvent::Mcp(event) if self.mcp_requests.accepts(&event) => {
+                if matches!(event, super::mcp_requests::McpThreadEvent::Inventory { .. }) {
+                    view.remove_mcp_inventory_loading();
+                }
+                view.render_mcp_result(event);
+            }
+            ThreadBufferedEvent::Mcp(_) => {}
             // Interactive requests are materialized on activation.
             ThreadBufferedEvent::Request(_) => {}
         }
@@ -393,6 +400,7 @@ impl ThreadView {
                 | AppCommand::ReloadUserConfig
                 | AppCommand::CleanBackgroundTerminals
                 | AppCommand::Compact
+                | AppCommand::ActivateMcpServer { .. }
                 | AppCommand::SetThreadName { .. }
                 | AppCommand::Review { .. },
             ) => {

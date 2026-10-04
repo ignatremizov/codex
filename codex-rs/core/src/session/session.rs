@@ -1,5 +1,6 @@
 use super::environment::environment_has_full_disk_write;
 use super::input_queue::InputQueue;
+use super::mcp_prompt::McpPromptState;
 use super::mcp_refresh::McpRefresh;
 use super::retained_context::CodeModeMessageTasks;
 use super::step_context::StepContext;
@@ -114,6 +115,7 @@ pub(crate) struct Session {
     pub(super) mcp_refresh: McpRefresh,
     /// Serializes cloud publication with capture of a step's plugin and skill snapshots.
     pub(super) cloud_catalog_preparation: super::cloud_plugins::CloudCatalogPreparation,
+    pub(crate) mcp_prompt: McpPromptState,
     /// Non-owning lookup for approval data retained by running MCP invocations.
     pub(crate) mcp_tool_approval_metadata: std::sync::Mutex<McpToolApprovalMetadataMap>,
     pub(super) mcp_elicitation_reviewer_handle: OnceLock<codex_mcp::ElicitationReviewerHandle>,
@@ -2230,6 +2232,10 @@ impl Session {
                 multi_agent_version,
                 mcp_refresh: McpRefresh::new(),
                 cloud_catalog_preparation: Default::default(),
+                mcp_prompt: McpPromptState::new(codex_mcp::effective_mcp_servers(
+                    &mcp_projection.config,
+                    auth.as_ref(),
+                )),
                 mcp_tool_approval_metadata: Default::default(),
                 mcp_elicitation_reviewer_handle: OnceLock::new(),
                 mcp_elicitation_lifecycle_handle: OnceLock::new(),

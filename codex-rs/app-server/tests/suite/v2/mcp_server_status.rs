@@ -86,6 +86,9 @@ use wiremock::matchers::path;
 
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[path = "mcp_server_activation_tests.rs"]
+mod activation_tests;
+
 #[cfg(unix)]
 #[test_case("codex_app", Some("Bearer desktop"), true; "authenticated Desktop")]
 #[test_case("codex_app", None, false; "helper alone cannot authorize Desktop")]
@@ -244,19 +247,22 @@ required = true"#,
     Ok(())
 }
 
-#[test_case("http_headers = { Authorization = \"Bearer fixed-test-token\" }", 1; "fixed authorization")]
-#[test_case("", 2; "stored OAuth authority")]
+#[test_case("http_headers = { Authorization = \"Bearer fixed-test-token\" }", 1, true; "fixed authorization")]
+#[test_case("", 2, true; "stored OAuth authority")]
+#[test_case("http_headers = { Authorization = \"Bearer fixed-test-token\" }", 1, false; "explicit-only with fixed authorization")]
+#[test_case("", 2, false; "explicit-only with stored OAuth authority")]
 #[tokio::test]
 async fn mcp_server_status_discovers_thread_inventory(
     headers: &str,
     expected_lightweight_initializations: usize,
+    allow_implicit_invocation: bool,
 ) -> Result<()> {
     let (server, tool) = recording_widget_server(Duration::ZERO).await;
     let codex_home = TempDir::new()?;
     mock_responses_config(&server.uri())
         .with_root_config("mcp_oauth_credentials_store = \"file\"")
         .with_extra_config(&format!(
-            "[mcp_servers.widget]\nurl = \"{}/mcp\"\n{headers}",
+            "[mcp_servers.widget]\nurl = \"{}/mcp\"\nallow_implicit_invocation = {allow_implicit_invocation}\n{headers}",
             server.uri()
         ))
         .write(codex_home.path())?;
@@ -313,6 +319,7 @@ async fn mcp_server_status_discovers_thread_inventory(
             anyhow::bail!("expected the widget server");
         };
         assert_eq!(status.name, "widget");
+        assert_eq!(status.allow_implicit_invocation, allow_implicit_invocation,);
         assert_eq!(
             status.tools,
             std::collections::HashMap::from([(

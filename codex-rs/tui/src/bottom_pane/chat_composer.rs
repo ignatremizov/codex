@@ -73,6 +73,10 @@
 //!
 //! # Completion and Popup Dismissal
 //!
+//! MCP argument completion is offered at the end of a single-line draft. Tab inserts the full
+//! server name, including spaces; Enter on `use` opens server completion, while Enter on a
+//! server or `verbose` submits the completed command through normal validation.
+//!
 //! All completion suggestions render above the composer and preserve its footer.
 //! Owned transcript frames overlay suggestions with blank rows above and below, without reserving
 //! layout space. Those rows show scroll arrows when suggestions extend beyond the visible menu.
@@ -652,6 +656,7 @@ pub(crate) struct ChatComposer {
     service_tier_commands_enabled: bool,
     service_tier_commands: Vec<ServiceTierCommand>,
     model_speeds: crate::slash_command_settings::ModelSpeeds,
+    mcp_server_names: Vec<String>,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
     pets_command_enabled: bool,
@@ -831,6 +836,7 @@ impl ChatComposer {
             service_tier_commands_enabled: false,
             service_tier_commands: Vec::new(),
             model_speeds: HashMap::new(),
+            mcp_server_names: Vec::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
             pets_command_enabled: false,
@@ -1056,6 +1062,13 @@ impl ChatComposer {
             composer.service_tier_commands = commands;
             composer.model_speeds = speeds;
         });
+    }
+
+    pub fn set_mcp_server_names(&mut self, mut server_names: Vec<String>) {
+        server_names.sort();
+        server_names.dedup();
+        self.mcp_server_names = server_names;
+        self.sync_popups();
     }
 
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {
@@ -4140,17 +4153,26 @@ impl ChatComposer {
         let cursor = self.draft.textarea.cursor();
         let caret_on_first_line = cursor <= first_line_end;
 
-        let command_filter_text = caret_on_first_line
-            .then(|| slash_input::command_popup_filter_text(first_line, cursor))
-            .flatten();
         let disconnected =
             self.popups.restricted_input_mode == Some(RestrictedInputMode::Disconnected);
+        let is_editing_mcp_args = !disconnected
+            && cursor == text.len()
+            && caret_on_first_line
+            && super::mcp_completion::candidates(first_line, &self.mcp_server_names).is_some();
+        let command_filter_text = if is_editing_mcp_args {
+            Some(first_line.to_owned())
+        } else {
+            caret_on_first_line
+                .then(|| slash_input::command_popup_filter_text(first_line, cursor))
+                .flatten()
+        };
         // Completing `/q` offline must not erase the rest of a draft like `/question`.
-        let is_editing_slash_command_name = caret_on_first_line
-            && (!disconnected || command_filter_text.as_deref() == Some(text.trim_end()))
-            && self
-                .slash_input()
-                .is_editing_command_name(first_line, cursor);
+        let is_editing_slash_command_name = is_editing_mcp_args
+            || (caret_on_first_line
+                && (!disconnected || command_filter_text.as_deref() == Some(text.trim_end()))
+                && self
+                    .slash_input()
+                    .is_editing_command_name(first_line, cursor));
 
         // If the cursor is currently positioned within an `@token`, prefer the
         // file-search popup over the slash popup so users can insert a file path
@@ -4165,6 +4187,7 @@ impl ChatComposer {
             ActivePopup::Command(popup) => {
                 if is_editing_slash_command_name {
                     if let Some(command_filter_text) = command_filter_text.as_deref() {
+                        popup.set_mcp_server_names(self.mcp_server_names.clone());
                         popup.on_composer_text_change(command_filter_text.to_string());
                     }
                 } else {
@@ -4175,11 +4198,13 @@ impl ChatComposer {
                 if is_editing_slash_command_name
                     && let Some(command_filter_text) = command_filter_text.as_deref()
                 {
-                    let command_popup = self.slash_input().command_popup(
+                    let mut command_popup = self.slash_input().command_popup(
                         command_filter_text,
                         disconnected,
                         &self.picker_usage.commands,
                     );
+                    command_popup.set_mcp_server_names(self.mcp_server_names.clone());
+                    command_popup.on_composer_text_change(command_filter_text.to_string());
                     self.popups.active = ActivePopup::Command(command_popup);
                 }
             }
@@ -9480,6 +9505,9 @@ mod tests {
                     Some(CommandItem::Builtin(cmd)) => assert_eq!(cmd.command(), expected),
                     Some(CommandItem::ServiceTier(command)) => {
                         panic!("expected {expected} command, got service tier {command:?}")
+                    }
+                    Some(CommandItem::Mcp(command)) => {
+                        panic!("unexpected MCP completion {command:?}")
                     }
                     None => panic!("no selected command for '{input}'"),
                 },

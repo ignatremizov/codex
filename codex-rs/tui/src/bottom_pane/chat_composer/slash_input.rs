@@ -332,7 +332,7 @@ impl ChatComposer {
                     if selected_cmd.requires_explicit_selection()
                         && text.len() > filter_text.len()
                         && (text.trim_end().len() > filter_text.len()
-                            || filter_text.strip_prefix('/') != Some(selected_cmd.command()))
+                            || filter_text.strip_prefix('/') != Some(selected_cmd.command().as_ref()))
                     {
                         // Preserve an existing draft tail and its separator.
                         let end = filter_text.len();
@@ -441,6 +441,18 @@ impl ChatComposer {
                     if self.guard_pending_image() {
                         return (InputResult::None, true);
                     }
+                    if let CommandItem::Mcp(completion) = &sel {
+                        self.draft
+                            .textarea
+                            .set_text_clearing_elements(&completion.text());
+                        self.draft
+                            .textarea
+                            .set_cursor(self.draft.textarea.text().len());
+                        if matches!(completion, super::super::mcp_completion::McpCompletion::Use) {
+                            return (InputResult::None, true);
+                        }
+                        return self.handle_submission(/*should_queue*/ false);
+                    }
                     if self
                         .complete_selected_slash_command_preserving_existing_draft_tail_as_inline_args(
                             &sel,
@@ -462,6 +474,7 @@ impl ChatComposer {
                             CommandItem::ServiceTier(command) => {
                                 InputResult::ServiceTierCommand(command)
                             }
+                            CommandItem::Mcp(_) => unreachable!("MCP completion handled above"),
                         },
                         true,
                     );
@@ -590,6 +603,9 @@ pub(super) fn selected_command_completion(
     first_line: &str,
     command: &CommandItem,
 ) -> Option<String> {
+    if let CommandItem::Mcp(completion) = command {
+        return Some(completion.text());
+    }
     let selected_command_text = format!("/{}", command.command());
     let exact_with_arguments = first_line == selected_command_text
         && matches!(command, CommandItem::Builtin(cmd) if !super::slash_argument::choices(*cmd).is_empty());
@@ -603,6 +619,11 @@ pub(super) fn prepared_args(prepared_text: &str) -> Option<(&str, usize)> {
 }
 
 pub(super) fn command_popup_filter_text(first_line: &str, cursor: usize) -> Option<String> {
+    if cursor == first_line.len()
+        && super::super::mcp_completion::candidates(first_line, &[]).is_some()
+    {
+        return Some(first_line.to_string());
+    }
     let (name, _rest) = command_under_cursor(first_line, cursor)?;
     Some(format!("/{name}"))
 }

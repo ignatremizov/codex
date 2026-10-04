@@ -80,6 +80,7 @@ impl App {
     ) {
         let request_handle = app_server.request_handle();
         let app_event_tx = self.chat_widget.event_sender().clone();
+        let sequence = self.mcp_requests.start(thread_id);
         let request_thread_id = self.mcp_inventory_request_thread_id(thread_id);
         tokio::spawn(async move {
             let result = fetch_all_mcp_server_statuses(request_handle, detail, request_thread_id)
@@ -89,6 +90,7 @@ impl App {
                 result,
                 detail,
                 thread_id,
+                sequence,
             });
         });
     }
@@ -779,59 +781,28 @@ impl App {
         }
     }
 
-    /// Process the completed MCP inventory fetch: clear the loading spinner, then
-    /// render either the full tool/resource listing or an error into chat history.
-    ///
-    /// When the app-server reports zero servers, a special "empty" cell is shown
-    /// instead of the full table.
-    pub(super) fn handle_mcp_inventory_result(
-        &mut self,
-        result: Result<Vec<McpServerStatus>, String>,
-        detail: McpServerStatusDetail,
-        thread_id: Option<ThreadId>,
-    ) {
-        if thread_id.is_some() && thread_id != self.current_displayed_thread_id() {
-            return;
-        }
-
-        self.chat_widget.clear_mcp_inventory_loading();
-        self.clear_committed_mcp_inventory_loading();
-
-        let statuses = match result {
-            Ok(statuses) => statuses,
-            Err(err) => {
-                self.chat_widget
-                    .add_error_message(format!("Failed to load MCP inventory: {err}"));
-                return;
-            }
-        };
-
-        if statuses.is_empty() {
-            self.chat_widget
-                .add_to_history(history_cell::empty_mcp_output());
-            return;
-        }
-
-        self.chat_widget
-            .add_to_history(history_cell::new_mcp_tools_output_from_statuses(
-                &statuses, detail,
-            ));
-    }
-
     pub(super) fn clear_committed_mcp_inventory_loading(&mut self) {
+        if self.thread_views.current_mut().remove_mcp_inventory_loading()
+            && let Some(Overlay::Transcript(overlay)) = &mut self.overlay
+        {
+            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
+        }
+    }
+}
+
+impl ThreadView {
+    pub(super) fn remove_mcp_inventory_loading(&mut self) -> bool {
         let Some(index) = self
             .transcript_cells
             .iter()
             .rposition(|cell| cell.as_any().is::<history_cell::McpInventoryLoadingCell>())
         else {
-            return;
+            return false;
         };
 
         self.transcript_cells.remove(index);
         self.retain_native_history();
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
-        }
+        true
     }
 }
 

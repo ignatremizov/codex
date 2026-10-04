@@ -769,7 +769,7 @@ impl McpRuntime {
         }
         Self::binding_from_published_runtime(
             current,
-            /*required_servers*/ &[],
+            /*required_servers*/ std::slice::from_ref(server),
             /*required_plugins*/ &HashSet::new(),
         )
         .await
@@ -1434,6 +1434,7 @@ mod tests {
             supports_parallel_tool_calls: false,
             tool_input_schema_max_bytes: None,
             omit_tools_from: None,
+            allow_implicit_invocation: true,
             disabled_reason: None,
             startup_timeout_sec: None,
             tool_timeout_sec: None,

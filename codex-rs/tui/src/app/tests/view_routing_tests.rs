@@ -643,10 +643,11 @@ async fn parked_inventory_keeps_every_request_and_result() -> Result<()> {
     for detail in [ToolsAndAuthOnly, Full] {
         sender.send(AppEvent::FetchMcpInventory { detail, thread_id });
     }
-    for detail in [Full, ToolsAndAuthOnly] {
+    for (sequence, detail) in [Full, ToolsAndAuthOnly].into_iter().enumerate() {
         sender.send(AppEvent::McpInventoryLoaded {
             detail,
             thread_id,
+            sequence: sequence as u64,
             result: Ok(vec![]),
         });
     }

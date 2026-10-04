@@ -949,7 +949,8 @@ impl Session {
         if active_turn.is_some() || self.turn_starts_closed() {
             return None;
         }
-        if !self.input_queue.has_pending_mailbox_items().await {
+        let has_queued_turn_trigger = self.input_queue.has_queued_turn_trigger().await;
+        if !has_queued_turn_trigger && !self.input_queue.has_pending_mailbox_items().await {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
             if state.pending_recorded_mail_sequence == 0
@@ -961,7 +962,8 @@ impl Session {
             }
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
-        if !has_trigger_turn
+        if !has_queued_turn_trigger
+            && !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
         {
@@ -1030,9 +1032,11 @@ impl Session {
             return None;
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
+        let has_queued_turn_trigger = self.input_queue.has_queued_turn_trigger().await;
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
         if (self.enabled(Feature::WakeOnAgentMessages)
+            && !has_queued_turn_trigger
             && !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic
