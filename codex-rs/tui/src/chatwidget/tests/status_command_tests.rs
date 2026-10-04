@@ -105,7 +105,7 @@ async fn status_command_uses_catalog_default_reasoning_when_config_empty() {
 
     let rendered = render_bottom_popup(&chat, /*width*/ 120);
     assert!(
-        rendered.contains("GPT-5.5 (reasoning medium, summaries auto)"),
+        rendered.contains("gpt-5.5 (reasoning medium, summaries auto)"),
         "expected /status to render the catalog default reasoning effort, got: {rendered}"
     );
 }

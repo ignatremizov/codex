@@ -564,8 +564,8 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
                 .trim_end();
             insta::allow_duplicates! {
                 insta::assert_snapshot!(format!("{status_line}\nModel: {model}"), @r"
-                Cloud Terra high
-                Model: Cloud Terra (reasoning high)
+                gpt-5.6-terra high
+                Model: gpt-5.6-terra (reasoning high)
                 ");
             }
             app.chat_widget

@@ -50,6 +50,17 @@ impl ModelCatalog {
         self.models_for(&self.provider)
     }
 
+    pub(crate) fn display_name(&self, model: &str) -> Option<&str> {
+        if model.eq_ignore_ascii_case(LUNA_RESERVE_MODEL) {
+            return Some(model_display_name(LUNA_RESERVE_MODEL));
+        }
+        self.models()
+            .iter()
+            .find(|preset| preset.model == model)
+            .map(|preset| preset.display_name.as_str())
+            .filter(|name| !name.is_empty())
+    }
+
     pub(crate) fn models_mut(&mut self) -> &mut [ModelPreset] {
         self.models_by_provider
             .get_mut(&self.provider)
@@ -113,13 +124,5 @@ impl ModelCatalog {
 
     pub(crate) fn try_list_models(&self) -> Result<Vec<ModelPreset>, Infallible> {
         Ok(self.models().to_vec())
-    }
-
-    pub(crate) fn display_name<'a>(&'a self, model: &'a str) -> &'a str {
-        self.models()
-            .iter()
-            .find(|preset| preset.model == model)
-            .map(|preset| preset.display_name.as_str())
-            .unwrap_or_else(|| model_display_name(model))
     }
 }

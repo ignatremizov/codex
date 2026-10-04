@@ -992,7 +992,7 @@ impl ChatWidget {
     pub(super) fn status_model_display_name(&self) -> &str {
         self.cloud_picker_selection.as_ref().map_or_else(
             || self.model_display_name(),
-            |selection| self.model_catalog.display_name(&selection.model),
+            |selection| crate::model_catalog::model_display_name(&selection.model),
         )
     }
 

@@ -317,7 +317,11 @@ impl ChatWidget {
             )
             .ok()
             .flatten(),
-            display_name: self.model_display_name().to_owned(),
+            display_name: self
+                .model_catalog
+                .display_name(selected_model)
+                .unwrap_or_else(|| self.model_display_name())
+                .to_owned(),
             id: (!selected_model.is_empty()).then(|| selected_model.to_owned()),
             provider: self.config.model_provider_id.clone(),
             reasoning_level: self.effective_reasoning_effort(),

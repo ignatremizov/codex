@@ -6,7 +6,7 @@ expression: rendered
     HyperlinkLine {
         line: Line::from_iter([
             Span::from(" ("),
-            Span::from("https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123").fg(Color::Reset).underlined(),
+            Span::from("https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123").cyan().underlined(),
             Span::from(")"),
         ]),
         hyperlinks: [
