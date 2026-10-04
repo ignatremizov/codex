@@ -259,7 +259,6 @@ impl ChatWidget {
             thread_name: None,
             thread_rename_block_message: None,
             active_side_conversation: false,
-            blocks_direct_input: false,
             read_only_thread: None,
             read_only_history: false,
             thread_settings_confirmed: false,

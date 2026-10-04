@@ -73,20 +73,19 @@ impl ChatComposer {
     }
 
     pub(crate) fn set_restricted_input_mode(&mut self, mode: Option<RestrictedInputMode>) {
-        let was_disconnected =
-            self.popups.restricted_input_mode == Some(RestrictedInputMode::Disconnected);
+        let previous = self.popups.restricted_input_mode;
+        if previous == mode {
+            return;
+        }
         self.popups.restricted_input_mode = mode;
         let disconnected = mode == Some(RestrictedInputMode::Disconnected);
-        if was_disconnected != disconnected
+        if (previous == Some(RestrictedInputMode::Disconnected)) != disconnected
             && let ActivePopup::Command(popup) = &mut self.popups.active
         {
             popup.set_disconnected(disconnected);
-            self.sync_restricted_slash_popup();
         }
-        // Reconcile a popup opened before the routing mode changed, before Tab can accept it.
-        if matches!(self.popups.active, ActivePopup::Argument(_)) {
-            self.sync_slash_argument_popup(/*allow*/ true);
-        }
+        // Reconcile the popup before another key can accept a stale choice.
+        self.sync_restricted_slash_popup();
     }
 
     /// Preserve Enter inside a paste burst without attempting submission.
@@ -308,6 +307,7 @@ impl ChatComposer {
     fn sync_restricted_slash_popup(&mut self) {
         let allow = self.slash_commands_enabled()
             && !self.draft.is_bash_mode
+            && self.popups.restricted_input_mode != Some(RestrictedInputMode::DraftHandoff)
             && self.draft.textarea.vim_query().is_none();
         if !self.sync_slash_argument_popup(allow) {
             self.sync_command_popup(allow);

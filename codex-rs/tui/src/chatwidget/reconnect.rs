@@ -253,7 +253,7 @@ impl ChatWidget {
         key: KeyEvent,
         mode: RestrictedInputMode,
     ) -> KeyEventAction {
-        if self.is_read_only_view() {
+        if self.direct_input_is_blocked() {
             return KeyEventAction::None;
         }
         if mode == RestrictedInputMode::DraftHandoff {
@@ -267,7 +267,6 @@ impl ChatWidget {
                 return KeyEventAction::None;
             }
             let protected = self.startup_submission_has_protected_input()
-                || self.blocks_direct_input
                 || !self.bottom_pane.composer_input_enabled();
             let composer = &self.bottom_pane.keymap().composer;
             if protected && (composer.undo.is_pressed(key) || composer.redo.is_pressed(key)) {

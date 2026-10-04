@@ -3,8 +3,7 @@
 //! Named values complete after either `--name=` or `--name ` when choices are known.
 //! Tab revalidates and inserts the selection; the configured submit shortcut submits the literal
 //! draft through ordinary routing. Mentions take priority. Suggestions retain restricted routing
-//! across redraws and check completed invocations against parent-owned policy; unavailable-thread
-//! recovery keeps its exemption from that policy.
+//! across redraws, including single-line dispatch for unavailable-thread recovery.
 
 use std::ops::Range;
 
@@ -19,7 +18,6 @@ use super::ActivePopup;
 use super::ChatComposer;
 use super::InputResult;
 use super::RestrictedInputMode;
-use super::parent_owned_command_is_allowed;
 use super::parse_slash_name;
 use crate::bottom_pane::picker_style::selection_style;
 use crate::bottom_pane::popup_consts::MAX_POPUP_ROWS;
@@ -141,8 +139,7 @@ impl ChatComposer {
             return None;
         }
         let end = start + args.find(char::is_whitespace).unwrap_or(args.len());
-        let (range, mut choices) = if on_first_line && cursor <= end && !choices(command).is_empty()
-        {
+        let (range, choices) = if on_first_line && cursor <= end && !choices(command).is_empty() {
             (
                 start..end,
                 choices(command)
@@ -173,18 +170,6 @@ impl ChatComposer {
             }
             Some(RestrictedInputMode::UnavailableThread) | None => {}
         }
-        choices.retain(|value| {
-            // Restricted recovery dispatch intentionally bypasses parent-owned input policy.
-            if !self.blocks_direct_input
-                || self.popups.restricted_input_mode == Some(RestrictedInputMode::UnavailableThread)
-            {
-                return true;
-            }
-            let mut completed = text.to_owned();
-            completed.replace_range(range.clone(), value);
-            parse_slash_name(&completed)
-                .is_some_and(|(_, args, _)| parent_owned_command_is_allowed(command, args))
-        });
         if choices.is_empty() {
             return None;
         }

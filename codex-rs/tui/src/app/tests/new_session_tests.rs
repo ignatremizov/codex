@@ -315,7 +315,7 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             started: AppServerStartedThread {
                 session,
                 turns: Vec::new(),
-                blocks_direct_input: false,
+                is_subagent: false,
                 task_tools_available: false,
             },
             config: app.config.clone(),
@@ -2147,7 +2147,7 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
         started: AppServerStartedThread {
             session,
             turns: Vec::new(),
-            blocks_direct_input: false,
+            is_subagent: false,
             task_tools_available: false,
         },
         config: app.config.clone(),

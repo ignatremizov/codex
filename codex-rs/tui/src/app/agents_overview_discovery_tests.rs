@@ -737,7 +737,7 @@ async fn cycling_from_a_blank_cloud_task_releases_its_page_before_unsubscribe() 
         AppServerStartedThread {
             session,
             turns: Vec::new(),
-            blocks_direct_input: false,
+            is_subagent: false,
             task_tools_available: false,
         },
     );

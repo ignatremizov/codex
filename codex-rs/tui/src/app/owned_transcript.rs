@@ -498,9 +498,9 @@ impl App {
                 .paint_document_links(frame.buffer, link_pointer);
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
-                    let watch_only = self.docked_agent().is_some_and(|(_, id)| {
-                        id == panes.passive_thread && self.agent_navigation.is_parent_owned(id)
-                    });
+                    let watch_only = self
+                        .docked_agent()
+                        .is_some_and(|(_, id)| id == panes.passive_thread);
                     let local_workspace = self.check_local_image_workspace(panes.passive_thread);
                     if let Some(companion) = self.side_companions.get_mut(&panes.passive_thread) {
                         companion.view.bidi_layout = self.transcript_view.bidi_layout;
@@ -898,14 +898,6 @@ impl App {
         frame: &mut Frame<'_>,
         prepared: &PreparedConversation,
     ) -> PaintedConversation {
-        if self.docked_agent().is_some_and(|(_, id)| {
-            self.current_displayed_thread_id() == Some(id)
-                && self.agent_navigation.is_parent_owned(id)
-        }) && self.chat_widget.no_modal_or_popup_active()
-            && !self.chat_widget.is_read_only_view()
-        {
-            return self.paint_agent_reader(frame, prepared);
-        }
         let PreparedConversation {
             area,
             transcript_width,

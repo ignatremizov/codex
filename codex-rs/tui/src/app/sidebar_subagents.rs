@@ -114,14 +114,6 @@ impl App {
         {
             return false;
         }
-        if self.agent_navigation.is_parent_owned(agent)
-            && self
-                .transcript_view
-                .navigate_pager(*key, &self.transcript_cells, &self.keymap.pager)
-        {
-            tui.frame_requester().schedule_frame();
-            return true;
-        }
         if key.kind != KeyEventKind::Press
             || self.keymap.list.action_for(*key) != Some(ListAction::Cancel)
         {
@@ -363,9 +355,7 @@ impl App {
                         child,
                         matches!(e.thread.status, ThreadStatus::Active { .. }),
                     );
-                    if crate::app_server_session::thread_blocks_direct_input(&e.thread) {
-                        self.agent_navigation.mark_parent_owned(child);
-                    }
+                    self.agent_navigation.mark_subagent(child);
                 }
             }
             ServerNotification::ThreadStatusChanged(e) => {

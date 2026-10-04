@@ -97,7 +97,8 @@ fn slash_argument_respects_catalog_and_unavailable_thread() {
     composer.draft.textarea.set_text_clearing_elements("/mcp ");
     composer.draft.textarea.set_cursor(/*pos*/ 5);
     composer.sync_popups();
-    assert!(!composer.popup_active());
+    // The disabled command can be shown, but argument completion must stay unavailable.
+    assert!(!matches!(composer.popups.active, ActivePopup::Argument(_)));
 
     composer.set_side_conversation_active(/*active*/ false);
     composer.draft.textarea.set_text_clearing_elements("/raw");
@@ -269,25 +270,6 @@ fn slash_argument_revalidates_restricted_mode_before_acceptance_and_redraw() {
 }
 
 #[test]
-fn slash_argument_respects_parent_owned_policy_before_acceptance() {
-    let (mut composer, _rx) = super::super::tests::new_test_composer();
-    composer.draft.textarea.set_text_clearing_elements("/raw ");
-    composer.draft.textarea.set_cursor(/*pos*/ 5);
-    composer.sync_popups();
-    assert!(matches!(composer.popups.active, ActivePopup::Argument(_)));
-
-    composer.set_parent_owned_thread();
-    composer.sync_popups();
-    assert!(!composer.popup_active());
-    // With no suggestion to accept, Tab retains ordinary bare-command submission.
-    assert_eq!(
-        composer.handle_key_event(KeyCode::Tab.into()).0,
-        InputResult::Command(SlashCommand::Raw)
-    );
-    assert_eq!(composer.draft.textarea.text(), "");
-}
-
-#[test]
 fn slash_argument_restricted_completion_retains_single_line_recovery_semantics() {
     let (mut composer, _rx) = super::super::tests::new_test_composer();
     composer
@@ -303,13 +285,10 @@ fn slash_argument_restricted_completion_retains_single_line_recovery_semantics()
 }
 
 #[test]
-fn parent_owned_unavailable_thread_retains_argument_recovery() {
+fn unavailable_thread_retains_argument_recovery() {
     let (mut composer, _rx) = super::super::tests::new_test_composer();
-    composer.set_parent_owned_thread();
     composer.draft.textarea.set_text_clearing_elements("/raw ");
     composer.draft.textarea.set_cursor(/*pos*/ 5);
-    composer.sync_popups();
-    assert!(!composer.popup_active());
 
     let mode = RestrictedInputMode::UnavailableThread;
     composer.handle_restricted_key(KeyCode::Null.into(), mode);
