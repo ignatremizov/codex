@@ -1224,6 +1224,7 @@ See the Codex keymap documentation for supported actions and examples."
             last_subagent_backfill_attempt: None,
             primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
+            mcp_requests: mcp_requests::McpRequests::default(),
             dynamic_tool_status_updates,
             pending_startup_thread_start,
             pending_server_version_notice: if pending_startup_thread_start {

@@ -4313,29 +4313,34 @@ async fn search_mcp_provider_choice_tool_history() -> Result<()> {
 
     let requests = mock.requests();
     assert_eq!(requests.len(), cases.len() * 2);
-    for (pair, (label, _, _, _, expected)) in requests.as_chunks::<2>().0.iter().zip(cases) {
+    for (pair, (label, _, _, _, (expected_hosted, expected_direct, expected_deferred))) in
+        requests.as_chunks::<2>().0.iter().zip(cases)
+    {
         let namespace = "mcp__codex_apps__search";
-        let direct = |action| pair[0].tool_by_name(namespace, action).is_some();
         let discovery = pair[1].tool_search_output("find-search");
         let deferred = |action| namespace_child_tool(&discovery, namespace, action).is_some();
-        let body = pair[0].body_json();
-        let hosted = body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["type"] == "web_search");
+        for (request, step) in pair.iter().zip(["initial", "continuation"]) {
+            let body = request.body_json();
+            let hosted = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["type"] == "web_search");
+            let direct = request
+                .tool_by_name(namespace, "_service_web_run")
+                .is_some();
+            assert_eq!(
+                (hosted, direct),
+                (expected_hosted, expected_direct),
+                "{label} ({step})"
+            );
+        }
+        assert_eq!(deferred("_service_web_run"), expected_deferred, "{label}");
         assert_eq!(
             (
-                hosted,
-                direct("_service_web_run"),
-                deferred("_service_web_run")
-            ),
-            expected,
-            "{label}"
-        );
-        assert_eq!(
-            (
-                direct("_service_legal_search"),
+                pair[0]
+                    .tool_by_name(namespace, "_service_legal_search")
+                    .is_some(),
                 deferred("_service_legal_search")
             ),
             (false, true),

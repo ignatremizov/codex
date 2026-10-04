@@ -2,6 +2,8 @@ use crate::agent::exceeds_thread_spawn_depth_limit;
 use crate::agent::next_thread_spawn_depth;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::image_preparation::unified_image_budget_enabled;
+use crate::mcp_tool_exposure::McpToolExposure;
+use crate::mcp_tool_exposure::McpToolRegistrationContext;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::code_mode_schema_options;
@@ -162,6 +164,7 @@ pub(crate) fn build_tool_router(
     model_info: &ModelInfo,
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
+    mcp_exposure: &McpToolExposure,
     apps_enabled: bool,
     step_store: &ExtensionData,
     tool_suggest_candidates: Option<&crate::tools::router::ToolSuggestCandidates>,
@@ -204,10 +207,14 @@ pub(crate) fn build_tool_router(
 
     let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
         mcp,
-        &turn_context.config,
-        apps_enabled,
-        &mcp.config().mcp_server_catalog,
-        model_info.supports_search_tool,
+        &mcp_exposure.direct_tools,
+        McpToolRegistrationContext {
+            session_start_mcp_servers: &session.mcp_prompt.startup_servers,
+            config: &turn_context.config,
+            apps_enabled,
+            mcp_server_catalog: &mcp.config().mcp_server_catalog,
+            search_tool_enabled: model_info.supports_search_tool,
+        },
         session.services.mcp_manager.shared_definitions(),
         &mut registry,
     );
@@ -215,6 +222,8 @@ pub(crate) fn build_tool_router(
         turn_context,
         model_info,
         mcp,
+        mcp_exposure,
+        &session.mcp_prompt.startup_servers,
         &registered_mcp_tools,
         &mut registry,
     );
@@ -270,6 +279,8 @@ fn apply_mcp_tool_exposure_policy(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
     mcp: &codex_mcp::McpBinding,
+    desired: &McpToolExposure,
+    startup_servers: &HashMap<codex_mcp::McpServerKey, codex_mcp::EffectiveMcpServer>,
     registered_mcp_tools: &HashSet<ToolName>,
     registry: &mut ToolRegistry,
 ) {
@@ -282,14 +293,22 @@ fn apply_mcp_tool_exposure_policy(
         && !strict
         && !crate::guardian::is_basic_session_source(&turn_context.session_source);
 
-    for tool in mcp.tools() {
+    for tool in mcp.tools().iter().chain(desired.direct_tools.values()) {
         let tool_name = tool.canonical_tool_name();
         // Disabled, denied, app-only and over-budget MCP tools are absent from this set.
         if !registered_mcp_tools.contains(&tool_name) {
             continue;
         }
         let encrypted = codex_tools::has_encrypted_arguments(&tool.tool.input_schema);
-        let Some(server) = catalog.server(tool.server_key()) else {
+        let server = catalog.server(tool.server_key());
+        let Some(server_config) = server
+            .map(codex_mcp::ResolvedMcpServer::config)
+            .or_else(|| {
+                startup_servers
+                    .get(tool.server_key())
+                    .map(codex_mcp::EffectiveMcpServer::config)
+            })
+        else {
             if encrypted {
                 registry.remove(&tool_name);
             }
@@ -304,8 +323,7 @@ fn apply_mcp_tool_exposure_policy(
                     .and_then(|id| apps_config.as_ref()?.apps.get(id))
                     .and_then(|app| app.omit_tools_from.as_deref())
                     .unwrap_or_default();
-                let mut omitted = server
-                    .config()
+                let mut omitted = server_config
                     .omit_tools_from
                     .as_deref()
                     .unwrap_or_default()
@@ -324,7 +342,7 @@ fn apply_mcp_tool_exposure_policy(
                 omitted
             });
         if encrypted {
-            let supported_connector = server.is_host_owned_apps()
+            let supported_connector = server.is_some_and(codex_mcp::ResolvedMcpServer::is_host_owned_apps)
                 && codex_connectors::connector_supports_encrypted_arguments(
                     &mcp.config().plugins,
                     tool.connector_id.as_deref(),
@@ -357,7 +375,39 @@ fn apply_mcp_tool_exposure_policy(
         }
         let tool_name = tool_name.with_default_namespace();
 
-        let mut exposures = ToolExposures::ALL.difference(*omitted_exposures);
+        let canonical_name = tool.runtime.tool_name().to_string();
+        let direct = desired.direct_tools.contains_key(&canonical_name);
+        let deferred = desired
+            .deferred_tools
+            .as_ref()
+            .and_then(|tools| tools.get(&canonical_name));
+        // Apps declarations keep following the live catalog even after the
+        // ordinary MCP declarations are frozen.
+        let fallback = deferred.is_some_and(|tool| {
+            tool.server_name() == CODEX_APPS_MCP_SERVER_NAME
+                || (desired.allow_direct_fallback
+                    && mcp
+                        .config()
+                        .mcp_server_catalog
+                        .server(tool.server_key())
+                        .map(codex_mcp::ResolvedMcpServer::config)
+                        .or_else(|| {
+                            startup_servers
+                                .get(tool.server_key())
+                                .map(codex_mcp::EffectiveMcpServer::config)
+                        })
+                        .is_some_and(|server| server.enabled && server.allow_implicit_invocation))
+        });
+        let mut exposures = if direct {
+            ToolExposures::ALL.difference(ToolExposures::DEFERRED)
+        } else if fallback {
+            ToolExposures::ALL
+        } else if deferred.is_some() {
+            ToolExposures::ALL.difference(ToolExposures::DIRECT)
+        } else {
+            ToolExposures::empty()
+        }
+        .difference(*omitted_exposures);
         if tool_name.namespace.as_ref().is_some_and(|namespace| {
             turn_context
                 .config

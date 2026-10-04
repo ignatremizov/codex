@@ -2446,7 +2446,7 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
     assert_eq!(cloud.plugins.load(Ordering::SeqCst), 3);
     let requests = model.requests();
     assert_eq!(requests.len(), cases.len() + 1);
-    for (request, (_, available)) in requests.iter().zip(cases) {
+    for (step, (request, (revision, available))) in requests.iter().zip(cases).enumerate() {
         let instructions = request.message_input_texts("developer");
         let skills = instructions
             .iter()
@@ -2458,7 +2458,11 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
         );
         assert!(!skills.contains(SKILL_NAME));
         for (_, namespace, _) in installations {
-            assert_eq!(request.tool_by_name(namespace, "echo").is_some(), available);
+            assert_eq!(
+                request.tool_by_name(namespace, "echo").is_some(),
+                available,
+                "request {step} ({revision}): {namespace}.echo"
+            );
         }
     }
     for (environment, _, executor) in installations {

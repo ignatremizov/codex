@@ -284,6 +284,8 @@ mod input_origin;
 mod input_queue;
 mod mcp;
 mod mcp_prewarm;
+mod mcp_prompt;
+pub(crate) use mcp_prompt::is_mcp_use_input;
 mod mcp_refresh;
 mod mcp_runtime;
 mod model_catalog_settings;
@@ -4917,13 +4919,24 @@ impl Session {
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
             let catalogs = self.lock_cloud_catalogs().await;
+            let mut required_servers = required_servers.to_vec();
+            required_servers.extend(
+                self.mcp_prompt
+                    .first_turn_servers
+                    .lock()
+                    .await
+                    .iter()
+                    .cloned(),
+            );
+            required_servers.sort();
+            required_servers.dedup();
             let (mcp, prepared_recommendations) = tokio::join!(
                 // MCP refresh can be large; keep it off the sampling request's stack.
                 Box::pin(self.mcp_runtime_for_step(
                     turn_context.as_ref(),
                     &selected_capability_roots,
                     captured_executor_discovery_v2,
-                    required_servers,
+                    &required_servers,
                     required_plugins,
                 )),
                 async {
@@ -5441,7 +5454,12 @@ impl Session {
                 latest_token_usage_record: state.latest_token_usage_record.clone(),
                 resume_metadata: Some(resume_metadata),
             };
-            (compacted_item, world_state_baseline, started_item, installed_history)
+            (
+                compacted_item,
+                world_state_baseline,
+                started_item,
+                installed_history,
+            )
         };
 
         // Use the replacement captured under the state lock, including goal edits retained

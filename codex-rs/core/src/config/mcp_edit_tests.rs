@@ -366,6 +366,7 @@ async fn blocking_replace_mcp_servers_round_trips() -> anyhow::Result<()> {
         McpServerConfig {
             supports_parallel_tool_calls: true,
             enabled_tools: Some(vec!["one".to_string(), "two".to_string()]),
+            allow_implicit_invocation: false,
             ..mcp_server(McpServerTransportConfig::Stdio {
                 command: "cmd".to_string(),
                 args: vec!["--flag".to_string()],
@@ -442,6 +443,7 @@ command = "cmd"
 args = ["--flag"]
 env_vars = ["FOO"]
 supports_parallel_tool_calls = true
+allow_implicit_invocation = false
 enabled_tools = ["one", "two"]
 
 [mcp_servers.stdio.env]

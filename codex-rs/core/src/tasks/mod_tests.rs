@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-struct PendingTask;
+pub(super) struct PendingTask;
 
 #[tokio::test]
 async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
