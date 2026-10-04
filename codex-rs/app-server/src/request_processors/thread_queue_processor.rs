@@ -43,7 +43,7 @@ use codex_thread_store::ThreadStoreError;
 
 use super::TurnRequestProcessor;
 use super::config_load_error;
-use super::thread_input::DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR;
+use super::thread_input::DIRECT_INPUT_TO_V3_SUBAGENT_ERROR;
 use super::thread_input::can_accept_direct_input;
 use super::thread_processor::THREAD_LIST_DEFAULT_LIMIT;
 use super::thread_processor::THREAD_LIST_MAX_LIMIT;
@@ -319,7 +319,7 @@ fn ensure_direct_input_allowed(
 ) -> Result<(), JSONRPCErrorError> {
     match loaded_thread {
         Some(thread) if !can_accept_direct_input(thread.multi_agent_version(), source) => Err(
-            invalid_request(DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR),
+            invalid_request(DIRECT_INPUT_TO_V3_SUBAGENT_ERROR),
         ),
         None if matches!(
             source,

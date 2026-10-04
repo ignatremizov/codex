@@ -2049,6 +2049,7 @@ enabled = false
 
         app.configure_test_session(crate::session_state::ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
             default_environment_cwd: None,

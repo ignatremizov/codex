@@ -93,6 +93,7 @@ impl App {
         } else {
             ThreadSessionState {
                 read_only_history: true,
+                parent_controls_input: false,
                 thread_settings_confirmed: false,
                 confirmed_permissions: None,
                 default_environment_cwd: None,
@@ -135,6 +136,7 @@ impl App {
         session.windows_sandbox_host =
             crate::windows_sandbox::host_from_environments(thread.environments.as_deref());
         session.thread_id = thread_id;
+        session.parent_controls_input = thread.can_accept_direct_input == Some(false);
         session.set_fork_parent(thread.forked_from_id.as_deref());
         session.daybreak_enabled = thread.daybreak_enabled.unwrap_or(false);
         session.thread_name = thread.name.clone();
@@ -197,6 +199,7 @@ mod tests {
     fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSessionState {
         ThreadSessionState {
             read_only_history: false,
+            parent_controls_input: false,
             thread_settings_confirmed: true,
             confirmed_permissions: Some(std::sync::Arc::new(
                 crate::session_state::ConfirmedPermissions {

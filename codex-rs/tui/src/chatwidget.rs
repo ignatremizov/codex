@@ -733,6 +733,7 @@ pub(crate) struct ChatWidget {
     pub(crate) dot_reply: Option<crate::dot::transport::ReplyTo>,
     read_only_thread: Option<ReadOnlyThread>,
     pub(crate) read_only_history: bool,
+    parent_controls_input: bool,
     thread_settings_confirmed: bool,
     confirmed_permissions: Option<Arc<crate::session_state::ConfirmedPermissions>>,
     provider_error: Option<codex_app_server_protocol::ModelProviderError>,

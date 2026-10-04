@@ -90,6 +90,8 @@ impl ConfirmedPermissions {
 pub(crate) struct ThreadSessionState {
     /// This TUI opened saved history without a live attachment.
     pub(crate) read_only_history: bool,
+    /// The attached runtime explicitly reserves direct input for the parent.
+    pub(crate) parent_controls_input: bool,
     /// Inferred child sessions can carry settings copied from the primary thread.
     pub(crate) thread_settings_confirmed: bool,
     pub(crate) daybreak_enabled: bool,

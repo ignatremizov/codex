@@ -1319,6 +1319,7 @@ async fn bang_shell_enter_while_task_running_submits_run_user_shell_command() {
     let rollout_file = NamedTempFile::new().unwrap();
     let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         default_environment_cwd: None,

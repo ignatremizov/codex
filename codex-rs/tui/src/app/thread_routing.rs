@@ -1545,6 +1545,7 @@ impl App {
     ) -> Option<ThreadSessionState> {
         let mut session = self.primary_session_configured.clone()?;
         session.read_only_history = false;
+        session.parent_controls_input = notification.thread.can_accept_direct_input == Some(false);
         session.thread_settings_confirmed = false;
         session.confirmed_permissions = None;
         session.default_environment_cwd = crate::session_state::default_environment_cwd(

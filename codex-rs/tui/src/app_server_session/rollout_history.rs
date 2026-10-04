@@ -127,6 +127,7 @@ impl AppServerSession {
         .await
         .map_err(color_eyre::eyre::Report::msg)?;
         session.read_only_history = true;
+        session.parent_controls_input = thread.can_accept_direct_input == Some(false);
         self.freeze_viewed_receipt(thread_id);
         Ok((
             AppServerStartedThread {

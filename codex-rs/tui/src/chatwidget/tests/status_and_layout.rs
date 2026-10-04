@@ -5123,6 +5123,7 @@ async fn session_configured_clears_goal_status_footer() {
     let rollout_file = NamedTempFile::new().unwrap();
     chat.handle_thread_session(crate::session_state::ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
         default_environment_cwd: None,

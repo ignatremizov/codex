@@ -50,6 +50,7 @@ pub(super) fn configured_thread_session(
 ) -> crate::session_state::ThreadSessionState {
     crate::session_state::ThreadSessionState {
         read_only_history: false,
+        parent_controls_input: false,
         thread_settings_confirmed: true,
         confirmed_permissions: Some(std::sync::Arc::new(
             crate::session_state::ConfirmedPermissions {
