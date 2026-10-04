@@ -370,7 +370,7 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
                 /*use_theme_colors*/ false,
             );
             Box::pin(app.handle_event(&mut tui, &mut server, select_model())).await?;
-            insta::assert_snapshot!(app.chat_widget.status_line_text().unwrap(), @"Standard model default · Fast");
+            insta::assert_snapshot!(app.chat_widget.status_line_text().unwrap(), @"standard-model default · Fast");
             let state = serde_json::to_value(app.chat_widget.statusline_state())?;
             let model = &state["thread"]["model"];
             assert_eq!(model["id"], selected);
@@ -532,13 +532,13 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
         assert!(app.chat_widget.cloud_picker_selection.is_none());
         let staged_status_line = app.chat_widget.status_line_text().expect("status line");
         insta::allow_duplicates! {
-            insta::assert_snapshot!(staged_status_line, @"Cloud Terra high");
+            insta::assert_snapshot!(staged_status_line, @"gpt-5.6-terra high");
         }
         let state = serde_json::to_value(app.chat_widget.statusline_state())?;
         let model = &state["thread"]["model"];
         assert_eq!(
             ["id", "display_name", "reasoning_level"].map(|field| model[field].as_str().unwrap()),
-            ["gpt-5.6-terra", "Cloud Terra", "high"]
+            ["gpt-5.6-terra", "gpt-5.6-terra", "high"]
         );
         let messages = std::iter::from_fn(|| events.try_recv().ok())
             .filter_map(|event| match event {
@@ -618,8 +618,8 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
             let status_line = app.chat_widget.status_line_text().expect("status line");
             insta::allow_duplicates! {
                 insta::assert_snapshot!(format!("{status_line}\nModel: {model}"), @r"
-                Cloud Terra high
-                Model: Cloud Terra (reasoning high)
+                gpt-5.6-terra high
+                Model: gpt-5.6-terra (reasoning high)
                 ");
             }
             app.chat_widget
@@ -640,7 +640,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
                 );
             }
             let restaged = app.chat_widget.status_line_text();
-            assert_eq!(restaged.as_deref(), Some("Cloud Terra medium"));
+            assert_eq!(restaged.as_deref(), Some("gpt-5.6-terra medium"));
             assert_eq!(status_model_row(&mut app, &mut events), model);
             app.chat_widget.open_model_popup();
             let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);

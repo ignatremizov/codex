@@ -38,7 +38,7 @@ async fn statusline_state_projects_the_displayed_settings() {
                 "workspace": {"cwd": expected_cwd},
                 "usage": {"context": {}},
                 "id": id, "name": "Saved carts", "agent": {"state": "ready"},
-                "model": {"id": "gpt-5.5", "display_name": "Test model", "provider": "openai",
+                "model": {"id": "gpt-5.5", "display_name": "gpt-5.5", "provider": "openai",
                     "reasoning_level": "none", "service_tier": "acme-priority", "service_tier_display_name": "Turbo"},
                 "approval": {"policy": "never", "reviewer": "user"},
                 "permissions": {"display_name": "Read Only", "type": "managed", "file_system": {"type":"restricted"}, "network": "restricted"}

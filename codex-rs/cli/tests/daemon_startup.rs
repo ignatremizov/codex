@@ -415,10 +415,11 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             None
         };
         let expected = if command == "restore" {
-            "GPT-5.6-Terra"
+            "gpt-5.6-terra"
         } else if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
-            steps.push_back(("GPT-5.6-Terra", b"/status\r"));
+            // The draft header is visible before the session's command composer is ready.
+            steps.push_back(("gpt-5.6-terra", b"/status\r"));
             "Server:Localbackgroundserver"
         } else if custom_oss {
             args.extend(["--oss".into(), "-m".into(), "gpt-5.6-terra".into()]);
@@ -435,7 +436,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         } else if command == "agents" {
             args.push("agents".into());
             steps.push_back(("Notasksyet", b"n"));
-            steps.push_back(("GPT-5.6-Terra", b"/daemon\r"));
+            steps.push_back(("gpt-5.6-terra", b"/daemon\r"));
             steps.push_back(("Restartbackgroundserver", b"\x1b[F\r"));
             "Restartbackgroundserver?"
         } else if trust_restart {
@@ -473,10 +474,10 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                 args.push(action.into());
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back(("gpt-5.6-terra", b"\x14"));
             "Runningasadministrator:sharedbackgroundserverdisabled."
         } else if command == "restrictive-job" {
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back(("gpt-5.6-terra", b"\x14"));
             "Runningwithoutthesharedbackgroundserver:thisWindowslauncher"
         } else if mismatch {
             args.extend(if disabling && !persisted {
@@ -494,7 +495,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             if command == "mismatch-cancel" {
                 "--no-daemon"
             } else {
-                steps.push_back(("GPT-5.6-Terra", b"/status\r"));
+                steps.push_back(("gpt-5.6-terra", b"/status\r"));
                 if restart { "Server:Localbackgroundserver" } else { "Model:" }
             }
         } else if command == "bedrock-running" {
@@ -535,7 +536,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             } else {
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back(("gpt-5.6-terra", b"\x14"));
             if elevated {
                 "Runningasadministrator:sharedbackgroundserverdisabled."
             } else {
