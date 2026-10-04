@@ -978,6 +978,7 @@ mod tests {
                     id: "last".into(),
                     summary: None,
                     message: None,
+                    decode_error: None,
                     available_skills: Vec::new(),
                 }));
         }

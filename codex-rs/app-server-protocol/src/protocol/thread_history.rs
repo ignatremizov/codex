@@ -463,11 +463,13 @@ impl ThreadHistoryBuilder {
                 if let Some(completed) = self.pending_compaction_legacy_event.take()
                     && completed.summary == legacy.summary
                     && completed.message == legacy.message
+                    && completed.decode_error == legacy.decode_error
                     && completed.available_skills == legacy.available_skills
                 {
                     return;
                 }
             }
+            EventMsg::ContextCompactionStatus(_) => {}
             EventMsg::ItemStarted(payload)
                 if matches!(
                     payload.item,
@@ -799,6 +801,7 @@ impl ThreadHistoryBuilder {
             self.pending_compaction_legacy_event = Some(ContextCompactedEvent {
                 summary: item.summary.clone(),
                 message: item.message.clone(),
+                decode_error: item.decode_error.clone(),
                 available_skills: item.available_skills.clone(),
             });
             return;
@@ -1453,6 +1456,7 @@ impl ThreadHistoryBuilder {
             id,
             summary: payload.summary.clone(),
             message: payload.message.clone(),
+            decode_error: payload.decode_error.clone(),
             available_skills: payload.available_skills.clone(),
         });
     }
