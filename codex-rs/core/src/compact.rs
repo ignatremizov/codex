@@ -9,7 +9,6 @@ use crate::client::SamplingOptions;
 use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
 use crate::compact_pending_input::is_retained_pending_mail;
-use crate::compact_remote_v2::retained_client_items;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
@@ -40,9 +39,6 @@ use codex_analytics::CompactionStrategy;
 use codex_analytics::CompactionTrigger;
 use codex_analytics::now_unix_seconds;
 use codex_async_utils::OrCancelExt;
-use codex_context_fragments::AnnotatedContent;
-use codex_context_fragments::set_annotated_content;
-use codex_context_fragments::truncate_annotated_text;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_http_client::RetryAfter;
@@ -55,18 +51,25 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
-use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use codex_rollout_trace::InferenceTraceContext;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
-use codex_utils_output_truncation::approx_token_count;
 use tracing::error;
 
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
 const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
+#[path = "compact_output.rs"]
+mod output;
+use output::COMPACT_TURN_TIMEOUT;
+use output::build_session_metadata_block;
+use output::compaction_output_token_limit;
+use output::compacted_history_prefix;
+use output::output_tokens_for_item;
+use output::summary_for_event;
 
 /// Thread-local policy that preserves inherited context without changing model or skill budgets.
 /// Insert into `StartThreadOptions::thread_extension_init` to disable automatic compaction.
@@ -276,10 +279,11 @@ async fn run_compact_task_inner_impl(
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = ContextCompactionItem::new();
+    let started_compaction_item = TurnItem::ContextCompaction(compaction_item.clone());
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
-        sess.emit_turn_item_started(&turn_context, &compaction_item)
+        sess.emit_turn_item_started(&turn_context, &started_compaction_item)
             .await;
     }
     let (initial_input_for_turn, _) =
@@ -304,6 +308,7 @@ async fn run_compact_task_inner_impl(
 
     let max_retries = turn_context.provider.info().stream_max_retries();
     let mut retries = 0;
+    let mut truncated_count = 0;
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
@@ -363,6 +368,7 @@ async fn run_compact_task_inner_impl(
                         "Context window exceeded while compacting; removing oldest history item. Error: {e}"
                     );
                     history.remove_first_item();
+                    truncated_count += 1;
                     retries = 0;
                     continue;
                 }
@@ -391,6 +397,17 @@ async fn run_compact_task_inner_impl(
     };
 
     let history_snapshot = sess.clone_history().await;
+    if truncated_count > 0 {
+        sess.send_event(
+            &turn_context,
+            EventMsg::Warning(WarningEvent {
+                message: format!(
+                    "Trimmed {truncated_count} older thread item(s) before compacting so the prompt fits the model context window."
+                ),
+            }),
+        )
+        .await;
+    }
     let summary_suffix = if matches!(compaction_metadata.phase(), CompactionPhase::PostTurn) {
         get_last_assistant_message_from_turn(compaction_response.output.iter())
             .filter(|summary| !summary.trim().is_empty())
@@ -400,11 +417,26 @@ async fn run_compact_task_inner_impl(
                 )
             })?
     } else {
-        get_last_assistant_message_from_turn(history_snapshot.raw_items()).unwrap_or_default()
+        get_last_assistant_message_from_turn(compaction_response.output.iter()).unwrap_or_default()
     };
-    let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
-
-    let mut new_history = build_compacted_history(&history_snapshot, &summary_text);
+    let user_messages: Vec<_> = annotated_user_messages(history_snapshot.annotated_items())
+        .map(|(_, message)| message)
+        .collect();
+    let mut new_history = compacted_history_prefix(
+        history_snapshot.annotated_items(),
+        COMPACT_USER_MESSAGE_MAX_TOKENS,
+        &history_snapshot.file_audio_durations,
+    );
+    let rollout_path = sess.current_rollout_path().await.ok().flatten();
+    let session_metadata = build_session_metadata_block(
+        &sess.thread_id(),
+        rollout_path.as_deref(),
+        &user_messages,
+        annotated_user_messages(&new_history).count(),
+    );
+    let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}\n\n{session_metadata}");
+    let summary_for_event_text = summary_for_event(&summary_text);
+    append_compaction_summary(&mut new_history, &summary_text);
     if let Some(summary_item) = new_history.last_mut() {
         // This replacement history skips `record_conversation_items`; only the appended summary
         // belongs to this compaction turn.
@@ -450,7 +482,7 @@ async fn run_compact_task_inner_impl(
     let new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
     if defer_start {
-        sess.emit_turn_item_started(&turn_context, &compaction_item)
+        sess.emit_turn_item_started(&turn_context, &started_compaction_item)
             .await;
     }
     sess.replace_compacted_history(
@@ -460,7 +492,7 @@ async fn run_compact_task_inner_impl(
         /*rejected_audio_file_ids*/ Default::default(),
         CompactedHistoryMetadata {
             input_goal_ids,
-            message: summary_text,
+            message: summary_text.clone(),
             window_number,
             window_ids,
             compaction_response_id: Some(compaction_response.response_id),
@@ -472,8 +504,15 @@ async fn run_compact_task_inner_impl(
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
 
-    sess.emit_turn_item_completed(&turn_context, compaction_item)
-        .await;
+    let mut completed_compaction_item = compaction_item;
+    completed_compaction_item.summary = summary_for_event_text;
+    completed_compaction_item.message = Some(summary_text);
+
+    sess.emit_turn_item_completed(
+        &turn_context,
+        TurnItem::ContextCompaction(completed_compaction_item),
+    )
+    .await;
     Ok(summary_suffix)
 }
 
@@ -748,102 +787,12 @@ fn build_compacted_history_with_limit(
     max_tokens: usize,
     audio_durations: &FileAudioDurations,
 ) -> Vec<ResponseItemEnvelope> {
-    // An injected user message can qualify under both budgets. Its position
-    // identifies the occurrence even if another message has the same client ID.
-    let mut selected = retained_client_items(
-        items,
-        audio_durations,
-        ResponseItemEnvelope::is_always_retained,
-        /*window_features*/ None,
-    );
-    if max_tokens > 0 {
-        let mut remaining = max_tokens;
-        for (position, message) in annotated_user_messages(items).rev() {
-            if remaining == 0 {
-                break;
-            }
-            let tokens = approx_token_count(&message.message);
-            let ResponseItem::Message {
-                id,
-                content,
-                internal_chat_message_metadata_passthrough,
-                ..
-            } = message.original
-            else {
-                continue;
-            };
-            // A user already selected by retained_client_items is explicitly pinned.
-            if selected.contains_key(&position) {
-                continue;
-            }
-            let mut harness_metadata = message.harness_metadata.cloned();
-            let preserve_content = tokens <= remaining
-                && content
-                    .iter()
-                    .all(|part| matches!(part, ContentItem::InputText { .. }));
-            let mut item = ResponseItem::Message {
-                status: None,
-                encrypted_content: None,
-                id: id.clone(),
-                role: "user".to_owned(),
-                content: if preserve_content {
-                    content.clone()
-                } else {
-                    Vec::new()
-                },
-                phase: None,
-                internal_chat_message_metadata_passthrough:
-                    internal_chat_message_metadata_passthrough.clone(),
-            };
-            if !preserve_content {
-                // Select text and its annotations by the same source index.
-                // Do not clone discarded images/audio or infer their text's source.
-                let metadata = internal_chat_message_metadata_passthrough.as_ref();
-                let mut parts: Vec<_> = crate::event_mapping::user_input_parts(content)
-                    .filter_map(|(index, part)| {
-                        let ContentItem::InputText { text } = part else {
-                            return None;
-                        };
-                        let kind = metadata
-                            .and_then(|metadata| metadata.content_item_kinds.as_ref())
-                            .and_then(|kinds| kinds.get(index))
-                            .cloned()
-                            .unwrap_or_else(|| ContentItemKind("unknown".to_string()));
-                        let source = metadata
-                            .and_then(|metadata| metadata.content_item_metadata.as_ref())
-                            .and_then(|sources| sources.get(index))
-                            .cloned()
-                            .unwrap_or_default();
-                        Some(AnnotatedContent::text(text, kind, source))
-                    })
-                    .collect();
-                if parts.is_empty() {
-                    // Preserve the existing empty-text fallback for media-only input.
-                    parts.push(AnnotatedContent::new(
-                        ContentItem::InputText {
-                            text: String::new(),
-                        },
-                        ContentItemKind("unknown".to_string()),
-                    ));
-                }
-                set_annotated_content(&mut item, truncate_annotated_text(parts, remaining));
-            }
-            if tokens > remaining
-                && let Some(metadata) = &mut harness_metadata
-            {
-                metadata.mark_retained_sources_incomplete();
-            }
-            selected.insert(
-                position,
-                ResponseItemEnvelope {
-                    item,
-                    metadata: harness_metadata,
-                },
-            );
-            remaining = remaining.saturating_sub(tokens);
-        }
-    }
-    let mut history: Vec<_> = selected.into_values().collect();
+    let mut history = compacted_history_prefix(items, max_tokens, audio_durations);
+    append_compaction_summary(&mut history, summary_text);
+    history
+}
+
+fn append_compaction_summary(history: &mut Vec<ResponseItemEnvelope>, summary_text: &str) {
 
     let summary_text = if summary_text.is_empty() {
         "(no summary available)".to_string()
@@ -854,8 +803,6 @@ fn build_compacted_history_with_limit(
     history.push(ResponseItemEnvelope::new(ContextualUserFragment::into(
         CompactionSummary::new(summary_text),
     )));
-
-    history
 }
 
 struct CompactionResponse {
@@ -873,6 +820,7 @@ async fn drain_to_completed(
     phase: CompactionPhase,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
+    let output_token_limit = compaction_output_token_limit(turn_context.model_context_window());
     let mut includes_reasoning = turn_context.model_info().use_responses_lite;
     let cancellation = &step_context.turn_cancellation;
     let mut stream = request
@@ -904,16 +852,36 @@ async fn drain_to_completed(
         .or_cancel(cancellation)
         .await??;
     let mut output = Vec::new();
+    let mut output_tokens = 0usize;
+    let deadline = tokio::time::Instant::now() + COMPACT_TURN_TIMEOUT;
+    let timed_out = || CodexErrorDetails::CompactionTimedOut {
+        limit: COMPACT_TURN_TIMEOUT,
+    };
     loop {
-        let Some(SamplingEvent { event, hook_output }) = stream.next_for_turn(cancellation).await
-        else {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(timed_out().into());
+        }
+        let next_event = tokio::time::timeout_at(deadline, stream.next_for_turn(cancellation))
+            .await
+            .map_err(|_| CodexErr::from(timed_out()))?;
+        let Some(SamplingEvent { event, hook_output }) = next_event else {
             return Err(CodexErr::Stream(
                 "stream closed before response.completed".into(),
             ));
         };
         match event {
-            // Keep each attempt isolated until the response completes successfully.
-            Ok(ResponseEvent::OutputItemDone(item)) => output.push(item),
+            Ok(ResponseEvent::OutputItemDone(item)) => {
+                output_tokens = output_tokens.saturating_add(output_tokens_for_item(&item));
+                if output_tokens > output_token_limit {
+                    return Err(CodexErrorDetails::CompactionOutputLimit {
+                        max_tokens: output_token_limit,
+                        actual_tokens: output_tokens,
+                    }
+                    .into());
+                }
+                // Failed attempts must leave live and durable history unchanged in every phase.
+                output.push(item);
+            }
             Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
                 includes_reasoning = included;
             }
@@ -927,12 +895,12 @@ async fn drain_to_completed(
                 ..
             }) => {
                 if !matches!(phase, CompactionPhase::PostTurn) {
-                    for item in std::mem::take(&mut output) {
+                    for item in &output {
                         sess.record_annotated_conversation_items(
                             turn_context,
                             turn_context.model_info(),
                             vec![ResponseItemEnvelope {
-                                item,
+                                item: item.clone(),
                                 metadata: Some(CodexHarnessMetadata {
                                     compaction_output: true,
                                     ..Default::default()

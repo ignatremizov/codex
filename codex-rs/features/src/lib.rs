@@ -217,6 +217,8 @@ pub enum Feature {
     StandaloneWebSearch,
     /// Request the legacy Landlock mode of the Linux sandbox.
     UseLegacyLandlock,
+    /// Remote compaction enabled for OpenAI providers.
+    RemoteCompaction,
     /// Experimental shell snapshotting.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
@@ -1709,6 +1711,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "prefer_mxc",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::RemoteCompaction,
+        key: "remote_compaction",
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::RemoteModels,
