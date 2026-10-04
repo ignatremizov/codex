@@ -45,6 +45,10 @@ pub(super) async fn update_thread_metadata(
         .as_ref()
         .and_then(|metadata| metadata.as_ref().cloned());
     let mut patch = params.patch;
+    let staged_project_assignment = patch.project_id.is_none()
+        && pending_patch
+            .as_ref()
+            .is_some_and(|pending| pending.project_id.is_some());
     if let Some(staged_patch) = pending_patch.as_ref() {
         let mut merged_patch = staged_patch.clone();
         merged_patch.merge(patch);
@@ -133,6 +137,7 @@ pub(super) async fn update_thread_metadata(
         params.include_archived,
         require_sqlite_write,
         history_mode,
+        staged_project_assignment,
     )
     .await?;
     if paginated
@@ -354,6 +359,7 @@ async fn apply_metadata_update(
     include_archived: bool,
     require_sqlite_write: bool,
     history_mode: Option<ThreadHistoryMode>,
+    staged_project_assignment: bool,
 ) -> ThreadStoreResult<StoredThread> {
     let live_rollout_path = live_writer::rollout_path(store, thread_id).await.ok();
     let mut rollout_path = patch.rollout_path.clone().or(live_rollout_path);
@@ -402,7 +408,7 @@ async fn apply_metadata_update(
                     existing = read_existing().await?;
                 }
             }
-            let project_id = if existing.is_none()
+            let project_id = if (staged_project_assignment || existing.is_none())
                 && let Some(Some(project_id)) = patch.project_id.as_ref()
                 && state_db
                     .get_project(project_id)
@@ -414,7 +420,14 @@ async fn apply_metadata_update(
                     })?
                     .is_none()
             {
-                Some(None)
+                if !staged_project_assignment {
+                    return Err(ThreadStoreError::InvalidRequest {
+                        message: format!("project not found: {project_id}"),
+                    });
+                }
+                // A history read can create the index before the staged assignment commits.
+                // Ignore a deleted initial project without clearing an existing assignment.
+                None
             } else {
                 patch.project_id.clone()
             };
@@ -545,7 +558,8 @@ async fn apply_metadata_update(
             let upsert_result = state_db
                 .upsert_thread_with_observed_metadata(&metadata, memory_mode, recency_at)
                 .await;
-            if existing.is_none()
+            if staged_project_assignment
+                && existing.is_none()
                 && metadata.project_id.is_some()
                 && matches!(&upsert_result, Err(err) if err.to_string().contains("FOREIGN KEY constraint failed"))
             {
@@ -563,26 +577,33 @@ async fn apply_metadata_update(
             if existing.is_some()
                 && let Some(project_id) = project_id.as_ref()
             {
-                state_db
+                let result = state_db
                     .set_thread_project(&thread_id.to_string(), project_id.as_deref())
-                    .await
-                    .map_err(|err| {
+                    .await;
+                match result {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Err(ThreadStoreError::Internal {
+                            message: format!(
+                                "thread metadata unavailable before project update: {thread_id}"
+                            ),
+                        });
+                    }
+                    Err(err) => {
                         let message = err.to_string();
-                        if message.contains("project not found") {
-                            ThreadStoreError::InvalidRequest { message }
-                        } else {
-                            ThreadStoreError::Internal {
+                        if !message.contains("project not found") {
+                            return Err(ThreadStoreError::Internal {
                                 message: format!(
                                     "failed to update thread project for {thread_id}: {err}"
                                 ),
-                            }
+                            });
                         }
-                    })?
-                    .ok_or_else(|| ThreadStoreError::Internal {
-                        message: format!(
-                            "thread metadata unavailable before project update: {thread_id}"
-                        ),
-                    })?;
+                        // Deletion can win the race with the initial project lookup.
+                        if !staged_project_assignment {
+                            return Err(ThreadStoreError::InvalidRequest { message });
+                        }
+                    }
+                }
             }
             if let Some(name) = patch.name.as_ref() {
                 let history_mode = history_mode.ok_or_else(|| ThreadStoreError::Internal {

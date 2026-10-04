@@ -141,8 +141,9 @@ async fn snapshot_failure_retries_are_bounded_and_single_flight(
             let mut request = prepared.into_command_request().expect("shell command");
             if let Some(reader) = reader {
                 let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
-                request.command[2] =
-                    request.command[2].replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
+                for argument in &mut request.command {
+                    *argument = argument.replace(&format!("/dev/fd/{fd}"), "/dev/fd/SNAPSHOT");
+                }
             }
             (request.command, request.env)
         };
@@ -336,6 +337,10 @@ fn snapshot_filters_profile_exports_after_capture() {
     assert_eq!(
         snapshot.environment,
         HashMap::from([("PROFILE_ALLOWED".to_string(), "override".to_string())])
+    );
+    assert_eq!(
+        snapshot.unset_environment,
+        vec!["PROFILE_DENIED".to_string(), "PROFILE_SECRET".to_string()]
     );
     assert_eq!(
         snapshot.state,

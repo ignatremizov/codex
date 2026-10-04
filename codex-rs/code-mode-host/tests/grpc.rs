@@ -33,6 +33,7 @@ use codex_code_mode_protocol::grpc::code_mode_host_server::CodeModeHostServer;
 use codex_protocol::ToolName;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
+use serde_json::Value;
 use serde_json::json;
 #[cfg(unix)]
 use tokio::net::UnixListener;
@@ -287,21 +288,35 @@ text(reads);
     let reduced = json!({"structuredContent": raw["structuredContent"], "isError": false});
     let mut edited = raw.clone();
     edited["structuredContent"] = json!({"edited": true});
+    let actual = content_items
+        .iter()
+        .map(|item| match item {
+            FunctionCallOutputContentItem::InputText { text } => {
+                serde_json::from_str(text).map_err(Into::into)
+            }
+            _ => anyhow::bail!("unexpected non-text output: {item:?}"),
+        })
+        .collect::<Result<Vec<Value>>>()?;
     let expected = [
-        reduced.to_string(),
-        reduced.to_string(),
-        raw.to_string(),
-        raw.to_string(),
-        raw.to_string(),
-        raw.to_string(),
-        fallback.to_string(),
-        edited.to_string(),
-        raw.to_string(),
-        raw.to_string(),
-        "1".to_string(),
-    ]
-    .map(|text| FunctionCallOutputContentItem::InputText { text });
-    assert_eq!(content_items, expected);
+        reduced.clone(),
+        reduced,
+        raw.clone(),
+        raw.clone(),
+        raw.clone(),
+        raw.clone(),
+        serde_json::from_str(fallback)?,
+        edited,
+        raw.clone(),
+        raw.clone(),
+        json!(1),
+    ];
+    assert_eq!(actual, expected);
+    assert_eq!(
+        content_items.get(6),
+        Some(&FunctionCallOutputContentItem::InputText {
+            text: fallback.to_string(),
+        })
+    );
     assert_eq!(
         delegate
             .invocations

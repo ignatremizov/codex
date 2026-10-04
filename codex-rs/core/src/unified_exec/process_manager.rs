@@ -1646,7 +1646,7 @@ impl UnifiedExecProcessManager {
         mut pause_state: Option<watch::Receiver<bool>>,
         mut deadline: Instant,
     ) -> HeadTailBuffer<MAX_BYTES> {
-        const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_millis(50);
+        const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_secs(1);
 
         enum StopReason {
             OutputClosed,
@@ -1676,48 +1676,59 @@ impl UnifiedExecProcessManager {
             let notified = output_notify.notified();
             let closed = output_closed.is_cancelled();
             let drained_output = std::mem::take(&mut output_buffer.lock().await.pending);
-            if drained_output.total_bytes() == 0 {
-                let exit_signal_received = cancellation_token.is_cancelled();
-                if exit_signal_received && closed {
+            let has_drained_output = drained_output.total_bytes() != 0;
+            collected.push_buffer(drained_output);
+
+            if cancellation_token.is_cancelled() {
+                if closed {
                     break StopReason::OutputClosed;
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining == Duration::ZERO {
-                    break StopReason::Deadline;
-                }
 
-                if exit_signal_received {
-                    let now = Instant::now();
-                    let close_wait_deadline = *post_exit_deadline
-                        .get_or_insert_with(|| now + remaining.min(POST_EXIT_CLOSE_WAIT_CAP));
-                    let close_wait_remaining = close_wait_deadline.saturating_duration_since(now);
-                    if close_wait_remaining == Duration::ZERO {
-                        break StopReason::PostExitDeadline;
+                let now = Instant::now();
+                let close_wait_deadline = *post_exit_deadline.get_or_insert_with(|| {
+                    let remaining = deadline.saturating_duration_since(now);
+                    now + if remaining == Duration::ZERO {
+                        POST_EXIT_CLOSE_WAIT_CAP
+                    } else {
+                        remaining.min(POST_EXIT_CLOSE_WAIT_CAP)
                     }
-                    tokio::select! {
-                        _ = notified => {}
-                        _ = output_closed.cancelled() => {}
-                        _ = tokio::time::sleep(close_wait_remaining) => break StopReason::PostExitDeadline,
-                        _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
-                    }
+                });
+                let close_wait_remaining = close_wait_deadline.saturating_duration_since(now);
+                if close_wait_remaining == Duration::ZERO {
+                    break StopReason::PostExitDeadline;
+                }
+                if has_drained_output {
                     continue;
                 }
-
                 tokio::select! {
                     _ = notified => {}
-                    _ = cancellation_token.cancelled() => {}
-                    _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
+                    _ = output_closed.cancelled() => {}
+                    _ = tokio::time::sleep(close_wait_remaining) => break StopReason::PostExitDeadline,
                     _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
                 }
                 continue;
             }
 
-            collected.push_buffer(drained_output);
-
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining == Duration::ZERO {
                 break StopReason::Deadline;
             }
+            if has_drained_output {
+                continue;
+            }
+
+            tokio::select! {
+                _ = notified => {}
+                _ = cancellation_token.cancelled() => {}
+                _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
+                _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
+            }
         };
+
+        {
+            let mut guard = output_buffer.lock().await;
+            collected.push_buffer(std::mem::take(&mut guard.pending));
+        }
 
         let span = tracing::Span::current();
         span.record(

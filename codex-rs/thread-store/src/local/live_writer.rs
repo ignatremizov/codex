@@ -75,7 +75,15 @@ pub(super) async fn create_thread(
     let recorder = create_thread::create_thread(store, params, writer_lock.clone()).await?;
     if let Some((state, _source_ownership)) = attachment {
         recorder.persist().await.map_err(thread_store_io_error)?;
-        if let Err(error) = index_attached_thread(store, state, recorder.rollout_path()).await {
+        if let Err(error) = index_live_thread_header(
+            store,
+            state,
+            recorder.rollout_path(),
+            thread_id,
+            history_mode,
+        )
+        .await
+        {
             recorder.discard().await.map_err(thread_store_io_error)?;
             super::delete_thread::delete_rollout_file(store, recorder.rollout_path())?;
             super::delete_thread::delete_state_rows(store, &[thread_id]).await?;
@@ -308,7 +316,7 @@ async fn seal_realtime_records(
     {
         warn!("failed to project durable rollout for {thread_id}: {err}");
     }
-    sync_materialized_rollout_path(store, thread_id, recorder.rollout_path()).await
+    sync_materialized_rollout_path(store, thread_id, recorder.rollout_path(), history_mode).await
 }
 
 pub(super) async fn persist_thread(
@@ -347,7 +355,7 @@ pub(super) async fn shutdown_thread(
             warn!("failed to project durable rollout during shutdown for {thread_id}: {err}");
         }
     }
-    sync_materialized_rollout_path(store, thread_id, rollout_path.as_path()).await?;
+    sync_materialized_rollout_path(store, thread_id, rollout_path.as_path(), history_mode).await?;
     if let Some(metrics) = codex_otel::global()
         && let Ok(metadata) = tokio::fs::metadata(&rollout_path).await
     {
@@ -393,38 +401,53 @@ pub(super) async fn discard_thread(
         .map_err(thread_store_io_error)
 }
 
-async fn index_attached_thread(
+async fn index_live_thread_header(
     store: &LocalThreadStore,
     state: &codex_state::StateRuntime,
     path: &std::path::Path,
+    thread_id: ThreadId,
+    history_mode: ThreadHistoryMode,
 ) -> ThreadStoreResult<()> {
     let meta = codex_rollout::read_session_meta_line(path)
         .await
         .map_err(thread_store_io_error)?;
+    if meta.meta.id != thread_id || meta.meta.history_mode != history_mode {
+        return Err(ThreadStoreError::Internal {
+            message: format!(
+                "rollout header at {} does not match thread {thread_id} and its history mode",
+                path.display()
+            ),
+        });
+    }
     let memory_mode = meta.meta.memory_mode.clone();
-    let items = [RolloutItem::SessionMeta(Box::new(meta))];
-    let builder = codex_rollout::builder_from_items(&items, path).ok_or_else(|| {
-        ThreadStoreError::Internal {
-            message: format!("invalid attached thread metadata at {}", path.display()),
-        }
-    })?;
-    let mut metadata = Box::new(state.build_thread_metadata(&builder));
+    let item = RolloutItem::SessionMeta(Box::new(meta));
+    let builder =
+        codex_rollout::builder_from_items(std::slice::from_ref(&item), path).ok_or_else(|| {
+            ThreadStoreError::Internal {
+                message: format!("invalid thread metadata at {}", path.display()),
+            }
+        })?;
+    let mut metadata = state.build_thread_metadata(&builder);
+    codex_state::apply_rollout_item(
+        &mut metadata,
+        &item,
+        &store.config.default_model_provider_id,
+    );
     if super::helpers::rollout_path_is_archived(&store.config.codex_home, path) {
         metadata.archived_at = Some(metadata.created_at);
     }
-    state
-        .apply_rollout_items(
-            metadata,
-            &items,
-            memory_mode.as_deref(),
-            /*updated_at_override*/ None,
-        )
+    if let Ok(updated_at) = tokio::fs::metadata(path)
         .await
+        .and_then(|file| file.modified())
+    {
+        metadata.updated_at = updated_at.into();
+    }
+    state
+        .insert_thread_if_absent_with_memory_mode(&metadata, memory_mode.as_deref())
+        .await
+        .map(|_| ())
         .map_err(|err| ThreadStoreError::Internal {
-            message: format!(
-                "failed to index attached thread at {}: {err}",
-                path.display()
-            ),
+            message: format!("failed to index thread at {}: {err}", path.display()),
         })
 }
 
@@ -447,13 +470,11 @@ async fn sync_materialized_rollout_path(
     store: &LocalThreadStore,
     thread_id: ThreadId,
     rollout_path: &std::path::Path,
+    history_mode: ThreadHistoryMode,
 ) -> ThreadStoreResult<()> {
-    if codex_rollout::existing_rollout_path(rollout_path)
-        .await
-        .is_none()
-    {
+    let Some(existing_rollout) = codex_rollout::existing_rollout_path(rollout_path).await else {
         return Ok(());
-    }
+    };
     let Some(state_db) = store.state_db().await else {
         return Ok(());
     };
@@ -466,6 +487,18 @@ async fn sync_materialized_rollout_path(
                     message: format!("failed to read thread metadata for {thread_id}: {err}"),
                 })?
         else {
+            if history_mode == ThreadHistoryMode::Paginated {
+                // A direct store barrier can materialize the rollout before LiveThread publishes
+                // metadata. Seed from the header only: copied items can belong to a parent.
+                index_live_thread_header(
+                    store,
+                    &state_db,
+                    &existing_rollout,
+                    thread_id,
+                    history_mode,
+                )
+                .await?;
+            }
             return Ok(());
         };
         if metadata.rollout_path != rollout_path {
@@ -593,7 +626,8 @@ async fn write_and_project(
         }
     }
     if sync_rollout_path {
-        sync_materialized_rollout_path(store, thread_id, recorder.rollout_path()).await?;
+        sync_materialized_rollout_path(store, thread_id, recorder.rollout_path(), history_mode)
+            .await?;
     }
     Ok(())
 }

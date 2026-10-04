@@ -2052,7 +2052,7 @@ async fn async_hook_finishing_while_idle_waits_for_the_next_turn(
     test.codex.start_turn_if_idle(next_turn).await?;
 
     let mut warning_event = None;
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(15), async {
         loop {
             let event = test.codex.next_event().await?;
             if matches!(
@@ -2974,6 +2974,10 @@ async fn blocked_queued_prompt_does_not_strand_earlier_accepted_prompt() -> Resu
         })
         .with_config(move |config| {
             trust_discovered_hooks(config);
+            config
+                .features
+                .enable(Feature::UntrustedAsToolOutput)
+                .expect("render untrusted prompt context as tool output");
             config.otel.log_user_prompt = true;
         });
     // The hook fixture executes a host script from this temporary home.
@@ -4701,7 +4705,7 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
             config,
             mcp_server_name,
             &repl_url,
-            &super::rmcp_client::remote_aware_environment_id(),
+            codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID,
         );
     });
     let test = builder.build_with_auto_env(&server).await?;

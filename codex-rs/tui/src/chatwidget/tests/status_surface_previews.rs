@@ -115,6 +115,13 @@ pub(super) fn cache_rate_limit_snapshot(chat: &mut ChatWidget) {
     }));
 }
 
+fn cache_no_project_root(chat: &mut ChatWidget) {
+    chat.status_line_project_root_name_cache = Some(CachedProjectRootName {
+        cwd: chat.config.cwd.to_path_buf(),
+        root_name: None,
+    });
+}
+
 #[tokio::test]
 async fn status_surface_hostname_preview_uses_current_machine_hostname() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
@@ -184,6 +191,7 @@ async fn status_line_setup_popup_cloud_hides_create() {
 #[tokio::test]
 async fn status_surface_preview_lines_hardcoded_only_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    cache_no_project_root(&mut chat);
 
     let snapshot = combined_preview_snapshot(
         &mut chat,
@@ -223,6 +231,7 @@ async fn thread_title_falls_back_to_thread_id_when_unnamed() {
 #[tokio::test]
 async fn status_line_setup_popup_hardcoded_only_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    cache_no_project_root(&mut chat);
     chat.local_settings.tui.status_line = Some(vec![
         "project-name".to_string(),
         "git-branch".to_string(),
@@ -252,6 +261,7 @@ async fn status_line_setup_popup_workspace_headline_snapshot() {
 #[tokio::test]
 async fn status_surface_preview_lines_mixed_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    cache_no_project_root(&mut chat);
     chat.status_line_branch = Some("feature/mixed-preview".to_string());
     chat.thread_name = Some("Mixed preview thread".to_string());
 
@@ -456,6 +466,7 @@ async fn status_line_setup_popup_mixed_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.has_chatgpt_account = true;
     chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+    cache_no_project_root(&mut chat);
     chat.status_line_branch = Some("feature/mixed-preview".to_string());
     chat.thread_name = Some("Mixed preview thread".to_string());
     chat.set_daybreak_enabled(/*enabled*/ true);
@@ -495,6 +506,7 @@ async fn terminal_title_setup_popup_live_only_snapshot() {
 #[tokio::test]
 async fn terminal_title_setup_popup_hardcoded_only_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    cache_no_project_root(&mut chat);
     chat.local_settings.tui.terminal_title = Some(vec![
         "thread-title".to_string(),
         "git-branch".to_string(),
@@ -512,6 +524,7 @@ async fn terminal_title_setup_popup_mixed_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.has_chatgpt_account = true;
     chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+    cache_no_project_root(&mut chat);
     chat.thread_name = Some("Mixed preview thread".to_string());
     chat.set_daybreak_enabled(/*enabled*/ true);
     chat.local_settings.tui.terminal_title = Some(vec![
@@ -559,6 +572,7 @@ async fn terminal_title_setup_popup_thread_usage_snapshot() {
 #[tokio::test]
 async fn missing_project_root_uses_different_status_and_title_preview_sources() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    cache_no_project_root(&mut chat);
 
     let status_preview = status_preview_line(&mut chat, &[StatusLineItem::ProjectRoot]);
     let title_preview = title_preview_line(&mut chat, &[TerminalTitleItem::Project]);
