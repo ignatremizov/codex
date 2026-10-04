@@ -5936,7 +5936,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     assert_ne!(committed, restored);
     drop(refresh_guard);
     update.await.expect("accepted settings update");
-    checkpoint.await;
+    let _ = checkpoint.await;
     settings_checkpoint
         .await
         .expect("checkpoint current settings");
@@ -6137,19 +6137,15 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         .record_user_goal_update(crate::context::UserGoalUpdate::Clear)
         .await
         .expect("record concurrent clear");
-    let mut accepted_goal = session
+    let accepted_goal = session
         .clone_history()
         .await
         .annotated_items()
         .last()
         .cloned()
         .expect("accepted goal");
-    let mcp_attribution = session
-        .services
-        .executed_tool_calls
-        .mcp_attribution_snapshot();
     let (window_number, window_ids) = session.advance_auto_compact_window().await;
-    session
+    let installed_history = session
         .replace_compacted_history(
             vec![ResponseItemEnvelope {
                 item: user_message("compacted context"),
@@ -6171,12 +6167,10 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
                 Some((&trace, &input)),
             ),
         )
-        .await;
+        .await
+        .expect("complete compaction installation");
     let live_history = session.clone_history().await.annotated_items().to_vec();
-    accepted_goal
-        .metadata
-        .get_or_insert_default()
-        .mcp_attribution = Some(mcp_attribution);
+    assert_eq!(installed_history.as_slice(), live_history.as_slice());
     assert_eq!(&live_history[1..], &[accepted_goal]);
 
     session.flush_rollout().await.expect("flush checkpoints");
@@ -11994,6 +11988,7 @@ async fn make_remote_compaction_session(
             config.model = Some("gpt-5.2".to_string());
             config.model_provider = provider;
             config.chatgpt_base_url = server_uri.to_string();
+            config.remote_compaction_handoff_enabled = false;
             let _ = config.features.disable(Feature::TokenBudget);
         },
     )
@@ -12079,8 +12074,11 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
                 .await
                 .unwrap(),
         ),
-        CompactionReason::ModelDownshift,
-        CompactionPhase::PreTurn,
+        crate::compact_remote_v2::AutoCompactRun {
+            reason: CompactionReason::ModelDownshift,
+            phase: CompactionPhase::PreTurn,
+            cancellation: &CancellationToken::new(),
+        },
         /*candidate*/ None,
         crate::compact_remote_v2::CompactionFallback::Foreground,
     )
