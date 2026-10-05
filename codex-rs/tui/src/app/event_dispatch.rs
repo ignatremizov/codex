@@ -99,6 +99,13 @@ impl App {
         if matches!(event, AppEvent::ForkCurrentSession { .. }) {
             self.chat_widget.fork_in_progress = false;
         }
+        if self.history_recovery_blocks_event(&event) {
+            self.chat_widget.add_error_message(
+                "This conversation needs its history reloaded. Your draft is preserved. Start a new conversation, or quit and reopen this conversation in a new Codex process.".into(),
+            );
+            tui.frame_requester().schedule_frame();
+            return Ok(AppRunControl::Continue);
+        }
         if self.reconnect.offline {
             self.chat_widget.cancel_dictation();
             if matches!(event, AppEvent::Exit(ExitMode::ShutdownFirst)) {
@@ -165,6 +172,7 @@ impl App {
                     | AppEvent::OlderThreadHistoryLoaded { .. }
                     | AppEvent::InsertHistoryCell(_)
                     | AppEvent::InsertRecoveredHistoryCell { .. }
+                    | AppEvent::AttachUserMessageIdentity { .. }
                     | AppEvent::CompleteBackgroundCommand(_)
                     | AppEvent::CommitRealtimeTranscriptHistory
                     | AppEvent::SideCreated { .. }
@@ -1040,6 +1048,32 @@ impl App {
                     return Ok(AppRunControl::Continue);
                 };
                 let nth_user_message = crate::app_backtrack::user_count(&self.transcript_cells[..index]);
+                let thread = match app_server.thread_read(thread_id, /*include_turns*/ false).await {
+                    Ok(thread) => thread,
+                    Err(err) => {
+                        self.restore_backtrack_prompt_after_revert_error(prompt, err);
+                        return Ok(AppRunControl::Continue);
+                    }
+                };
+                if thread.history_mode == codex_app_server_protocol::ThreadHistoryMode::Legacy {
+                    let recovery_draft = prompt.clone();
+                    if let Err(error) = self.edit_legacy_prompt(
+                        tui, app_server, thread, selected_cell, nth_user_message, prompt,
+                    ).await {
+                        // Release only this rollback's transient UI reservation. The thread-scoped
+                        // recovery guard remains closed across navigation and warm attachment.
+                        if self.history_recovery_required.contains(&thread_id) {
+                            self.pending_thread_switch_resets -= 1;
+                        } else {
+                            self.chat_widget.restore_user_message_to_composer(recovery_draft);
+                        }
+                        self.chat_widget.add_error_message(format!(
+                            "Could not finish editing this prompt: {error:#}. Your draft is preserved. Start a new conversation, or quit and reopen this conversation in a new Codex process."
+                        ));
+                        tui.frame_requester().schedule_frame();
+                    }
+                    return Ok(AppRunControl::Continue);
+                }
                 let selection: Result<(String, Vec<Turn>)> = async {
                     let channel = self.threads.thread_event_channels.get(&thread_id)
                         .ok_or_else(|| color_eyre::eyre::eyre!("the selected thread is no longer available"))?;
@@ -1049,7 +1083,7 @@ impl App {
                         (loaded, store.latest_turn_id.clone())
                     };
                     let anchor = loaded.iter().find(|(_, item)| item.is_some()).or_else(|| loaded.last());
-                    let mut thread = app_server.thread_read(thread_id, /*include_turns*/ false).await?;
+                    let mut thread = thread;
                     app_server.hydrate_initial_thread_history(
                         &mut thread,
                         /*turn_cursor*/ None,
@@ -1165,23 +1199,31 @@ impl App {
                 self.pending_thread_switch_resets += 1;
                 self.app_event_tx.send(AppEvent::FinishPromptRevert {
                     thread_id, nth_user_message,
+                    canonical_cells: None,
                 });
             }
-            AppEvent::FinishPromptRevert { thread_id, nth_user_message } => {
-                self.pending_thread_switch_resets -= 1;
+            AppEvent::FinishPromptRevert { thread_id, nth_user_message, canonical_cells } => {
                 if self.chat_widget.thread_id() == Some(thread_id) {
-                    if let Some(index) = crate::app_backtrack::nth_user_position(&self.transcript_cells, nth_user_message) {
+                    let canonical_reset = canonical_cells.is_some();
+                    if let Some(cells) = canonical_cells {
+                        self.transcript_cells = cells;
+                        self.retain_native_history();
+                    } else if let Some(index) = crate::app_backtrack::nth_user_position(&self.transcript_cells, nth_user_message) {
                         self.transcript_cells.truncate(index);
-                self.retain_native_history();
+                        self.retain_native_history();
                     }
                     self.transcript_view = Default::default();
                     self.scrollback_has_older_history = app_server.has_older_history(thread_id);
                     self.deferred_history_lines.clear();
                     self.backtrack_render_pending = !tui.is_owned_screen();
+                    if canonical_reset {
+                        self.history_recovery_required.remove(&thread_id);
+                    }
                     // Input was blocked through the transcript reset. A queued Enter must
                     // not submit the prompt we just restored for editing.
                     self.finish_thread_input_drain(tui, ThreadTransition::PromptReverted(thread_id));
                 }
+                self.pending_thread_switch_resets -= 1;
             }
             AppEvent::BeginInitialHistoryReplayBuffer => {
                 self.begin_initial_history_replay_buffer();
@@ -1298,6 +1340,11 @@ impl App {
                 self.threads.turn_tips.ready(thread_id, &turn_id, self.thread_views.current_mut().transcript_cells.last());
                 tui.frame_requester().schedule_frame();
             }
+            AppEvent::AttachUserMessageIdentity { thread_id, identity, client_id, content } => {
+                self.thread_views.current().attach_user_message_identity(
+                    thread_id, identity, client_id.as_deref(), &content,
+                );
+            }
             AppEvent::EndInitialHistoryReplayBuffer => {
                 self.scrollback_has_older_history = self
                     .chat_widget
@@ -1364,6 +1411,12 @@ impl App {
                     self.show_shutdown_feedback(tui)?;
                 }
                 return Ok(self.handle_exit_mode(app_server, mode).await);
+            }
+            AppEvent::RunningTaskExit { action, thread_id }
+                if self.history_recovery_required.contains(&thread_id) => {
+                if !matches!(action, RunningTaskExitAction::CancelTask) {
+                    return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
+                }
             }
             AppEvent::RunningTaskExit { action, thread_id } => match action {
                 RunningTaskExitAction::RunInBackground => {

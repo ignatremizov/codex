@@ -1178,6 +1178,7 @@ See the Codex keymap documentation for supported actions and examples."
             retained_analytics: None,
             pending_thread_switch_resets: 0,
             pending_input_drain: None,
+            history_recovery_required: HashSet::new(),
             status_line_invalid_items_warned: status_line_invalid_items_warned.clone(),
             terminal_title_invalid_items_warned: terminal_title_invalid_items_warned.clone(),
             feedback: feedback.clone(),

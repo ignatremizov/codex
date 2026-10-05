@@ -550,7 +550,7 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
     let second = server.start_thread(&app.config).await?;
     let first_id = first.session.thread_id;
     let second_id = second.session.thread_id;
-    app.active_thread_id = Some(first_id);
+    app.bind_thread_view(Some(first_id));
     app.chat_widget.handle_thread_session_quiet(first.session);
     app.ensure_thread_channel(first_id);
     app.ensure_thread_channel(second_id);
@@ -584,7 +584,7 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
         crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
     other_chat.handle_thread_session_quiet(second.session);
     let blocked_chat = std::mem::replace(&mut app.chat_widget, other_chat);
-    app.active_thread_id = Some(second_id);
+    app.bind_thread_view(Some(second_id));
     app.submit_thread_op(&mut server, first_id, op.clone())
         .await?;
     assert!(
@@ -594,7 +594,7 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
 
     // A different displayed thread's provider quarantine cannot block this target.
     let mut other_chat = std::mem::replace(&mut app.chat_widget, blocked_chat);
-    app.active_thread_id = Some(first_id);
+    app.bind_thread_view(Some(first_id));
     app.submit_thread_op(&mut server, second_id, op.clone())
         .await?;
     let admitted =
@@ -604,7 +604,7 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
     assert_eq!(admitted[0]["serverName"], "missing-test-server");
 
     // Selection bookkeeping can advance before the widget switches conversations.
-    app.active_thread_id = Some(second_id);
+    app.bind_thread_view(Some(second_id));
     app.submit_thread_op(&mut server, second_id, op.clone())
         .await?;
     assert_eq!(
@@ -614,13 +614,13 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
 
     other_chat.show_external_writer_thread();
     let blocked_chat = std::mem::replace(&mut app.chat_widget, other_chat);
-    app.active_thread_id = Some(second_id);
+    app.bind_thread_view(Some(second_id));
     assert!(
         app.try_submit_active_thread_op_via_app_server(&mut server, second_id, &op)
             .await?
     );
     app.chat_widget = blocked_chat;
-    app.active_thread_id = Some(first_id);
+    app.bind_thread_view(Some(first_id));
     app.ensure_thread_channel(second_id).mark_external_writer();
     assert!(
         app.try_submit_active_thread_op_via_app_server(&mut server, second_id, &op)
@@ -9151,6 +9151,8 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
     let user_cell = |text: &str| -> Arc<dyn HistoryCell> {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
+            identity: Default::default(),
+            client_id: None,
             message: text.to_string(),
             text_elements: Vec::new(),
             local_image_paths: Vec::new(),
@@ -9426,6 +9428,7 @@ async fn make_test_app() -> Box<App> {
         retained_analytics: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
+        history_recovery_required: HashSet::new(),
         enhanced_keys_supported: false,
         keymap: crate::keymap::RuntimeKeymap::defaults(),
         key_chord_matcher: crate::keymap::KeyChordMatcher::default(),
@@ -9544,6 +9547,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             retained_analytics: None,
             pending_thread_switch_resets: 0,
             pending_input_drain: None,
+            history_recovery_required: HashSet::new(),
             enhanced_keys_supported: false,
             keymap: crate::keymap::RuntimeKeymap::defaults(),
             key_chord_matcher: crate::keymap::KeyChordMatcher::default(),
@@ -11128,6 +11132,8 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
      -> Arc<dyn HistoryCell> {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
+            identity: Default::default(),
+            client_id: None,
             message: text.to_string(),
             text_elements,
             local_image_paths,
@@ -13484,6 +13490,8 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
         .apply_external_edit("draft prompt".to_string());
     app.transcript_cells = vec![Arc::new(UserHistoryCell {
         presentation: Default::default(),
+        identity: Default::default(),
+        client_id: None,
         message: "old message".to_string(),
         text_elements: Vec::new(),
         local_image_paths: Vec::new(),

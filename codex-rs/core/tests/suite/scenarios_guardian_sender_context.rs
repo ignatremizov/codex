@@ -146,7 +146,11 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
     sender
         .codex
         .append_rollout_items(&[RolloutItem::EventMsg(EventMsg::ThreadRolledBack(
-            ThreadRolledBackEvent { num_turns: 1 },
+            ThreadRolledBackEvent {
+                materialized_turns: None,
+                rollback_start_index: None,
+                num_turns: 1,
+            },
         ))])
         .await?;
     const FIXED_ASSISTANT_LIMIT: usize = 8;

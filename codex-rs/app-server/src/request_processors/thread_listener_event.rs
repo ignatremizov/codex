@@ -107,6 +107,20 @@ async fn process_thread_listener_event(
     config: &codex_core::config::Config,
     mcp_result_release: &mut McpResultRelease<'_>,
 ) {
+    if super::thread_rollback::handle_event(
+        &event,
+        conversation_id,
+        conversation,
+        thread_manager,
+        thread_state,
+        thread_watch_manager,
+        outgoing,
+        config,
+    )
+    .await
+    {
+        return;
+    }
     if let Some(worker) = turn_cost_worker {
         worker.observe_event(conversation_id, config, &event, || {
             conversation.session_telemetry()

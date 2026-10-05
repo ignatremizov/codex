@@ -167,6 +167,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         retained_analytics: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
+        history_recovery_required: HashSet::new(),
         enhanced_keys_supported: false,
         keymap: crate::keymap::RuntimeKeymap::defaults(),
         key_chord_matcher: crate::keymap::KeyChordMatcher::default(),

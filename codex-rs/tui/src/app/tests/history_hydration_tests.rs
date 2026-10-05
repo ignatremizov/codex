@@ -500,7 +500,7 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     let load = server.begin_older_history_page(id).expect("older page");
     let request = load.request.clone();
-    let turns = app.thread_event_channels[&id]
+    let turns = app.threads.thread_event_channels[&id]
         .store
         .lock()
         .await

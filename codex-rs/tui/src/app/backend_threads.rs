@@ -310,7 +310,9 @@ impl App {
                 }
                 return;
             }
-            AppServerEvent::CloudInventoryChanged(None) | AppServerEvent::ServerRequest(_) => {
+            AppServerEvent::CloudInventoryChanged(None)
+            | AppServerEvent::ServerRequest(_)
+            | AppServerEvent::RequestCompleted { .. } => {
                 return;
             }
         };

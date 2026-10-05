@@ -244,6 +244,7 @@ mod file_change_approvals;
 mod history_pagination;
 mod history_ui;
 mod input;
+mod legacy_prompt_edit;
 mod link_hover;
 mod loaded_threads;
 mod managed_worktree_creation;
@@ -314,10 +315,12 @@ mod thread_goal_actions;
 mod thread_links;
 mod thread_open;
 use thread_open::ThreadOpenState;
+mod thread_replay_processes;
 mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
 mod thread_title;
+mod thread_turn_materialization;
 mod thread_view_lifecycle;
 pub(crate) mod thread_views;
 mod transcript_export;
@@ -629,6 +632,8 @@ pub(crate) struct App {
     pub(crate) retained_analytics: Option<Box<crate::analytics::AnalyticsView>>,
     pending_thread_switch_resets: usize,
     pending_input_drain: Option<ThreadTransition>,
+    /// Ambiguous history mutations stay read-only for this App's lifetime.
+    history_recovery_required: HashSet<ThreadId>,
 
     pub(crate) enhanced_keys_supported: bool,
     pub(crate) keymap: RuntimeKeymap,

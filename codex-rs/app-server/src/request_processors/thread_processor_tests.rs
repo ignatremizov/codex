@@ -85,6 +85,8 @@ fn storage_failure_classification_does_not_change_mutation_error_policy() {
         },
     );
 }
+#[path = "thread_rollback_tests.rs"]
+mod legacy_exact_rollback_tests;
 
 mod thread_list_cwd_filter_tests {
     use super::super::normalize_thread_list_cwd_filters;
@@ -1440,6 +1442,7 @@ mod thread_processor_behavior_tests {
         let stale_terminal = EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: completed_first.root_turn_id,
             turn_id: first.clone(),
+            client_turn_id: completed_first.client_turn_id,
             last_agent_message: None,
             error: None,
             started_at: completed_first.started_at,

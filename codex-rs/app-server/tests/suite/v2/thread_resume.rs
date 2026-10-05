@@ -4927,6 +4927,8 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
             &path,
             &RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
                 num_turns: 1,
+                materialized_turns: None,
+                rollback_start_index: None,
             })),
         )
         .await?;

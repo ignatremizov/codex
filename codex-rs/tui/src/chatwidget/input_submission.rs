@@ -574,10 +574,11 @@ impl ChatWidget {
             render_in_history && matches!(&self.codex_op_target, CodexOpTarget::AppEvent);
         if render_before_submit {
             self.transcript.cloud_prompt_id = Some(client_user_message_id.clone());
-            self.on_user_message_display(user_message_display_for_history(
-                submitted_message.clone(),
-                &history_record,
-            ));
+            self.on_identified_user_message_display(
+                user_message_display_for_history(submitted_message.clone(), &history_record),
+                Some(&client_user_message_id),
+                /*identity*/ None,
+            );
         }
 
         // The app submits recourse turns directly to the verified fork.
@@ -649,10 +650,11 @@ impl ChatWidget {
             self.safety_buffering_source = source;
             if !render_before_submit {
                 self.transcript.cloud_prompt_id = Some(client_user_message_id.clone());
-                self.on_user_message_display(user_message_display_for_history(
-                    submitted_message,
-                    &history_record,
-                ));
+                self.on_identified_user_message_display(
+                    user_message_display_for_history(submitted_message, &history_record),
+                    Some(&client_user_message_id),
+                    /*identity*/ None,
+                );
             }
         }
 

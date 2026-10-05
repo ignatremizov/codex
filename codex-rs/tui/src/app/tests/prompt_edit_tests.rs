@@ -17,6 +17,9 @@ use pretty_assertions::assert_eq;
 
 const SELECTED: &str = "use $skill @sample $google-calendar";
 
+#[path = "legacy_prompt_edit_tests.rs"]
+mod legacy;
+
 #[derive(Clone, Copy)]
 enum PromptImages {
     Remote,
@@ -85,7 +88,7 @@ async fn prompt_source(
     PathBuf,
 )> {
     let (mut app, events, _) = make_test_app_with_channels().await;
-    app.config.features.enable(Feature::ForkPromptEdits)?;
+    app.config.features.enable(Feature::ForkPromptEdits);
     let timestamp = "2026-01-05T12-00-00";
     let create = match mode {
         ThreadHistoryMode::Legacy => app_test_support::create_fake_rollout,
@@ -148,6 +151,7 @@ async fn prompt_source(
         for item in [
             RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_id: turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -168,6 +172,7 @@ async fn prompt_source(
             })),
             RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
                 turn_id,
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,
@@ -566,7 +571,7 @@ async fn prompt_fork_guards_and_selection_failures_do_not_mutate_the_source() ->
                 }
             }
             "permissions" => {
-                app.pending_server_profiles.insert(
+                app.threads.pending_server_profiles.insert(
                     source_id,
                     PermissionProfileSelection {
                         profile_id: ":read-only".into(),
@@ -583,7 +588,7 @@ async fn prompt_fork_guards_and_selection_failures_do_not_mutate_the_source() ->
                 event_thread = ThreadId::new();
             }
             "changed_tail" => {
-                app.thread_event_channels[&source_id]
+                app.threads.thread_event_channels[&source_id]
                     .store
                     .lock()
                     .await
@@ -797,7 +802,7 @@ async fn prompt_fork_preserves_local_images_and_restores_draft_on_request_failur
                 // The existing recording server rejects fork cwd values ending in "failure".
                 let cwd = app.config.codex_home.join("failure");
                 std::fs::create_dir_all(&cwd)?;
-                let mut session = app.thread_event_channels[&source_id]
+                let mut session = app.threads.thread_event_channels[&source_id]
                     .store
                     .lock()
                     .await

@@ -1601,6 +1601,7 @@ async fn finish_turn(
         };
 
         match server_event {
+            AppServerEvent::RequestCompleted { .. } => {}
             AppServerEvent::ServerRequest(request) => {
                 handle_server_request(&client, *request, &mut error_seen).await;
             }

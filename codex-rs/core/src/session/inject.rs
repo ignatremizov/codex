@@ -215,14 +215,26 @@ impl Session {
     /// Applies client developer-message retention before queueing or recording items.
     /// Returns the recorded history sequence, or zero for queued input.
     /// Assigns host identity to new public agent input and preserves client provenance.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
+    /// Supplied agent names remain display provenance, not authorization.
     pub(crate) async fn inject_client_response_items(
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
+    ) -> CodexResult<u64> {
+        let admission = self.submission_admission.admit_injection().await?;
+        self.inject_client_response_items_with_admission(items, turn_context, admission)
+            .await
+    }
+
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "rollback admission and active turn checks cover input acceptance"
+    )]
+    pub(crate) async fn inject_client_response_items_with_admission(
+        &self,
+        items: Vec<impl Into<ResponseItemEnvelope>>,
+        turn_context: &TurnContext,
+        _admission: tokio::sync::MutexGuard<'_, ()>,
     ) -> CodexResult<u64> {
         self.check_history_publication()?;
         let mut items = items
