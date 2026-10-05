@@ -12,6 +12,8 @@ use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::build_turns_from_rollout_items;
 use codex_history::InitialHistory;
 use codex_history::RolloutItem;
+use codex_history::exact_rollback_removed_items;
+use codex_history::exact_rollback_retained_item;
 use codex_history::latest_dynamic_tools;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
@@ -21,9 +23,14 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
+use std::ops::Range;
 
 pub(crate) fn initial_history_has_prior_user_turns(conversation_history: &InitialHistory) -> bool {
-    conversation_history.scan_rollout_items(rollout_item_is_user_turn_boundary)
+    let items = conversation_history.get_rollout_items();
+    items
+        .iter()
+        .zip(exact_rollback_removed_items(items))
+        .any(|(item, removed)| !removed && rollout_item_is_user_turn_boundary(item))
 }
 
 fn rollout_item_is_user_turn_boundary(item: &RolloutItem) -> bool {
@@ -39,6 +46,74 @@ fn rollout_item_is_user_turn_boundary(item: &RolloutItem) -> bool {
     }
 }
 
+/// Return effective model-visible instruction boundary positions in a rollout.
+///
+/// Exact rollback markers remove boundaries at or after their persisted cutoff. Legacy markers
+/// retain their historical count-from-the-end behavior.
+pub(crate) fn instruction_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
+    let mut instruction_positions = Vec::new();
+    let mut pending_user_event_index = None;
+    let exact_rollback_removals = exact_rollback_removed_items(items);
+    for (idx, item) in items.iter().enumerate() {
+        if exact_rollback_removals[idx] {
+            pending_user_event_index = None;
+            continue;
+        }
+        match item {
+            RolloutItem::ResponseItem(item) if is_instruction_turn_boundary(item) => {
+                let boundary_index = if matches!(
+                    event_mapping::parse_turn_item(&item.item),
+                    Some(TurnItem::UserMessage(_))
+                ) {
+                    pending_user_event_index.take().unwrap_or(idx)
+                } else if matches!(&item.item, ResponseItem::AgentMessage { .. })
+                    && idx.checked_sub(1).is_some_and(|previous_idx| {
+                        !exact_rollback_removals[previous_idx]
+                            && matches!(
+                                items.get(previous_idx),
+                                Some(RolloutItem::InterAgentCommunicationMetadata { .. })
+                            )
+                    })
+                {
+                    idx.saturating_sub(1)
+                } else {
+                    idx
+                };
+                instruction_positions.push(boundary_index);
+            }
+            RolloutItem::InterAgentCommunication(_) => {
+                pending_user_event_index = None;
+                instruction_positions.push(idx);
+            }
+            RolloutItem::EventMsg {
+                event: EventMsg::UserMessage(_),
+                ..
+            } => {
+                pending_user_event_index = Some(idx);
+            }
+            RolloutItem::EventMsg {
+                event: EventMsg::ThreadRolledBack(rollback),
+                ..
+            } => {
+                pending_user_event_index = None;
+                if rollback.rollback_start_index.is_none() {
+                    let num_turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
+                    instruction_positions
+                        .truncate(instruction_positions.len().saturating_sub(num_turns));
+                }
+            }
+            RolloutItem::EventMsg {
+                event: EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_),
+                ..
+            } => {
+                pending_user_event_index = None;
+            }
+            _ => {}
+        }
+    }
+    instruction_positions
+}
+
 /// Return the indices of user message boundaries in a rollout.
 ///
 /// A user message boundary is a `RolloutItem::ResponseItem(ResponseItem::Message { .. })`
@@ -49,7 +124,11 @@ fn rollout_item_is_user_turn_boundary(item: &RolloutItem) -> bool {
 /// indexing uses the post-rollback history rather than the raw stream.
 fn user_message_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
     let mut user_positions = Vec::new();
+    let exact_rollback_removals = exact_rollback_removed_items(items);
     for (idx, item) in items.iter().enumerate() {
+        if exact_rollback_removals[idx] {
+            continue;
+        }
         match item {
             RolloutItem::ResponseItem(item)
                 if !item
@@ -67,10 +146,9 @@ fn user_message_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
             RolloutItem::EventMsg {
                 event: EventMsg::ThreadRolledBack(rollback),
                 ..
-            } => {
+            } if rollback.rollback_start_index.is_none() => {
                 let num_turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
-                let new_len = user_positions.len().saturating_sub(num_turns);
-                user_positions.truncate(new_len);
+                user_positions.truncate(user_positions.len().saturating_sub(num_turns));
             }
             _ => {}
         }
@@ -92,7 +170,11 @@ fn user_message_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
 pub(crate) fn fork_turn_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
     let mut rollback_turn_positions = Vec::new();
     let mut fork_turn_positions = Vec::new();
+    let exact_rollback_removals = exact_rollback_removed_items(items);
     for (idx, item) in items.iter().enumerate() {
+        if exact_rollback_removals[idx] {
+            continue;
+        }
         match item {
             RolloutItem::ResponseItem(item) => {
                 let has_delivery_metadata = matches!(&item.item, ResponseItem::AgentMessage { .. })
@@ -134,6 +216,9 @@ pub(crate) fn fork_turn_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize
                 event: EventMsg::ThreadRolledBack(rollback),
                 ..
             } => {
+                if rollback.rollback_start_index.is_some() {
+                    continue;
+                }
                 let num_turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
                 if num_turns == 0 {
                     continue;
@@ -146,8 +231,7 @@ pub(crate) fn fork_turn_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize
                 else {
                     continue;
                 };
-                let new_rollback_len = rollback_turn_positions.len().saturating_sub(num_turns);
-                rollback_turn_positions.truncate(new_rollback_len);
+                rollback_turn_positions.retain(|position| *position < rollback_start_idx);
                 fork_turn_positions.retain(|position| *position < rollback_start_idx);
             }
             _ => {}
@@ -194,8 +278,13 @@ impl UnfinishedTurn {
 
 pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
     let mut builder = ThreadHistoryBuilder::new();
-    for item in items {
-        builder.handle_rollout_item(item);
+    let removed = exact_rollback_removed_items(items);
+    for (item, removed) in items.iter().zip(&removed) {
+        if *removed {
+            builder.skip_rollout_item();
+        } else {
+            builder.handle_rollout_item(item);
+        }
     }
     if let Some(turn_id) = builder.active_turn_id_if_explicit() {
         let metadata = builder.active_turn_metadata_snapshot()?;
@@ -212,12 +301,17 @@ pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
 
     // Legacy histories can start with a user message and have no persisted turn ID.
     let start_index = user_message_positions_in_rollout(items).last().copied()?;
-    if items[start_index + 1..].iter().any(|item| {
-        matches!(
-            item.event_msg(),
-            Some(EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
-        )
-    }) {
+    if items[start_index + 1..]
+        .iter()
+        .zip(&removed[start_index + 1..])
+        .any(|(item, removed)| {
+            !removed
+                && matches!(
+                    item.event_msg(),
+                    Some(EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
+                )
+        })
+    {
         return None;
     }
     Some(UnfinishedTurn {
@@ -235,7 +329,7 @@ pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
 /// generated while projecting legacy rollouts are intentionally unsupported
 /// because they do not provide a stable raw rollout boundary for a fork.
 pub fn truncate_rollout_after_turn_id(
-    mut items: Vec<RolloutItem>,
+    items: Vec<RolloutItem>,
     last_turn_id: &str,
 ) -> CodexResult<Vec<RolloutItem>> {
     let turns = build_turns_from_rollout_items(&items);
@@ -248,14 +342,18 @@ pub fn truncate_rollout_after_turn_id(
             ))
         })?;
 
+    let exact_rollback_removals = exact_rollback_removed_items(&items);
     let target_start_index = items
         .iter()
-        .position(|item| {
-            matches!(
+        .enumerate()
+        .find_map(|(index, item)| {
+            (!exact_rollback_removals[index]
+                && matches!(
                 item,
                 RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. }
                     if event.turn_id == last_turn_id
-            )
+                ))
+            .then_some(index)
         })
         .ok_or_else(|| {
             CodexErr::InvalidRequest(format!(
@@ -274,23 +372,23 @@ pub fn truncate_rollout_after_turn_id(
         .enumerate()
         .skip(target_start_index.saturating_add(1))
         .find_map(|(index, item)| {
-            matches!(
-                item,
-                RolloutItem::EventMsg {
-                    event: EventMsg::TurnStarted(_),
-                    ..
-                }
-            )
+            (!exact_rollback_removals[index]
+                && matches!(
+                    item,
+                    RolloutItem::EventMsg {
+                        event: EventMsg::TurnStarted(_),
+                        ..
+                    }
+                ))
             .then_some(index)
         })
         .unwrap_or(items.len());
-    items.truncate(cut_index);
-    Ok(items)
+    Ok(exact_rollback_filtered_range(items, 0..cut_index))
 }
 
 /// Return a rollout prefix ending immediately before the requested persisted turn.
 pub fn truncate_rollout_before_turn_id(
-    mut items: Vec<RolloutItem>,
+    items: Vec<RolloutItem>,
     before_turn_id: &str,
 ) -> CodexResult<Vec<RolloutItem>> {
     let cut_index = items.iter().position(|item| {
@@ -318,33 +416,32 @@ pub fn truncate_rollout_before_turn_id(
     };
 
     // A persisted turn boundary proves the turn exists unless a later rollback removes it.
-    if items[cut_index + 1..].iter().any(|item| {
-        matches!(
-            item,
-            RolloutItem::EventMsg {
-                event: EventMsg::ThreadRolledBack(_),
-                ..
-            }
-        )
-    }) && !build_turns_from_rollout_items(&items)
-        .iter()
-        .any(|turn| turn.id == before_turn_id)
+    let exact_rollback_removals = exact_rollback_removed_items(&items);
+    if exact_rollback_removals[cut_index]
+        || (items[cut_index + 1..].iter().any(|item| {
+            matches!(
+                item,
+                RolloutItem::EventMsg {
+                    event: EventMsg::ThreadRolledBack(_),
+                    ..
+                }
+            )
+        }) && !build_turns_from_rollout_items(&items)
+            .iter()
+            .any(|turn| turn.id == before_turn_id))
     {
         return Err(CodexErr::InvalidRequest(format!(
             "beforeTurnId '{before_turn_id}' was not found in the source thread"
         )));
     }
 
-    items.truncate(cut_index);
-    Ok(items)
+    Ok(exact_rollback_filtered_range(items, 0..cut_index))
 }
 
-/// Return a suffix of `items` that keeps the last `n_from_end` fork turns.
-///
-/// If fewer than or equal to `n_from_end` fork turns exist, this keeps from the first fork-turn
-/// boundary and still drops pre-turn startup context.
+/// Keep up to `n_from_end` fork turns with boundaries after the latest surviving checkpoint.
+/// A replacement can summarize or carry older context without provable turn boundaries.
 pub(crate) fn truncate_rollout_to_last_n_fork_turns(
-    mut items: Vec<RolloutItem>,
+    items: Vec<RolloutItem>,
     n_from_end: usize,
 ) -> Vec<RolloutItem> {
     if n_from_end == 0 {
@@ -352,14 +449,25 @@ pub(crate) fn truncate_rollout_to_last_n_fork_turns(
     }
 
     let fork_turn_positions = fork_turn_positions_in_rollout(&items);
-    let Some(keep_idx) = fork_turn_positions
-        .len()
-        .checked_sub(n_from_end)
-        .map(|position| fork_turn_positions[position])
-        .or_else(|| fork_turn_positions.first().copied())
-    else {
+    if fork_turn_positions.is_empty() {
         return Vec::new();
-    };
+    }
+
+    let removed_items = exact_rollback_removed_items(&items);
+    // Both replacement histories and older text-only compactions can replay material
+    // from before the selected turns. Repairs that replace history have the same limit.
+    let after_checkpoint = items
+        .iter()
+        .zip(&removed_items)
+        .rposition(|(item, removed)| !*removed && matches!(item, RolloutItem::Compacted(_)))
+        .map_or(0, |index| index + 1);
+    let first_provable_turn =
+        fork_turn_positions.partition_point(|index| *index < after_checkpoint);
+    let provable_turns = &fork_turn_positions[first_provable_turn..];
+    let keep_idx = provable_turns
+        .get(provable_turns.len().saturating_sub(n_from_end))
+        .copied()
+        .unwrap_or(items.len());
     let canonical_header = items
         .iter()
         .enumerate()
@@ -385,35 +493,28 @@ pub(crate) fn truncate_rollout_to_last_n_fork_turns(
         Some((thread_id, tools.to_vec()))
     });
 
-    let mut suffix = items.split_off(keep_idx);
-    let mut original_index = keep_idx;
-    suffix.retain_mut(|item| {
-        let index = original_index;
-        original_index += 1;
-        match item {
-            // A dropped header must not restore parent startup instructions or capability roots.
-            // Later inherited headers must not become the authority for this source's catalog.
-            RolloutItem::SessionMeta(_) => {
-                canonical_header.is_some_and(|(header_index, _)| header_index == index)
-            }
-            RolloutItem::DynamicToolsUpdated { thread_id, .. } => {
-                canonical_header.is_none_or(|(_, source_thread_id)| source_thread_id == *thread_id)
-            }
-            RolloutItem::Compacted(compacted) => {
-                if let Some((_, source_thread_id)) = canonical_header
-                    && let Some(metadata) = compacted.resume_metadata.as_mut()
-                    && metadata
-                        .dynamic_tools
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.thread_id != source_thread_id)
-                {
-                    metadata.dynamic_tools = None;
+    let mut suffix: Vec<_> = items
+        .into_iter()
+        .zip(removed_items)
+        .enumerate()
+        .skip(keep_idx)
+        .filter_map(|(index, (item, removed))| {
+            // Any checkpoint after the cutoff was rolled back. Project its independent
+            // catalog before applying the canonical owner's filter.
+            let item = exact_rollback_retained_item(item, removed)?;
+            let keep = match &item {
+                // A dropped header must not restore parent startup instructions or capability roots.
+                // Later inherited headers must not become the authority for this source's catalog.
+                RolloutItem::SessionMeta(_) => {
+                    canonical_header.is_some_and(|(header_index, _)| header_index == index)
                 }
-                true
-            }
-            _ => true,
-        }
-    });
+                RolloutItem::DynamicToolsUpdated { thread_id, .. } => canonical_header
+                    .is_none_or(|(_, source_thread_id)| source_thread_id == *thread_id),
+                _ => true,
+            };
+            keep.then_some(item)
+        })
+        .collect();
     // Carry only the selected catalog, including an explicit clear, when its original record was
     // outside the retained turns. This leaves the retained model context and startup policy intact.
     if let Some((thread_id, tools)) = selected_catalog
@@ -422,6 +523,22 @@ pub(crate) fn truncate_rollout_to_last_n_fork_turns(
         suffix.push(RolloutItem::DynamicToolsUpdated { thread_id, tools });
     }
     suffix
+}
+
+pub(crate) fn exact_rollback_filtered_range(
+    items: Vec<RolloutItem>,
+    range: Range<usize>,
+) -> Vec<RolloutItem> {
+    // Decide removals in the original stream before selecting a range or projecting a removed
+    // checkpoint into its independent thread-owned catalog metadata.
+    let removed_items = exact_rollback_removed_items(&items);
+    items
+        .into_iter()
+        .zip(removed_items)
+        .skip(range.start)
+        .take(range.end.saturating_sub(range.start))
+        .filter_map(|(item, removed)| exact_rollback_retained_item(item, removed))
+        .collect()
 }
 
 #[cfg(test)]

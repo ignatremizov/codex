@@ -19,6 +19,7 @@ pub use websocket_compression::ZstdEncoder;
 pub use websocket_compression::zstd_codec_pair;
 
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::Result as JsonRpcResult;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
@@ -53,6 +54,8 @@ pub enum InProcessServerEvent {
     ServerNotification(Box<ServerNotification>),
     /// Indicates one or more events were dropped due to backpressure.
     Lagged { skipped: usize },
+    /// Ordered transport boundary for a Legacy rollback response, including errors.
+    RequestCompleted { request_id: RequestId },
 }
 
 /// Raw app-server request result for typed in-process requests.
@@ -75,6 +78,10 @@ pub enum AppServerEvent {
     ThreadStreamDisconnected(Box<codex_app_server_protocol::ErrorNotification>),
     /// The Cloud worker is listening again on the same conversation.
     ThreadStreamReconnected(String),
+    /// Local transport ordering marker for rollback. Mutation status is carried by the response.
+    RequestCompleted {
+        request_id: RequestId,
+    },
     Disconnected {
         message: String,
     },
@@ -88,6 +95,9 @@ impl From<InProcessServerEvent> for AppServerEvent {
                 Self::ServerNotification(notification)
             }
             InProcessServerEvent::ServerRequest(request) => Self::ServerRequest(request),
+            InProcessServerEvent::RequestCompleted { request_id } => {
+                Self::RequestCompleted { request_id }
+            }
         }
     }
 }

@@ -37,6 +37,15 @@ struct ProjectionRollout {
     include_suffix: bool,
 }
 
+#[path = "thread_history_rollback.rs"]
+mod rollback;
+
+#[derive(Debug)]
+pub(super) enum ProjectionReadOutcome {
+    Complete,
+    RequiresRebuild,
+}
+
 pub(super) async fn materialize_to_sqlite(
     store: &LocalThreadStore,
     thread_id: ThreadId,
@@ -320,7 +329,7 @@ fn read_projection_batches(
     subagent_history_start_ordinal: Option<u64>,
     is_cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(Vec<RolloutProjectionStep>, u64) -> ThreadStoreResult<()>,
-) -> ThreadStoreResult<()> {
+) -> ThreadStoreResult<ProjectionReadOutcome> {
     let rollout_path = &rollout.path;
     let mut file = match rollout.reads.open(rollout_path, &is_cancelled) {
         Ok(file) => file,
@@ -329,7 +338,7 @@ fn read_projection_batches(
                 && start_offset == 0
                 && !rollout.reads.tracks(rollout_path) =>
         {
-            return Ok(());
+            return Ok(ProjectionReadOutcome::Complete);
         }
         Err(err) => return Err(thread_store_io_error(err)),
     };
@@ -350,6 +359,22 @@ fn read_projection_batches(
             ),
         }
     })?;
+    file.seek(SeekFrom::Start(start_offset))
+        .map_err(thread_store_io_error)?;
+    let exact = rollback::ExactRollbackProjection::read(
+        &mut BufReader::new((&mut file).take(byte_count)),
+        start_offset,
+        &is_cancelled,
+    )
+    .map_err(|error| {
+        if !is_cancelled() {
+            rollout.reads.record_failure(rollout_path);
+        }
+        thread_store_io_error(error)
+    })?;
+    if start_offset != 0 && exact.contains_exact_marker {
+        return Ok(ProjectionReadOutcome::RequiresRebuild);
+    }
     file.seek(SeekFrom::Start(start_offset))
         .map_err(thread_store_io_error)?;
     // Freeze this pass at the captured end, without retaining the entire durable suffix.
@@ -418,8 +443,13 @@ fn read_projection_batches(
             }
         };
         let raw_ordinal = value.get("ordinal").and_then(serde_json::Value::as_u64);
-        let line = match codex_rollout::decode_rollout_line(value) {
-            Ok(line) => line,
+        let line = match codex_rollout::decode_canonical_rollout_line(value) {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                next_offset = line_end_offset;
+                line_start_offset = line_end_offset;
+                continue;
+            }
             Err(err) => {
                 warn!(
                     thread_id = %thread_id,
@@ -474,12 +504,14 @@ fn read_projection_batches(
         }
         let is_inherited_subagent_history =
             subagent_history_start_ordinal.is_some_and(|start| ordinal < start);
-        let changes = if is_inherited_subagent_history {
+        let omit_projection =
+            is_inherited_subagent_history || exact.removed_offsets.contains(&line_start_offset);
+        let changes = if omit_projection {
             ThreadHistoryChangeSet::default()
         } else {
             project_rollout_line(&line)
         };
-        let realtime_item = if is_inherited_subagent_history {
+        let realtime_item = if omit_projection {
             None
         } else {
             line.item.realtime_item().map(std::borrow::Cow::into_owned)
@@ -570,7 +602,7 @@ fn read_projection_batches(
     if next_offset != batch_start_offset {
         emit(batch, next_offset)?;
     }
-    Ok(())
+    Ok(ProjectionReadOutcome::Complete)
 }
 
 #[derive(Clone, Copy)]

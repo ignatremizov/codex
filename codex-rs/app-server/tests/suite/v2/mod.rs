@@ -172,6 +172,8 @@ mod thread_read;
 mod thread_read_state;
 mod thread_resume;
 mod thread_revert;
+#[path = "thread_rollback.rs"]
+mod thread_rollback;
 mod thread_sample;
 #[cfg(target_os = "linux")]
 #[path = "thread_search_streaming_tests.rs"]

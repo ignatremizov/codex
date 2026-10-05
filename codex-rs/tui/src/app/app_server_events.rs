@@ -69,6 +69,28 @@ impl App {
         app_server_client: &AppServerSession,
         event: AppServerEvent,
     ) {
+        let target = match &event {
+            AppServerEvent::ServerNotification(notification) => {
+                match server_notification_thread_target(notification) {
+                    ServerNotificationThreadTarget::Thread(id) => Some(id),
+                    ServerNotificationThreadTarget::InvalidThreadId(_)
+                    | ServerNotificationThreadTarget::AppScoped
+                    | ServerNotificationThreadTarget::Global => None,
+                }
+            }
+            AppServerEvent::ServerRequest(request) => server_request_thread_id(request),
+            AppServerEvent::ThreadStreamDisconnected(error) => {
+                ThreadId::from_string(&error.thread_id).ok()
+            }
+            AppServerEvent::ThreadStreamReconnected(id) => ThreadId::from_string(id).ok(),
+            AppServerEvent::RequestCompleted { .. }
+            | AppServerEvent::CloudInventoryChanged(_)
+            | AppServerEvent::Lagged { .. }
+            | AppServerEvent::Disconnected { .. } => None,
+        };
+        if target.is_some_and(|id| self.history_recovery_required.contains(&id)) {
+            return;
+        }
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
                 self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref());
@@ -96,6 +118,9 @@ impl App {
                     }
                 }
             }
+            // Legacy prompt editing consumes its correlated boundary directly. Boundaries
+            // left by cancelled request waiters carry no presentation or mutation semantics.
+            AppServerEvent::RequestCompleted { .. } => {}
             AppServerEvent::Lagged { skipped } => {
                 tracing::warn!(
                     skipped,

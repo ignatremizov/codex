@@ -242,6 +242,7 @@ mod file_change_approvals;
 mod history_pagination;
 mod history_ui;
 mod input;
+mod legacy_prompt_edit;
 mod link_hover;
 mod loaded_threads;
 mod managed_worktree_creation;
@@ -310,10 +311,12 @@ mod thread_event_buffer;
 mod thread_events;
 mod thread_goal_actions;
 mod thread_links;
+mod thread_replay_processes;
 mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
 mod thread_title;
+mod thread_turn_materialization;
 mod transcript_export;
 pub(crate) use transcript_export::ExportConflict;
 mod tui_mode_picker;
@@ -624,6 +627,8 @@ pub(crate) struct App {
     initial_history_replay_buffer: Option<InitialHistoryReplayBuffer>,
     pending_thread_switch_resets: usize,
     pending_input_drain: Option<ThreadTransition>,
+    /// Ambiguous history mutations stay read-only for this App's lifetime.
+    history_recovery_required: HashSet<ThreadId>,
     pub(crate) scrollback_has_older_history: bool,
 
     pub(crate) enhanced_keys_supported: bool,

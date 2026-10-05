@@ -397,6 +397,14 @@ impl CodexThread {
             .map_err(|error| CodexErr::Io(std::io::Error::other(error)))
     }
 
+    /// Submits without waiting for admission or queue capacity, preserving the current trace.
+    ///
+    /// Every error means the operation was not accepted. A successful ID identifies work
+    /// owned by the session loop, just like `submit`; it is not a completion receipt.
+    pub fn try_submit(&self, op: Op) -> CodexResult<String> {
+        self.io.try_submit(op)
+    }
+
     /// Returns the session telemetry handle for thread-scoped production instrumentation.
     pub fn session_telemetry(&self) -> SessionTelemetry {
         self.session.services.session_telemetry.clone()
@@ -869,8 +877,7 @@ impl CodexThread {
         // cancellation, persistence, or writer shutdown halfway through a handoff.
         let (reply, result) = oneshot::channel();
         self.io
-            .tx_sub
-            .send(Box::new(Submission {
+            .submit_with_id(Box::new(Submission {
                 id: new_submission_id(),
                 op: Op::SuspendTurnAndShutdown { reply }.into(),
                 turn_extension_init: None,
@@ -1420,6 +1427,10 @@ impl CodexThread {
         self.record_injected_items(items).await.map(|_| ())
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "rollback admission must precede initial context publication and input acceptance"
+    )]
     async fn record_injected_items(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,
@@ -1455,9 +1466,10 @@ impl CodexThread {
             }
         }
 
+        let admission = self.session.submission_admission.admit_injection().await?;
         let turn_context = self.session.history_injection_context().await?;
         self.session
-            .inject_client_response_items(items, &turn_context)
+            .inject_client_response_items_with_admission(items, turn_context.as_ref(), admission)
             .await
     }
 
@@ -1535,6 +1547,12 @@ impl CodexThread {
         live_thread
             .read_thread(include_archived, include_history)
             .await
+    }
+
+    /// Whether a quarantined rollback runtime has acknowledged closure of its writer.
+    /// Callers must also wait for termination before replacing the exact runtime.
+    pub fn rollback_reload_ready(&self) -> bool {
+        self.session.submission_admission.can_reload()
     }
 
     pub async fn update_thread_metadata(

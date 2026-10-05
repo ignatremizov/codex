@@ -9095,6 +9095,8 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
     let user_cell = |text: &str| -> Arc<dyn HistoryCell> {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
+            identity: Default::default(),
+            client_id: None,
             message: text.to_string(),
             text_elements: Vec::new(),
             local_image_paths: Vec::new(),
@@ -9377,6 +9379,7 @@ async fn make_test_app() -> Box<App> {
         initial_history_replay_buffer: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
+        history_recovery_required: HashSet::new(),
         scrollback_has_older_history: false,
         enhanced_keys_supported: false,
         keymap: crate::keymap::RuntimeKeymap::defaults(),
@@ -9524,6 +9527,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             initial_history_replay_buffer: None,
             pending_thread_switch_resets: 0,
             pending_input_drain: None,
+            history_recovery_required: HashSet::new(),
             scrollback_has_older_history: false,
             enhanced_keys_supported: false,
             keymap: crate::keymap::RuntimeKeymap::defaults(),
@@ -11103,6 +11107,8 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
      -> Arc<dyn HistoryCell> {
         Arc::new(UserHistoryCell {
             presentation: Default::default(),
+            identity: Default::default(),
+            client_id: None,
             message: text.to_string(),
             text_elements,
             local_image_paths,
@@ -13451,6 +13457,8 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
         .apply_external_edit("draft prompt".to_string());
     app.transcript_cells = vec![Arc::new(UserHistoryCell {
         presentation: Default::default(),
+        identity: Default::default(),
+        client_id: None,
         message: "old message".to_string(),
         text_elements: Vec::new(),
         local_image_paths: Vec::new(),

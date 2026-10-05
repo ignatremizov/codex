@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
@@ -588,13 +589,23 @@ async fn write_and_project(
                 return Ok(());
             }
             let next = codex_rollout::stamp_item_ordinals(*cursor, &mut items);
-            recorder
-                .record_canonical_items(&items)
-                .await
-                .map_err(thread_store_io_error)?;
-            // Once queued, the recorder owns the batch even if flush is cancelled or retried.
-            *cursor = next;
-            recorder.flush().await.map_err(thread_store_io_error)?;
+            if let [item] = items.as_slice()
+                && matches!(item.event_msg(), Some(EventMsg::ThreadRolledBack(_)))
+            {
+                recorder
+                    .record_canonical_item_and_flush(item)
+                    .await
+                    .map_err(thread_store_io_error)?;
+                *cursor = next;
+            } else {
+                recorder
+                    .record_canonical_items(&items)
+                    .await
+                    .map_err(thread_store_io_error)?;
+                // Once queued, the recorder owns the batch even if flush is cancelled or retried.
+                *cursor = next;
+                recorder.flush().await.map_err(thread_store_io_error)?;
+            }
         }
         RolloutWriteOp::Persist => recorder.persist().await.map_err(thread_store_io_error)?,
         RolloutWriteOp::Flush => recorder.flush().await.map_err(thread_store_io_error)?,

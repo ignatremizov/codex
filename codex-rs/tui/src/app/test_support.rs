@@ -99,6 +99,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         initial_history_replay_buffer: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
+        history_recovery_required: HashSet::new(),
         scrollback_has_older_history: false,
         enhanced_keys_supported: false,
         keymap: crate::keymap::RuntimeKeymap::defaults(),

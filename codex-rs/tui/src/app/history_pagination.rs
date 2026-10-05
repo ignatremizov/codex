@@ -336,7 +336,7 @@ impl App {
             user_shell: self.local_settings.tui.user_shell_output_preview_lines,
         };
         let project = |items: &[(String, ThreadItemPayload)]| {
-            thread_items_to_transcript_cells_with_preview_line_limits(
+            let cells = thread_items_to_transcript_cells_with_preview_line_limits(
                 Some(thread_id),
                 cwd,
                 items.iter().map(|(_, item)| item.clone()),
@@ -344,7 +344,14 @@ impl App {
                 Some(&self.config),
                 output_preview_line_limits,
                 (&self.local_settings.tui).into(),
-            )
+            );
+            crate::thread_transcript::attach_projected_user_identities(
+                &cells,
+                items
+                    .iter()
+                    .map(|(turn_id, item)| (Some(turn_id.as_str()), item)),
+            );
+            cells
         };
         for (range, turn_end) in completion::group_turn_items(&items, turns) {
             let start = cells.len();

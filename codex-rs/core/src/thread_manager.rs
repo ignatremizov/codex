@@ -3585,8 +3585,7 @@ fn fork_history_from_snapshot(
             if len == 0 {
                 return InitialHistory::New;
             }
-            let mut items = into_fork_items(history);
-            items.truncate(len);
+            let items = truncation::exact_rollback_filtered_range(into_fork_items(history), 0..len);
             InitialHistory::Forked(items)
         }
         ForkSnapshot::Interrupted => {
@@ -3594,7 +3593,9 @@ fn fork_history_from_snapshot(
                 return history;
             }
             let turn = truncation::unfinished_turn(source);
-            let mut items = into_fork_items(history);
+            let len = source.len();
+            let mut items =
+                truncation::exact_rollback_filtered_range(into_fork_items(history), 0..len);
             if let Some(turn) = turn {
                 turn.close(&mut items, interrupted_marker);
             }

@@ -229,6 +229,12 @@ impl ChatWidget {
                 duration_ms,
                 ..
             } = turn;
+            let turn_replay_kind =
+                if replay_kind.preserves_live_processes() && status != TurnStatus::InProgress {
+                    ReplayKind::ReplayOnlyThreadSnapshot
+                } else {
+                    replay_kind
+                };
             let delegated = items.iter().any(|item| {
                 matches!(&item.payload, ThreadItemPayload::UserMessage { content, .. }
                     if realtime::realtime_delegation_input(content).is_some())
@@ -307,7 +313,7 @@ impl ChatWidget {
                     // Item and turn pages can reflect different points in time.
                     self.transcript.recording_finished_cloud_text = entry.completed_at_ms.is_some()
                         || (entry.started_at_ms.is_none() && status != TurnStatus::InProgress);
-                    self.replay_thread_item(item, turn_id.clone(), replay_kind);
+                    self.replay_thread_item(item, turn_id.clone(), turn_replay_kind);
                     self.transcript.recording_finished_cloud_text = false;
                 }
             }
@@ -356,10 +362,10 @@ impl ChatWidget {
                             duration_ms,
                         },
                     },
-                    Some(replay_kind),
+                    Some(turn_replay_kind),
                 );
             }
-            if !replay_kind.preserves_live_processes() {
+            if !turn_replay_kind.preserves_live_processes() {
                 self.finalize_replayed_process_tracking();
             }
         }
@@ -440,6 +446,7 @@ impl ChatWidget {
                     client_id.as_deref(),
                     from_replay,
                     &turn_id,
+                    &id,
                 );
                 if held && !self.input_queue.recovered_answers {
                     self.maybe_send_next_queued_input();
@@ -580,6 +587,7 @@ impl ChatWidget {
                 summary,
                 message,
                 decode_error,
+                available_skills,
                 ..
             } => {
                 self.on_context_compaction_completed(
@@ -590,6 +598,15 @@ impl ChatWidget {
                     message,
                     decode_error,
                 );
+                if !available_skills.is_empty() {
+                    self.add_to_history(history_cell::new_info_event(
+                        format!(
+                            "Available skills after compaction: {}",
+                            available_skills.join(", ")
+                        ),
+                        /*hint*/ None,
+                    ));
+                }
             }
             ThreadItemPayload::FunctionCallOutput {
                 name,
