@@ -229,27 +229,41 @@ async fn first_turn_and_raw_injection_publish_one_initial_prefix(
     }))?;
     let turn = test.submit_text_turn("First turn.").boxed();
     let injection = async { Ok(test.codex.inject_response_items(vec![item]).await?) }.boxed();
-    let (first, second) = if turn_prepares_first {
+    let (first, mut second) = if turn_prepares_first {
         (turn, injection)
     } else {
         (injection, turn)
     };
-    tokio::try_join!(first, async {
-        overlap.entered.notified().await;
-        let result = second.await;
-        overlap.resume.notify_one();
-        result
-    })?;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::try_join!(first, async {
+            overlap.entered.notified().await;
+            if !turn_prepares_first {
+                // Raw injection holds admission until the caller's context is published.
+                assert!(futures::poll!(second.as_mut()).is_pending());
+                assert!(test.codex.current_turn_id().await.is_none());
+                overlap.resume.notify_one();
+                return second.await;
+            }
+            let result = second.await;
+            overlap.resume.notify_one();
+            result
+        })
+    })
+    .await??;
     let transitions: Vec<_> = mock.requests()[0]
         .message_input_texts("developer")
         .into_iter()
         .filter(|text| text.starts_with("Race state:"))
         .collect();
-    let mut expected = vec!["Race state: absent -> other"];
-    if turn_prepares_first {
+    let expected = if turn_prepares_first {
         // Injection installed its snapshot. The real turn must publish its diff before sampling.
-        expected.push("Race state: other -> paused");
-    }
+        vec!["Race state: absent -> other", "Race state: other -> paused"]
+    } else {
+        vec![
+            "Race state: absent -> paused",
+            "Race state: paused -> other",
+        ]
+    };
     assert_eq!(transitions, expected);
     test.submit_text_turn("Follow up.").await?;
     let texts = mock

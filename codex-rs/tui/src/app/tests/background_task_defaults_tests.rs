@@ -983,7 +983,10 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
             recorded_params(&requests, "thread/read"),
             recorded_params(&requests, "thread/turns/list"),
             recorded_params(&requests, "thread/resume"),
-            app.pending_server_profiles.keys().collect::<Vec<_>>(),
+            app.threads
+                .pending_server_profiles
+                .keys()
+                .collect::<Vec<_>>(),
         );
     }
     assert!(recorded_params(&requests, "thread/resume").is_empty());

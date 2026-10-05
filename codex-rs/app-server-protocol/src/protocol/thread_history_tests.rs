@@ -894,7 +894,11 @@ fn indexed_items_stay_with_their_turn_after_rollback() {
         // Reuse IDs at different positions in the other turn.
         expected.reverse();
     }
-    builder.handle_thread_rollback(&ThreadRolledBackEvent { num_turns: 1 });
+    builder.handle_thread_rollback(&ThreadRolledBackEvent {
+        num_turns: 1,
+        materialized_turns: None,
+        rollback_start_index: None,
+    });
     expected[0] = indexed_sleep_item("0", /*duration_ms*/ 2);
     builder.upsert_item_in_turn_id("retained", expected[0].clone());
     assert_eq!(
@@ -1455,7 +1459,11 @@ fn drops_last_turns_on_thread_rollback() {
             delivery: None,
             questions: None,
         }),
-        EventMsg::ThreadRolledBack(ThreadRolledBackEvent { num_turns: 1 }),
+        EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
+            num_turns: 1,
+            materialized_turns: None,
+            rollback_start_index: None,
+        }),
         user_message("Third"),
         EventMsg::AgentMessage(AgentMessageEvent {
             moderation: None,
@@ -1547,7 +1555,11 @@ fn thread_rollback_clears_all_turns_when_num_turns_exceeds_history() {
             delivery: None,
             questions: None,
         }),
-        EventMsg::ThreadRolledBack(ThreadRolledBackEvent { num_turns: 99 }),
+        EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
+            num_turns: 99,
+            materialized_turns: None,
+            rollback_start_index: None,
+        }),
     ];
 
     let items = events
@@ -3656,6 +3668,8 @@ fn changed_rollout_items_drop_prior_changes_for_removed_turns() {
         RolloutItem::EventMsg(user_message("hello")),
         RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
             num_turns: 1,
+            materialized_turns: None,
+            rollback_start_index: None,
         })),
     ]);
 

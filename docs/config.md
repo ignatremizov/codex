@@ -63,7 +63,10 @@ versus Paginated storage. Child context drops parent-owned runtime notification
 fragments while preserving literal user text and the parent's canonical audit.
 Numeric counts retain only the requested recent fork turns. They never expand to
 full history; after compaction, the selection is limited to turns whose boundaries
-remain provable in the current model context.
+remain provable in the current model context. A numeric fork starts at a turn
+boundary after the latest surviving compaction checkpoint. It can inherit fewer
+turns than requested when the checkpoint contains the earlier turns or their
+summary.
 
 `features.multi_agent_v2.preserve_fork_prefix` defaults to true. An authorized
 full-history fork retains the parent's initial context for continuity and prompt
@@ -203,6 +206,8 @@ fork_prompt_edits = true
 ```
 
 The branch retains history before the selected turn. Creating it does not submit the draft or automatically continue a goal, and it does not undo filesystem changes. This option also works when editing an existing Legacy session; it does not change that session's stored history mode.
+
+In-place editing also follows the session's actual stored history mode: Paginated sessions use `thread/revert`, and Legacy sessions use guarded `thread/rollback`. Selection is tied to canonical user-message identity; an incomplete or ambiguous old transcript must be refreshed before editing. The draft is not automatically submitted. If a Legacy mutation or its refresh has an uncertain outcome, the TUI preserves the draft and keeps that conversation read-only for the current TUI process, including after switching away and back. Navigation, copying, other conversations, and quitting remain available. Save the draft before quitting, then reopen the conversation in a new Codex process for canonical recovery. The TUI never repeats the mutation automatically.
 
 ## Notify
 

@@ -62,6 +62,8 @@ async fn deprecation_delivery_deduplicates_retained_transcript() -> Result<()> {
         &mut tui,
         Box::new(UserHistoryCell {
             message: "Hello\nPlease say hello.".into(),
+            identity: std::sync::OnceLock::new(),
+            client_id: None,
             text_elements: Vec::new(),
             local_image_paths: Vec::new(),
             remote_image_urls: Vec::new(),
@@ -145,6 +147,8 @@ async fn startup_warnings_preserve_stream_repair_and_backtrack_selection() -> Re
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.configure_test_thread(ThreadId::new());
     app.transcript_cells = vec![Arc::new(UserHistoryCell {
+        identity: Default::default(),
+        client_id: None,
         message: "Selected prompt".into(),
         text_elements: Vec::new(),
         local_image_paths: Vec::new(),

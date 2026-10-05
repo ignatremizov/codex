@@ -32,6 +32,9 @@ use crate::ThreadStore;
 use crate::local::test_support::test_config;
 use crate::local::test_support::write_session_file_with_history_mode;
 
+#[path = "model_context_rollback_tests.rs"]
+mod rollback_tests;
+
 #[tokio::test]
 async fn model_context_revision_invalidates_after_append_or_removal() {
     let home = TempDir::new().expect("temp dir");
@@ -393,6 +396,7 @@ async fn loads_resume_metadata_from_latest_semantic_checkpoint() {
             codex_protocol::ThreadId::from_string(&uuid.to_string()).expect("thread id");
         let metadata = codex_rollout::CompactionResumeMetadata {
             next_item_ordinal: None,
+            spawn_environment_grant: None,
             rejected_audio_file_ids: Default::default(),
             dynamic_tools: Some(Box::new(codex_history::DynamicToolsSnapshot {
                 thread_id,

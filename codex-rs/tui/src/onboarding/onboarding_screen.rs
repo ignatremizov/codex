@@ -911,6 +911,7 @@ async fn run_onboarding_screen_inner(
                         | AppServerEvent::ThreadStreamReconnected(_)
                 | AppServerEvent::ThreadStreamDisconnected(_)
                         | AppServerEvent::Lagged { .. }
+                        | AppServerEvent::RequestCompleted { .. }
                         | AppServerEvent::ServerRequest(_) => {}
                     }
                 }

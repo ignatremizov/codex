@@ -266,6 +266,17 @@ impl ThreadView {
             AppEvent::InsertRecoveredHistoryCell { cell, order } => {
                 self.insert_recovered_history_cell(&mut output, cell, &order);
             }
+            AppEvent::AttachUserMessageIdentity {
+                thread_id,
+                identity,
+                client_id,
+                content,
+            } => self.attach_user_message_identity(
+                thread_id,
+                identity,
+                client_id.as_deref(),
+                &content,
+            ),
             AppEvent::CompleteBackgroundCommand(cell) => {
                 self.complete_background_command(&mut output, cell);
             }

@@ -629,6 +629,8 @@ export type { ThreadResumeResponse } from "./ThreadResumeResponse";
 export type { ThreadRevertParams } from "./ThreadRevertParams";
 export type { ThreadRevertResponse } from "./ThreadRevertResponse";
 export type { ThreadRevertedNotification } from "./ThreadRevertedNotification";
+export type { ThreadRollbackParams } from "./ThreadRollbackParams";
+export type { ThreadRollbackResponse } from "./ThreadRollbackResponse";
 export type { ThreadSampleTextDeltaNotification } from "./ThreadSampleTextDeltaNotification";
 export type { ThreadSearchPartialNotification } from "./ThreadSearchPartialNotification";
 export type { ThreadSearchResult } from "./ThreadSearchResult";

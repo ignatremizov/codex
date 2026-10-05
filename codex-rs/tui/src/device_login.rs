@@ -238,7 +238,8 @@ pub(crate) async fn handle_event_during_device_login(
         AppServerEvent::ServerNotification(_)
         | AppServerEvent::CloudInventoryChanged(_)
         | AppServerEvent::ThreadStreamDisconnected(_)
-        | AppServerEvent::ThreadStreamReconnected(_) => Ok(false),
+        | AppServerEvent::ThreadStreamReconnected(_)
+        | AppServerEvent::RequestCompleted { .. } => Ok(false),
     }
 }
 

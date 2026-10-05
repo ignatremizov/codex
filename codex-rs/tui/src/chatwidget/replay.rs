@@ -456,6 +456,12 @@ impl ChatWidget {
                 duration_ms,
                 ..
             } = turn;
+            let turn_replay_kind =
+                if replay_kind.preserves_live_processes() && status != TurnStatus::InProgress {
+                    ReplayKind::ReplayOnlyThreadSnapshot
+                } else {
+                    replay_kind
+                };
             let delegated = items.iter().any(|item| {
                 matches!(&item.payload, ThreadItemPayload::UserMessage { content, .. }
                     if realtime::realtime_delegation_input(content).is_some())
@@ -637,7 +643,7 @@ impl ChatWidget {
                             self.last_rendered_user_message_client_id = id;
                         }
                     } else {
-                        self.replay_thread_item(item, turn_id.clone(), replay_kind);
+                        self.replay_thread_item(item, turn_id.clone(), turn_replay_kind);
                     }
                     self.transcript.recording_finished_cloud_text = false;
                     self.transcript.recording_historical_order = None;
@@ -693,10 +699,10 @@ impl ChatWidget {
                             duration_ms,
                         },
                     },
-                    Some(replay_kind),
+                    Some(turn_replay_kind),
                 );
             }
-            if !replay_kind.preserves_live_processes() {
+            if !turn_replay_kind.preserves_live_processes() {
                 self.finalize_replayed_process_tracking();
             }
         }
@@ -775,12 +781,14 @@ impl ChatWidget {
                     self.refresh_pending_input_preview();
                     self.request_redraw();
                 }
-                self.transcript.cloud_prompt_id = Some(client_id.clone().unwrap_or(id));
+                self.transcript.cloud_prompt_id =
+                    Some(client_id.clone().unwrap_or_else(|| id.clone()));
                 self.on_committed_user_message(
                     &content,
                     client_id.as_deref(),
                     from_replay,
                     &turn_id,
+                    &id,
                 );
                 self.transcript.cloud_prompt_id = None;
                 if held && !self.input_queue.recovered_answers {
@@ -922,6 +930,7 @@ impl ChatWidget {
                 summary,
                 message,
                 decode_error,
+                available_skills,
                 ..
             } => {
                 self.on_context_compaction_completed(
@@ -932,6 +941,15 @@ impl ChatWidget {
                     message,
                     decode_error,
                 );
+                if !available_skills.is_empty() {
+                    self.add_to_history(history_cell::new_info_event(
+                        format!(
+                            "Available skills after compaction: {}",
+                            available_skills.join(", ")
+                        ),
+                        /*hint*/ None,
+                    ));
+                }
             }
             ThreadItemPayload::FunctionCallOutput {
                 name,

@@ -17,7 +17,7 @@ impl App {
         before_turn_id: String,
         prompt: UserMessage,
     ) {
-        if self.active_thread_id != Some(thread_id)
+        if self.active_thread_id() != Some(thread_id)
             || self.chat_widget.side_conversation_active()
             || self.chat_widget.direct_input_is_blocked()
         {

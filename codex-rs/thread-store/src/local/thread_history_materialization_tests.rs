@@ -3966,3 +3966,6 @@ async fn live_paginated_history_is_readable_before_metadata_is_indexed()
     ));
     Ok(())
 }
+
+#[path = "thread_history_rollback_tests.rs"]
+mod rollback_tests;

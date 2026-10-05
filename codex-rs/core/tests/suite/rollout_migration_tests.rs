@@ -88,6 +88,7 @@ async fn migrated_child_keeps_audit_sentinels_outside_bounded_cold_resume_reques
             RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: "removed-turn".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -101,6 +102,7 @@ async fn migrated_child_keeps_audit_sentinels_outside_bounded_cold_resume_reques
             RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: "removed-turn".to_string(),
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,
@@ -110,6 +112,8 @@ async fn migrated_child_keeps_audit_sentinels_outside_bounded_cold_resume_reques
             })),
             RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
                 num_turns: 1,
+                materialized_turns: None,
+                rollback_start_index: None,
             })),
         ])
         .await?;

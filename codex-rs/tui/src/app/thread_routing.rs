@@ -792,6 +792,9 @@ impl App {
         thread_id: ThreadId,
         op: &AppCommand,
     ) -> Result<bool> {
+        if self.history_recovery_required.contains(&thread_id) {
+            return Ok(true);
+        }
         if user_turn_submission::try_submit_user_turn(self, app_server, thread_id, op).await? {
             return Ok(true);
         }
@@ -912,12 +915,13 @@ impl App {
                 } else {
                     false
                 };
-                let external_writer =
-                    self.threads.thread_event_channels
-                        .get(&thread_id)
-                        .is_some_and(|channel| {
-                            channel.attachment() == ThreadEventAttachment::ExternalWriter
-                        });
+                let external_writer = self
+                    .threads
+                    .thread_event_channels
+                    .get(&thread_id)
+                    .is_some_and(|channel| {
+                        channel.attachment() == ThreadEventAttachment::ExternalWriter
+                    });
                 let result =
                     if input_blocked || external_writer || self.thread_unavailable(thread_id) {
                         Err("This conversation is read-only or unavailable; no activation was sent."
@@ -1237,6 +1241,9 @@ impl App {
         thread_id: ThreadId,
         mut notification: ServerNotification,
     ) -> Result<()> {
+        if self.history_recovery_required.contains(&thread_id) {
+            return Ok(());
+        }
         // Ending voice can move its widget back into the registry. Its last
         // notification has already reached it through the voice owner.
         let retained = self.inactive_view_key(thread_id).is_some();
@@ -1635,6 +1642,9 @@ impl App {
         thread_id: ThreadId,
         request: ServerRequest,
     ) -> Result<()> {
+        if self.history_recovery_required.contains(&thread_id) {
+            return Ok(());
+        }
         let inactive_interactive_request = if self.active_thread_id() != Some(thread_id) {
             self.interactive_request_for_thread_request(thread_id, &request)
                 .await?
@@ -2146,6 +2156,20 @@ impl App {
                 super::sidebar_subagents::OutcomeReplay::History,
             );
         }
+        let recovery_required = self
+            .current_displayed_thread_id()
+            .is_some_and(|id| self.history_recovery_required.contains(&id));
+        if recovery_required {
+            snapshot.events.clear();
+        }
+        let active_turn = thread_replay_processes::active_snapshot_turn(&snapshot);
+        let replay_kind = if recovery_required
+            || replay_kind == ReplayKind::ThreadSnapshot && active_turn.is_none()
+        {
+            ReplayKind::ReplayOnlyThreadSnapshot
+        } else {
+            replay_kind
+        };
         let mut reasoning_replay = reasoning_replay::ReasoningReplay::new(&mut snapshot);
         let replayed_final_items = realtime_delivery::completed_agent_items(&snapshot);
         let replayed_voice_texts = realtime_delivery::replayed_voice_texts(&snapshot);
@@ -2226,11 +2250,7 @@ impl App {
             self.thread_views
                 .current_mut()
                 .chat_widget
-                .replay_backend_thread_turns(
-                    snapshot.turns,
-                    replay_kind,
-                    &self.app_server_target,
-                );
+                .replay_backend_thread_turns(snapshot.turns, replay_kind, &self.app_server_target);
         }
         for (event, changes) in snapshot.events.into_iter().zip(request_changes) {
             reasoning_replay.before_event(&event, &mut self.chat_widget);
@@ -2238,7 +2258,14 @@ impl App {
                 (ThreadBufferedEvent::Request(request), Some(changes)) => {
                     self.handle_file_change_request(*request, changes)
                 }
-                (event, _) => self.handle_thread_event_replay(event, replay_kind),
+                (event, _) => {
+                    let kind = thread_replay_processes::item_replay_kind(
+                        &event,
+                        active_turn.as_deref(),
+                        replay_kind,
+                    );
+                    self.handle_thread_event_replay(event, kind);
+                }
             }
         }
         reasoning_replay.restore(&mut self.chat_widget);
@@ -2268,11 +2295,13 @@ impl App {
         );
         self.restore_voice_owner_after_replay();
         self.chat_widget
-            .set_queue_autosend_suppressed(/*suppressed*/ false);
+            .set_queue_autosend_suppressed(recovery_required);
         self.chat_widget
-            .set_initial_user_message_submit_suppressed(/*suppressed*/ false);
-        self.chat_widget.submit_initial_user_message_if_pending();
-        if resume_restored_queue {
+            .set_initial_user_message_submit_suppressed(recovery_required);
+        if !recovery_required {
+            self.chat_widget.submit_initial_user_message_if_pending();
+        }
+        if resume_restored_queue && !recovery_required {
             self.chat_widget.maybe_send_next_queued_input();
         }
         self.refresh_status_line();
@@ -2359,6 +2388,12 @@ impl App {
     }
 
     pub(super) fn handle_thread_event_now(&mut self, event: ThreadBufferedEvent) {
+        if self
+            .current_displayed_thread_id()
+            .is_some_and(|id| self.history_recovery_required.contains(&id))
+        {
+            return;
+        }
         // Replay has its own handler; suppress repeated notifications for the current turn.
         if crate::terminal_size_telemetry::enabled(&self.config)
             && !self.terminal_size_tags.is_empty()
@@ -2439,6 +2474,12 @@ impl App {
         replay_kind: ReplayKind,
     ) {
         self.threads.turn_tips.dismiss();
+        if self
+            .current_displayed_thread_id()
+            .is_some_and(|id| self.history_recovery_required.contains(&id))
+        {
+            return;
+        }
         match event {
             ThreadBufferedEvent::Notification(notification) => self
                 .chat_widget
@@ -2479,6 +2520,12 @@ impl App {
         app_server: &mut AppServerSession,
         event: ThreadBufferedEvent,
     ) -> Result<()> {
+        if self
+            .active_thread_id
+            .is_some_and(|id| self.history_recovery_required.contains(&id))
+        {
+            return Ok(());
+        }
         // Capture this before any potential thread switch: we only want to clear
         // the exit marker when the currently active thread acknowledges shutdown.
         let pending_shutdown_exit_completed = matches!(

@@ -54,7 +54,11 @@ impl ChatWidget {
                         &pending.history_record,
                     );
                     self.transcript.cloud_prompt_id = Some(pending.client_id.clone());
-                    self.on_user_message_display(display);
+                    self.on_identified_user_message_display(
+                        display,
+                        Some(pending.client_id.as_str()),
+                        /*identity*/ None,
+                    );
                     self.remember_optimistic_user_message(pending.client_id);
                     self.safety_buffering_prompt = Some(pending.user_message);
                     self.safety_buffering_source = pending.source;
