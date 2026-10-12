@@ -278,6 +278,7 @@ impl App {
     }
 
     fn begin_reconnect_inner(&mut self, preserve_startup_input: bool) -> bool {
+        self.account_email_request_id = None;
         if matches!(self.app_server_target, AppServerTarget::Embedded) {
             return false;
         }
@@ -309,7 +310,6 @@ impl App {
             self.reconnect.offline = true;
             self.chat_widget.config_panel_reasoning_summary = None;
             self.chat_widget.refresh_config_panel(/*notice*/ None);
-            self.account_email_request_id = None;
             // Cached blank sessions are usable only while this connection owns a subscription.
             self.threads.overview.blank_sessions.retain(|id, _| {
                 self.backend_registry

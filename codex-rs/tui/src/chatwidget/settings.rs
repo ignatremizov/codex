@@ -252,7 +252,7 @@ impl ChatWidget {
         &mut self,
         current_email: Option<String>,
         current_workspace: Option<String>,
-        plan_type: PlanType,
+        plan_type: Option<PlanType>,
     ) {
         if let Some(StatusAccountDisplay::ChatGpt {
             email, workspace, ..
@@ -260,9 +260,12 @@ impl ChatWidget {
         {
             *email = current_email;
             *workspace = current_workspace;
-            self.account_plan = Some(plan_type);
-            self.refresh_billing_plan();
+            if let Some(plan_type) = plan_type {
+                self.account_plan = Some(plan_type);
+                self.refresh_billing_plan();
+            }
             self.refresh_status_surfaces();
+            self.request_redraw();
         }
     }
 

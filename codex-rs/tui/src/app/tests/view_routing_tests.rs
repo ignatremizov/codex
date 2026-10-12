@@ -763,7 +763,7 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
         request_id: app.account_email_request_id.as_ref().unwrap().id,
         email: Some("account@example.test".into()),
         workspace: None,
-        plan_type: codex_protocol::account::PlanType::Plus,
+        plan_type: Some(codex_protocol::account::PlanType::Plus),
     };
     // The selected provider changes before the original account read completes.
     session.thread_id = ThreadId::new();
