@@ -2451,6 +2451,21 @@ async fn run_sampling_request(
             native_realtime_origin,
         } = input;
         let input_item_count = history.raw_items().len();
+        let agent_identities = if first_attempt {
+            step_context.agent_identities.clone()
+        } else if step_context.agent_identities.is_some() {
+            // A failed stream can finish lifecycle tools during its drain.
+            Some(
+                sess.services
+                    .local_agent_runtime
+                    .control(sess.session_id())
+                    .v1_agent_identity_snapshot()
+                    .or_cancel(&cancellation_token)
+                    .await??,
+            )
+        } else {
+            None
+        };
         // A yielded cell retains its issuing attempt, even when the stream retries
         // with the same step extension data.
         let sampling_step_context = Arc::new(StepContext {
@@ -2458,10 +2473,11 @@ async fn run_sampling_request(
             native_realtime_origin,
             worker_self_stop: (turn_context.multi_agent_version == MultiAgentVersion::V3)
                 .then(Arc::default),
+            agent_identities,
             ..step_context.as_ref().clone()
         });
         tool_runtime.step_context = Arc::clone(&sampling_step_context);
-        if let Some(identities) = &step_context.agent_identities {
+        if let Some(identities) = &sampling_step_context.agent_identities {
             crate::context::world_state::prepare_v1_agent_model_input(
                 &mut prompt_input,
                 identities,

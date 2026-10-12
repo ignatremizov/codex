@@ -3301,7 +3301,6 @@ async fn user_control_keeps_v2_identity_and_durable_response_observation() -> Re
                         attached_to_thread_id: None,
                         included_thread_ids: None,
                         excluded_thread_ids: None,
-                        originators: None,
                         cursor: None,
                         limit: Some(10),
                         sort_key: None,
