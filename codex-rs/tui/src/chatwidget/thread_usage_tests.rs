@@ -88,7 +88,7 @@ async fn billing_prefers_a_known_quota_plan_in_either_reply_order() {
                 serde_json::from_value(serde_json::json!({"planType": quota_plan})).unwrap();
             let account_read = |chat: &mut ChatWidget| {
                 chat.on_account_email_loaded(
-                    /*current_email*/ None, /*current_workspace*/ None, account,
+                    /*current_email*/ None, /*current_workspace*/ None, Some(account),
                 );
             };
             if quota_first {
@@ -160,13 +160,13 @@ async fn rolling_quota_cannot_restore_an_obsolete_billing_plan() {
     chat.on_account_email_loaded(
         /*current_email*/ None,
         /*current_workspace*/ None,
-        PlanType::Business,
+        Some(PlanType::Business),
     );
     let pending = thread_usage_request_id(&mut events);
     chat.on_account_email_loaded(
         /*current_email*/ None,
         /*current_workspace*/ None,
-        PlanType::Plus,
+        Some(PlanType::Plus),
     );
     let rolling = serde_json::from_value(serde_json::json!({"planType": "business"})).unwrap();
     chat.on_rolling_rate_limit_snapshot(rolling);
