@@ -12,7 +12,7 @@ fn instant_input_detection_stops_at_the_explicit_activation_boundary() {
             acceptance_order: Some(7),
             ..Default::default()
         },
-        content: vec![UserInput::Text {
+        content: vec![ResolvedUserInput::Text {
             text: "the next user turn".to_string(),
             text_elements: Vec::new(),
         }],
@@ -37,7 +37,7 @@ fn instant_input_detection_stops_at_the_explicit_activation_boundary() {
             acceptance_order: Some(6),
             ..Default::default()
         },
-        content: vec![UserInput::Text {
+        content: vec![ResolvedUserInput::Text {
             text: "an earlier eligible input".to_string(),
             text_elements: Vec::new(),
         }],
@@ -204,7 +204,7 @@ async fn queued_passive_injected_mail_does_not_become_a_followup_trigger() {
         vec![context.clone(), mail.clone()]
     );
     let user = TurnInput::UserInput {
-        content: vec![UserInput::Text {
+        content: vec![ResolvedUserInput::Text {
             text: "new ordinary input".into(),
             text_elements: Vec::new(),
         }],
@@ -243,12 +243,13 @@ async fn prompt_wait_generation_preserves_deferred_mail_and_never_consumes_input
             .await
             .accepts_mailbox_delivery_for_current_turn()
     );
-    let content = vec![UserInput::Text {
+    let content = vec![ResolvedUserInput::Text {
         text: "release the exact wait".into(),
         text_elements: Vec::new(),
     }];
     let prompt = if agent {
         TurnInput::AgentInput {
+            context: Vec::new(),
             content,
             presentation: AgentInputPresentation::Attributed("receiver-bound task".into()),
             metadata: Default::default(),
@@ -274,7 +275,7 @@ async fn prompt_wait_generation_preserves_deferred_mail_and_never_consumes_input
     assert!(queue.subscribe_steer_activity(Some(&state)).await.1);
     assert_eq!(
         queue.take_pending_input_for_turn_state(&state).await,
-        vec![mail, prompt]
+        vec![InputQueueEntry::from(mail), InputQueueEntry::from(prompt)]
     );
     assert!(!queue.subscribe_steer_activity(Some(&state)).await.1);
 }

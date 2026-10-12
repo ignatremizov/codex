@@ -54,14 +54,24 @@ async fn attributed_input_keeps_original_input_separate_from_model_context() {
         attribution: attribution.clone(),
         presentation: vec![text("payload")],
     };
+    let submitted = input
+        .into_request()
+        .await
+        .expect("prepare trusted input")
+        .input;
+    let replayed: TurnInput<ResolvedUserInput> =
+        serde_json::from_value(serde_json::to_value(&submitted).expect("serialize trusted input"))
+            .expect("restore trusted input");
+    assert_eq!(replayed, submitted);
     assert_eq!(
-        input.into_request().await.unwrap().input,
+        submitted,
         TurnInput::AgentInput {
             content: vec![ResolvedUserInput::text("trusted envelope".to_string())],
             presentation: AgentInputPresentation::AttributedInput {
                 attribution,
                 input: vec![text("payload")],
             },
+            context: Vec::new(),
         }
     );
 }
