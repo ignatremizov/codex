@@ -58,6 +58,9 @@ pub struct EventBroker<S: EventSource = CrosstermEventSource> {
     resume_events_tx: watch::Sender<()>,
     #[cfg(unix)]
     suspend_handoff_timed_out: AtomicBool,
+    /// Fullscreen exit can disable capture before the outer restore drains reports.
+    #[cfg(unix)]
+    pub(super) mouse_active_before_finish: AtomicBool,
     pub(super) size_monitor: Option<SizeMonitor>,
 }
 
@@ -136,6 +139,8 @@ impl<S: EventSource + Default> EventBroker<S> {
             resume_events_tx,
             #[cfg(unix)]
             suspend_handoff_timed_out: AtomicBool::new(false),
+            #[cfg(unix)]
+            mouse_active_before_finish: AtomicBool::new(/*v*/ false),
             size_monitor: None,
         }
     }
@@ -241,6 +246,10 @@ impl EventBroker {
     }
 
     pub(super) fn wait_for_exit_reports(&self, mouse_was_active: bool) -> std::io::Result<()> {
+        let mouse_was_active = self
+            .mouse_active_before_finish
+            .swap(/*val*/ false, Ordering::Relaxed)
+            || mouse_was_active;
         let palette = self
             .state
             .lock()

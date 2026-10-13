@@ -54,6 +54,7 @@ use ratatui::style::Modifier;
 use ratatui::widgets::WidgetRef;
 
 mod cursor;
+mod exit;
 
 // Panic and handoff cleanup cannot access the Terminal. Only the stdout TUI sets this flag.
 pub(crate) static STDOUT_CURSOR_STYLED: AtomicBool = AtomicBool::new(false);

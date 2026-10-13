@@ -337,6 +337,14 @@ fn quit_drains_mouse_reports_when_startup_da1_is_late() -> Result<()> {
     // Withhold the startup DA1 until the TUI has entered the alternate screen.
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("gpt-5.6-terra")?;
+    ensure!(
+        contains_bytes(&terminal.output, b"\x1b[c"),
+        "missing startup DA1 query"
+    );
+    assert_eq!(
+        terminal.parser.screen().mouse_protocol_mode(),
+        vt100::MouseProtocolMode::AnyMotion
+    );
     terminal.write_input(b"\x1b[?1;2c/quit")?;
     terminal.wait_for_screen("exit Codex")?;
     terminal.write_input(b"\r")?;
