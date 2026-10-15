@@ -33,12 +33,10 @@ async fn first_websocket_retry_notice_requires_a_long_server_delay() {
     assert!(!should_report_first_websocket_retry(&err, delay));
     let err = err.with_retry_after(deadline);
     assert!(should_report_first_websocket_retry(&err, delay));
-    assert!(should_report_first_websocket_retry(
-        &CodexErr::ServerOverloaded.with_retry_after(deadline),
-        delay
-    ));
     for other in [
         limit(StatusCode::SERVICE_UNAVAILABLE),
+        // Model capacity waits are reported by the turn's capacity retry owner.
+        CodexErr::ServerOverloaded,
         CodexErr::QuotaExceeded,
     ] {
         assert!(!should_report_first_websocket_retry(

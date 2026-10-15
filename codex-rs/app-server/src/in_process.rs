@@ -1306,6 +1306,7 @@ mod tests {
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
             will_retry: false,
+            retry_at: None,
             error: TurnError {
                 message: "Git failed".to_string(),
                 codex_error_info: None,

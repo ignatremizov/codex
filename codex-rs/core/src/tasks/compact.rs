@@ -7,6 +7,7 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
+use codex_async_utils::OrCancelExt;
 use codex_features::Feature;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_user_input::ResolvedUserInput;
@@ -95,7 +96,8 @@ impl SessionTask for CompactTask {
                         .to_string(),
                 )];
                 crate::compact::run_compact_task(session.clone(), step_context, world_state, input)
-                    .await
+                    .or_cancel(&cancellation_token)
+                    .await?
             }
         };
         if let Err(err) = result {
