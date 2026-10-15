@@ -88,7 +88,9 @@ async fn billing_prefers_a_known_quota_plan_in_either_reply_order() {
                 serde_json::from_value(serde_json::json!({"planType": quota_plan})).unwrap();
             let account_read = |chat: &mut ChatWidget| {
                 chat.on_account_email_loaded(
-                    /*current_email*/ None, /*current_workspace*/ None, Some(account),
+                    /*current_email*/ None,
+                    /*current_workspace*/ None,
+                    Some(account),
                 );
             };
             if quota_first {
@@ -430,6 +432,7 @@ async fn replayed_errors_do_not_start_live_billing_refreshes() {
                 additional_details: None,
             },
             will_retry: false,
+            retry_at: None,
             thread_id: thread_id.to_string(),
             turn_id: "replayed-turn".to_string(),
         });

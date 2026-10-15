@@ -2196,7 +2196,8 @@ async fn run_auto_compact(
                 reason,
                 phase,
             )
-            .await
+            .or_cancel(run.cancellation)
+            .await?
         }
     }
 }

@@ -461,6 +461,41 @@ async fn run_compact_task_inner_impl(
             Ok(response) => {
                 break (response, completion_source_items);
             }
+            Err(err)
+                if matches!(
+                    err.details(),
+                    CodexErrorDetails::Interrupted | CodexErrorDetails::TurnAborted
+                ) =>
+            {
+                return Err(err);
+            }
+            Err(e)
+                if matches!(
+                    e.details(),
+                    CodexErrorDetails::SessionBudgetExceeded
+                        | CodexErrorDetails::ResponseIncomplete(_)
+                ) =>
+            {
+                return Err(e);
+            }
+            Err(e) if matches!(e.details(), CodexErrorDetails::ServerOverloaded) => {
+                crate::responses_retry::retry_capacity_error(
+                    &sess,
+                    &turn_context,
+                    e,
+                    codex_client::RetryOperation::Sampling,
+                )
+                .await?;
+            }
+            Err(e)
+                if matches!(
+                    e.details(),
+                    CodexErrorDetails::CompactionTimedOut { .. }
+                        | CodexErrorDetails::CompactionOutputLimit { .. }
+                ) =>
+            {
+                return Err(e);
+            }
             Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
                 if turn_input_len > 1 {
                     // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
