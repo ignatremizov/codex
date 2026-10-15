@@ -19,7 +19,6 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::WarningEvent;
 use http::StatusCode;
 use tokio::time::Instant;
@@ -29,6 +28,10 @@ const LONG_RETRY_WAIT: Duration = Duration::from_secs(10);
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
+
+#[path = "responses_capacity.rs"]
+mod capacity;
+pub(crate) use capacity::retry_capacity_error;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
@@ -111,6 +114,9 @@ pub(crate) async fn handle_response_stream_error(
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
+    if matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
+        return retry_capacity_error(sess, turn_context, err, operation).await;
+    }
     let retry_count = retry_state.retries.saturating_add(1);
     let Some(delay) = err.retry_delay(retry_count) else {
         return Err(err);
@@ -180,18 +186,7 @@ pub(crate) async fn handle_response_stream_error(
             retry_count == 1 && sess.services.model_client.responses_websocket_enabled();
         let long_first_wait =
             first_websocket_retry && should_report_first_websocket_retry(&err, delay);
-        if long_first_wait && matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
-            // The normal disconnect notice retains HTTP 429, but loses typed overloads.
-            sess.send_event(
-                turn_context,
-                EventMsg::StreamError(StreamErrorEvent {
-                    message: format!("Reconnecting... {retry_count}/{max_retries}"),
-                    codex_error_info: Some(err.to_codex_protocol_error()),
-                    additional_details: Some(err.to_string()),
-                }),
-            )
-            .await;
-        } else if !first_websocket_retry || long_first_wait || cfg!(debug_assertions) {
+        if !first_websocket_retry || long_first_wait || cfg!(debug_assertions) {
             sess.notify_stream_error(
                 turn_context,
                 format!("Reconnecting... {retry_count}/{max_retries}"),
@@ -220,11 +215,10 @@ pub(crate) async fn handle_response_stream_error(
 fn should_report_first_websocket_retry(err: &CodexErr, delay: Duration) -> bool {
     err.retry_after().is_some()
         && delay >= LONG_RETRY_WAIT
-        && match err.details() {
-            CodexErrorDetails::ServerOverloaded => true,
-            CodexErrorDetails::RetryLimit(limit) => limit.status == StatusCode::TOO_MANY_REQUESTS,
-            _ => false,
-        }
+        && matches!(
+            err.details(),
+            CodexErrorDetails::RetryLimit(limit) if limit.status == StatusCode::TOO_MANY_REQUESTS
+        )
 }
 
 fn log_retry(
