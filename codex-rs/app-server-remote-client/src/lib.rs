@@ -5,6 +5,7 @@ mod remote;
 mod remote_websocket;
 mod websocket_compression;
 
+pub use codex_uds::PeerProcess;
 pub use remote::RemoteAppServerClient;
 pub use remote::RemoteAppServerConnectArgs;
 pub use remote::RemoteAppServerEndpoint;

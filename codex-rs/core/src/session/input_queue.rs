@@ -590,6 +590,26 @@ impl InputQueue {
         mailbox.pending_mails.drain(..).collect()
     }
 
+    /// Keep terminal results and tracked parent reports for the closing writer.
+    /// Leave other mail in delivery order for a later reload.
+    pub(super) async fn drain_shutdown_results(&self) -> Vec<crate::PendingAgentMessage> {
+        let mut mailbox = self.mailbox.lock().await;
+        self.read_mailbox(&mut mailbox.pending_mails);
+        let pending = &mut mailbox.pending_mails;
+        let mut results = Vec::new();
+        for _ in 0..pending.len() {
+            let Some(mail) = pending.pop_front() else {
+                break;
+            };
+            if mail.communication.is_terminal_result() || mail.communication.awaits_result_write() {
+                results.push(mail.communication);
+            } else {
+                pending.push_back(mail);
+            }
+        }
+        results
+    }
+
     pub(crate) async fn pending_wake_options(&self) -> Option<TurnStartOptions> {
         let mut mailbox = self.mailbox.lock().await;
         self.read_mailbox(&mut mailbox.pending_mails);
@@ -1228,6 +1248,10 @@ impl TurnInputQueue {
 #[cfg(test)]
 #[path = "input_queue_mcp_tests.rs"]
 mod mcp_boundary_tests;
+
+#[cfg(test)]
+#[path = "input_queue_shutdown_tests.rs"]
+mod shutdown_tests;
 
 #[cfg(test)]
 mod tests {

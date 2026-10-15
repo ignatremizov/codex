@@ -364,6 +364,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             /*remote_cwd*/ None,
             session.thread_tool_transport(),
             app.reconnect.presentation,
+            /*fallback*/ None,
         )
         .await?;
         let old_event_tx = app.app_event_tx.channel();

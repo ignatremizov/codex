@@ -84,7 +84,6 @@ pub(crate) struct AgentNavigationState {
     pub(super) picker_row_ids: Vec<ThreadId>,
     /// Live response observation keyed by observer, target, and exact/next-turn binding.
     response_observations: AgentResponseObservationState,
-    subtree_messaging: HashMap<ThreadId, bool>,
     /// Source threads holding response handling for the target's next user-authored turn.
     pending_reserved_prompt_sources: HashMap<ThreadId, ThreadId>,
     /// Durable root-scoped identities keyed by canonical thread UUID.
@@ -565,38 +564,6 @@ impl AgentNavigationState {
         );
     }
 
-    pub(crate) fn replace_user_reply_route(
-        &mut self,
-        observer: ThreadId,
-        target: ThreadId,
-        enabled: bool,
-    ) {
-        self.response_observations
-            .replace_reply_route(observer, target, enabled);
-    }
-
-    pub(crate) fn reply_route(&self, observer: ThreadId, target: ThreadId) -> Option<bool> {
-        self.response_observations.reply_route(observer, target)
-    }
-
-    pub(crate) fn set_subtree_messaging(&mut self, root: ThreadId, enabled: bool) {
-        self.subtree_messaging.insert(root, enabled);
-    }
-
-    pub(crate) fn subtree_messaging(&self, root: ThreadId) -> Option<bool> {
-        self.subtree_messaging.get(&root).copied()
-    }
-
-    pub(crate) fn inherited_messaging(
-        &self,
-        sender: ThreadId,
-        recipient: ThreadId,
-    ) -> Option<bool> {
-        codex_protocol::inherited_subtree_policy(sender, recipient, &self.parent_threads, |id| {
-            self.subtree_messaging(id)
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn has_wake_subscription(&self, observer: ThreadId, target: ThreadId) -> bool {
         self.response_observations.has_wake(observer, target)
@@ -643,7 +610,6 @@ impl AgentNavigationState {
     /// entries; explicit picker selection can still inspect their history.
     pub(crate) fn mark_closed(&mut self, thread_id: ThreadId) {
         self.note_live_agent_status(thread_id);
-        self.subtree_messaging.remove(&thread_id);
         if let Some(entry) = self.threads.get_mut(&thread_id) {
             entry.is_closed = true;
             entry.is_running = false;
@@ -663,7 +629,6 @@ impl AgentNavigationState {
     /// to a pristine single-session state.
     pub(crate) fn clear(&mut self) {
         self.subagent_threads.clear();
-        self.subtree_messaging.clear();
         self.threads.clear();
         self.order.clear();
         self.parent_threads.clear();
@@ -676,6 +641,27 @@ impl AgentNavigationState {
         self.aliases.clear();
         self.picker_refresh = None;
         self.needs_discovery = false;
+    }
+
+    /// Retains durable identities but retires activity and process-local response routes.
+    pub(crate) fn clear_runtime_state(&mut self, owns: impl Fn(ThreadId) -> bool) {
+        for (&id, entry) in &mut self.threads {
+            if owns(id) {
+                self.stopped_threads.insert(id);
+                self.response_observations.remove_thread(id);
+                entry.is_running = false;
+            }
+        }
+        self.pending_approvals.retain(|id| !owns(*id));
+        self.pending_reserved_prompt_sources
+            .retain(|target, source| !owns(*target) && !owns(*source));
+        if self
+            .picker_refresh
+            .as_ref()
+            .is_some_and(|job| owns(job.root))
+        {
+            self.picker_refresh = None;
+        }
     }
 
     /// Removes a tracked thread entirely from picker metadata and traversal order.
