@@ -28,6 +28,7 @@ use side_chat_history::side_context_checkpoint;
 mod launch_overrides;
 mod startup_launch;
 mod thread_list;
+mod turn_continue;
 pub(crate) mod user_message_submission;
 mod web_search;
 
