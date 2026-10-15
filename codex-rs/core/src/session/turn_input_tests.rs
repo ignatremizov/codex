@@ -379,16 +379,12 @@ async fn recovery_snapshot_records_schema_effective_tier_and_parent_lineage() {
         Some(codex_protocol::protocol::TurnRecoveryStartOptions {
             final_output_json_schema: Some(schema),
             personality: context.personality(),
-            workspace_roots: Some(
-                context
-                    .initial_environments
-                    .primary_workspace_root_uris()
-                    .to_vec(),
-            ),
+            workspace_roots: Some(context.recovery_workspace_roots()),
             service_tier: Some("flex".to_string()),
             parent_turn_id: Some("parent-turn".to_string()),
             configured_reasoning_summary: context.initial_settings.selected().reasoning_summary,
             reasoning_summary: Some(context.reasoning_summary()),
+            cleared_interrupt_message_ids: Vec::new(),
         })
     );
 }

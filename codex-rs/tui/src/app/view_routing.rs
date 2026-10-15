@@ -417,6 +417,7 @@ impl ThreadView {
                 | AppCommand::ReloadUserConfig
                 | AppCommand::CleanBackgroundTerminals
                 | AppCommand::Compact
+                | AppCommand::Continue
                 | AppCommand::ActivateMcpServer { .. }
                 | AppCommand::SetThreadName { .. }
                 | AppCommand::Review { .. },

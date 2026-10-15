@@ -185,6 +185,24 @@ impl ThreadConfigSnapshot {
         })
     }
 
+    /// Ordered runtime and permission-profile roots, matching the turn's context projection.
+    pub fn effective_workspace_roots(&self) -> Vec<PathUri> {
+        let [environment] = self.environment_selections() else {
+            return Vec::new();
+        };
+        let mut roots = environment.workspace_roots.clone();
+        for root in &self.profile_workspace_roots {
+            let root = root.as_uri();
+            if !roots
+                .iter()
+                .any(|existing| existing.to_string() == root.to_string())
+            {
+                roots.push(root.clone());
+            }
+        }
+        roots
+    }
+
     pub fn sandbox_policy(&self) -> SandboxPolicy {
         if let [environment] = self.environment_selections()
             && environment.environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID
@@ -850,6 +868,30 @@ impl CodexThread {
     ) -> CodexResult<StartIfIdleSubmission> {
         self.recover_turn(request, /*expected_previous_turn_id*/ None)
             .await
+    }
+
+    /// Continue the latest interrupted or unfinished own turn without adding a user prompt.
+    ///
+    /// Core validates durable history and original settings in the ordered submission loop.
+    /// Completed work and calls with unknown outcomes are not replayed.
+    pub async fn continue_turn(&self) -> CodexResult<StartIfIdleSubmission> {
+        self.ensure_execution_capacity_for_turn_start(self.session.services.agent_control.as_ref())
+            .await?;
+        match self.io.submit_continue_turn().await? {
+            TurnInputSubmission::Started {
+                turn_id,
+                root_turn_id,
+            } => Ok(StartIfIdleSubmission::Started {
+                turn_id,
+                root_turn_id,
+            }),
+            TurnInputSubmission::NotSubmitted { reason } => {
+                Ok(StartIfIdleSubmission::NotSubmitted { reason })
+            }
+            TurnInputSubmission::Steered { .. } | TurnInputSubmission::Accepted => {
+                unreachable!("explicit continuation can only start or decline a turn")
+            }
+        }
     }
 
     /// Recovers only if the original turn is still current and the runtime remains idle.
