@@ -1030,6 +1030,20 @@ impl TurnContext {
         }
     }
 
+    pub(super) fn recovery_workspace_roots(&self) -> Vec<PathUri> {
+        if self
+            .initial_environments
+            .single_local_environment()
+            .is_some()
+        {
+            self.config.effective_workspace_roots()
+        } else {
+            self.initial_environments
+                .default_workspace_root_uris()
+                .to_vec()
+        }
+    }
+
     pub(super) fn context_item_with_mode(
         &self,
         collaboration_mode: Option<CollaborationMode>,
@@ -1041,15 +1055,16 @@ impl TurnContext {
             recovery_start_options: Some(TurnRecoveryStartOptions {
                 final_output_json_schema: self.final_output_json_schema.clone(),
                 personality: self.personality(),
-                workspace_roots: Some(
-                    self.initial_environments
-                        .primary_workspace_root_uris()
-                        .to_vec(),
-                ),
+                workspace_roots: Some(self.recovery_workspace_roots()),
                 service_tier: self.initial_settings.service_tier.clone(),
                 parent_turn_id: self.turn_metadata_state.parent_turn_id(),
                 configured_reasoning_summary: self.initial_settings.selected().reasoning_summary,
                 reasoning_summary: Some(self.reasoning_summary()),
+                cleared_interrupt_message_ids: self
+                    .extension_data
+                    .get::<super::turn_continuation::ClearedInterrupts>()
+                    .map(|cleared| cleared.0.clone())
+                    .unwrap_or_default(),
             }),
             root_turn_id: self.turn_metadata_state.root_turn_id(),
             direct_only_tool_namespaces: self
