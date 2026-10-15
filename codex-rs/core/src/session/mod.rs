@@ -1464,6 +1464,7 @@ impl SessionIo {
         start_options: TurnStartOptions,
         trace: Option<W3cTraceContext>,
         turn_id: String,
+        expected_previous_turn_id: Option<String>,
         turn_extension_init: Option<ExtensionDataInit>,
     ) -> CodexResult<TurnInputSubmission> {
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -1472,6 +1473,7 @@ impl SessionIo {
             op: Op::RecoverTurn {
                 thread_settings,
                 start_options,
+                expected_previous_turn_id,
                 reply: reply_tx,
             }
             .into(),
@@ -4162,16 +4164,13 @@ impl Session {
         model_info: &ModelInfo,
         items: &[ResponseItem],
     ) {
-        self.record_annotated_conversation_items(
-            turn_context,
-            model_info,
-            items
-                .iter()
-                .cloned()
-                .map(ResponseItemEnvelope::new)
-                .collect(),
-        )
-        .await;
+        if let Err(error) = self
+            .record_durable_context_items(turn_context, model_info, items.to_vec(), None)
+            .await
+        {
+            self.quarantine_history(format!("conversation publication failed: {error}"));
+            error!("failed to publish conversation items: {error}");
+        }
     }
 
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = items.len()))]

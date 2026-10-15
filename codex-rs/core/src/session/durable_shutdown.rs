@@ -30,6 +30,7 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct DurableShutdown {
     phase: Phase,
+    may_wake_root: bool,
 }
 
 impl DurableShutdown {
@@ -47,7 +48,7 @@ impl DurableShutdown {
                 .services
                 .unified_exec_manager
                 .begin_durable_shutdown();
-            handlers::stop_session_execution(session).await;
+            self.may_wake_root = handlers::stop_session_execution(session).await;
             self.phase = Phase::ExecutionStopped;
         }
         if matches!(self.phase, Phase::ExecutionStopped) {
@@ -99,7 +100,7 @@ impl DurableShutdown {
             self.phase = Phase::RuntimeStopped;
         }
         if matches!(self.phase, Phase::RuntimeStopped) {
-            handlers::persist_completion_mailbox_before_shutdown(session)
+            handlers::persist_completion_mailbox_before_shutdown(session, self.may_wake_root)
                 .await
                 .map_err(|error| {
                     CodexErr::Fatal(format!(

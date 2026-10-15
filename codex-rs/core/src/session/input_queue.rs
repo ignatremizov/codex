@@ -587,6 +587,24 @@ impl InputQueue {
         mailbox.pending_mails.drain(..).collect()
     }
 
+    pub(super) async fn drain_terminal_results(&self) -> Vec<crate::PendingAgentMessage> {
+        let mut mailbox = self.mailbox.lock().await;
+        self.read_mailbox(&mut mailbox.pending_mails);
+        let pending = &mut mailbox.pending_mails;
+        let mut results = Vec::new();
+        for _ in 0..pending.len() {
+            let Some(mail) = pending.pop_front() else {
+                break;
+            };
+            if mail.communication.is_terminal_result() {
+                results.push(mail.communication);
+            } else {
+                pending.push_back(mail);
+            }
+        }
+        results
+    }
+
     pub(crate) async fn pending_wake_options(&self) -> Option<TurnStartOptions> {
         let mut mailbox = self.mailbox.lock().await;
         self.read_mailbox(&mut mailbox.pending_mails);
