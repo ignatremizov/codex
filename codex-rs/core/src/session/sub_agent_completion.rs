@@ -168,8 +168,9 @@ impl Session {
         })?
     }
 
-    pub(super) async fn drain_completion_mailbox(self: &Arc<Self>) -> CodexResult<()> {
+    pub(super) async fn drain_completion_mailbox(self: &Arc<Self>) -> CodexResult<bool> {
         let turn = self.new_history_only_turn().await;
+        let mut drained = false;
         loop {
             let changed = self.input_queue.completion_commit_changed.notified();
             tokio::pin!(changed);
@@ -182,9 +183,10 @@ impl Session {
             for communication in drain.communications {
                 self.consume_completion_context(&communication, turn.model_info())
                     .await?;
+                drained = true;
             }
             if !drain.has_committing {
-                return Ok(());
+                return Ok(drained);
             }
             changed.await;
         }

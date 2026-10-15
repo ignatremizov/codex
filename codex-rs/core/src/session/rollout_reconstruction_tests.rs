@@ -1,4 +1,5 @@
 use super::*;
+use codex_protocol_test_support::ContentItemTestExt;
 
 use super::tests::build_world_state_from_turn_context;
 use super::tests::make_session_and_context;
@@ -857,6 +858,7 @@ fn rollout_context(turn_context: &TurnContext, model: &str) -> TurnContextItem {
         root_turn_id: None,
         direct_only_tool_namespaces: None,
         disabled_plugin_ids: None,
+        recovery_start_options: None,
         #[allow(deprecated)]
         cwd: turn_context.cwd.clone(),
         approval_policy: turn_context.approval_policy(),

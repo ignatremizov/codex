@@ -10,6 +10,7 @@ use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
+use crate::session::turn_continuation::recovery_mode_matches;
 use crate::tools::router::ToolRouter;
 use codex_extension_api::ExtensionData;
 use codex_features::Feature;
@@ -145,6 +146,34 @@ impl StepContext {
                 .map(|_| self.settings.effective_collaboration_mode()),
         );
         item.realtime_active = Some(self.realtime.active);
+        if item.model != self.settings.model_info.slug
+            || !recovery_mode_matches(
+                item.collaboration_mode.as_ref(),
+                &self.settings.effective_collaboration_mode(),
+            )
+            || item.effort.as_ref() != self.settings.reasoning_effort()
+            || self.turn.personality() != self.settings.personality()
+            || item.approval_policy != self.settings.approval_policy()
+            || item.approvals_reviewer != Some(self.settings.approvals_reviewer())
+            || self.environments.all_selections() != self.turn.initial_environments.all_selections()
+            || !self
+                .environments
+                .turn_environments()
+                .map(|environment| (&environment.selection, environment.config_origin))
+                .eq(self
+                    .turn
+                    .initial_environments
+                    .turn_environments()
+                    .map(|environment| (&environment.selection, environment.config_origin)))
+        {
+            // Legacy context fields still describe the frozen turn, not every live step
+            // setting. Do not certify exact automatic recovery from a mixed snapshot.
+            item.recovery_start_options = None;
+        } else if let Some(recovery) = &mut item.recovery_start_options {
+            recovery.service_tier = self.settings.service_tier.clone();
+            recovery.reasoning_summary = Some(self.settings.reasoning_summary);
+            recovery.configured_reasoning_summary = self.settings.selected().reasoning_summary;
+        }
         item
     }
 
@@ -158,3 +187,7 @@ impl StepContext {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "step_context_recovery_tests.rs"]
+mod recovery_tests;

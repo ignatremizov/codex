@@ -2,6 +2,8 @@
 //! threads using ordinary resume/history semantics. Confirmed submissions are reconciled before
 //! unsent queues resume; uncertain submissions and old async completions remain quarantined.
 
+use super::local_daemon_fallback::LocalDaemonFallback;
+use super::local_daemon_fallback::RecoveredLocalTree;
 use super::*;
 use crate::app_server_session::ResumeModelSettings;
 use crate::app_server_session::is_server_shutting_down_error;
@@ -23,6 +25,7 @@ pub(super) struct ReconnectState {
     >,
     pub(super) offline: bool,
     pub(super) failed: bool,
+    pub(super) expected_daemon_restart: bool,
     pub(super) presentation: ReconnectPresentation,
     pub(super) seen_version_notice: Option<String>,
     pub(super) cloud_resume: Option<super::resume_preparation::CloudResume>,
@@ -30,9 +33,10 @@ pub(super) struct ReconnectState {
 
 pub(super) struct Reconnected {
     pub(super) session: AppServerSession,
-    bootstrap: AppServerBootstrap,
-    thread: Option<AppServerStartedThread>,
-    archived_thread: Option<ThreadId>,
+    pub(super) bootstrap: AppServerBootstrap,
+    pub(super) thread: Option<AppServerStartedThread>,
+    pub(super) local_recovery: Option<RecoveredLocalTree>,
+    pub(super) archived_thread: Option<ThreadId>,
 }
 
 #[expect(
@@ -48,6 +52,7 @@ pub(super) async fn reconnect(
     remote_cwd: Option<PathBuf>,
     task_tools: ThreadToolTransport,
     presentation: ReconnectPresentation,
+    fallback: Option<LocalDaemonFallback>,
 ) -> Result<Reconnected> {
     if matches!(target, AppServerTarget::Cloud) {
         color_eyre::eyre::bail!("Reopen Codex to reconnect the cloud backend.");
@@ -75,6 +80,22 @@ pub(super) async fn reconnect(
     // Track only the stage. Transport errors can contain endpoint credentials.
     let mut stage = "connecting to the server";
     for delay in [0, 1, 2, 4].into_iter().chain(std::iter::repeat(/*elt*/ 8)) {
+        if matches!(
+            target,
+            AppServerTarget::LocalDaemon {
+                endpoint: crate::RemoteAppServerEndpoint::UnixSocket { .. },
+                ..
+            }
+        ) && let Some(fallback) = &fallback
+            && let Some(thread_id) = thread_id
+            && fallback.peer.has_exited().unwrap_or(false)
+        {
+            // An unsuccessful cold resume is not retried: it may have acquired ownership
+            // before history hydration failed. Never turn it into a second live admission.
+            return fallback
+                .recover(backend_id, &local_settings, thread_id, deadline)
+                .await;
+        }
         let attempt = async {
             tokio::time::sleep(Duration::from_secs(delay)).await;
             stage = "connecting to the server";
@@ -145,6 +166,7 @@ pub(super) async fn reconnect(
                 bootstrap,
                 thread,
                 archived_thread,
+                local_recovery: None,
             })
         };
         let result = tokio::time::timeout_at(deadline, attempt).await;
@@ -493,7 +515,35 @@ impl App {
             bootstrap,
             thread,
             archived_thread,
+            mut local_recovery,
         } = connected;
+        let reconnecting = session.backend_id();
+        let recovered_locally = local_recovery.is_some();
+        if let Some(recovery) = &local_recovery {
+            self.state_db = Some(recovery.state_db.clone());
+            self.app_server_target = AppServerTarget::Embedded;
+            self.primary_thread_id = Some(recovery.plan.root_thread_id());
+            self.reconnect.presentation = ReconnectPresentation::Conversation;
+            let registry = &self.backend_registry;
+            let belongs_to_dead_backend =
+                |id| registry.owner(id).is_none_or(|owner| owner == reconnecting);
+            self.threads
+                .agent_navigation
+                .clear_runtime_state(belongs_to_dead_backend);
+            // A cold resume reconstructs authorization from the launch context and
+            // durable thread state. Unconfirmed profile writes and cached runtime
+            // overrides belong to the dead server, not the new writer.
+            self.threads
+                .pending_server_profiles
+                .retain(|id, _| !belongs_to_dead_backend(*id));
+            self.threads
+                .overview
+                .requested_permission_profiles
+                .retain(|id, _| !belongs_to_dead_backend(*id));
+            self.runtime_approval_policy_override = None;
+            self.runtime_approvals_reviewer_override = None;
+            self.runtime_permission_profile_override = None;
+        }
         session.model_provider_override = self.harness_overrides.model_provider.clone();
         let selected = self.overview_selected_thread_id();
         let displayed = self.reconnect_thread_id();
@@ -510,6 +560,10 @@ impl App {
         }
         if let Some(input) = input.as_mut() {
             input.reconnect_pending = true;
+            if recovered_locally {
+                input.questions = None;
+                input.pending_thread_settings = None;
+            }
         }
         self.save_active_thread_state().await;
         self.rotate_event_receiver(app_event_rx);
@@ -557,7 +611,9 @@ impl App {
         self.last_subagent_backfill_attempt = None;
         self.rate_limit_refresh_state.invalidate_recovery();
         session.worktree_source_config_builder = app_server.worktree_source_config_builder.clone();
-        session.inherit_task_tool_capabilities(app_server);
+        if !recovered_locally {
+            session.inherit_task_tool_capabilities(app_server);
+        }
         *app_server = session;
         #[cfg(any(target_os = "windows", test))]
         let interrupted_windows_setup = self.windows_sandbox.pending_setup.take().is_some();
@@ -585,12 +641,17 @@ impl App {
                 .for_backend(app_server.backend_id(), &mut self.provider_writes)
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
-        let interrupted_overview_owner =
-            self.agents_overview.active_refresh.map(|(_, owner)| owner);
+        // Overview results also target the old event receiver, even if the request ran on
+        // another backend. Restart that refresh on the new receiver after reconnecting.
+        let interrupted_overview_owner = self
+            .agents_overview
+            .active_refresh
+            .map(|(_, owner)| owner)
+            .filter(|&owner| owner != reconnecting);
+        drop(self.cancel_agents_overview_refresh(reconnecting));
         if let Some(owner) = interrupted_overview_owner {
-            self.cancel_agents_overview_refresh(owner);
+            drop(self.cancel_agents_overview_refresh(owner));
         }
-        let reconnecting = app_server.backend_id();
         self.threads.forget_parked_stores(reconnecting);
         let registry = &self.backend_registry;
         self.threads
@@ -656,6 +717,11 @@ impl App {
         for (thread, input) in &mut self.agents_overview.input_states {
             if registry.owner(*thread) == Some(reconnecting) {
                 input.reconnect_pending = true;
+                if recovered_locally {
+                    input.recovered_queue = true;
+                    input.questions = None;
+                    input.pending_thread_settings = None;
+                }
             }
         }
         self.pending_startup_thread_start = matches!(
@@ -690,12 +756,43 @@ impl App {
             if let Some(session) = &mut store.session {
                 session.read_only_history = true;
             }
-            store.retain_notifications();
+            if recovered_locally {
+                // Cached live events cannot revive dead approvals, process handles or turns.
+                // Threads outside the recovered owning tree remain replay-only.
+                let mut turns = std::mem::take(&mut store.turns);
+                for turn in &mut turns {
+                    if turn.status == TurnStatus::InProgress {
+                        turn.status = TurnStatus::Interrupted;
+                    }
+                }
+                let saved_input = store.input_state.take();
+                let saved_session = store.session.take();
+                let complete = store.turn_history_complete;
+                store = ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY);
+                store.session = saved_session;
+                store.set_turns(turns);
+                store.turn_history_complete = complete;
+                store.input_state = saved_input;
+            } else {
+                store.retain_notifications();
+            }
             if let Some(input) = store.input_state.as_mut() {
                 input.reconnect_pending = true;
+                if recovered_locally {
+                    input.recovered_queue = true;
+                    input.questions = None;
+                    input.pending_thread_settings = None;
+                }
             }
             *replacement.store.lock().await = store;
             *channel = replacement;
+        }
+        if let Some(recovery) = &mut local_recovery {
+            self.adopt_recovered_background_threads(
+                reconnecting,
+                std::mem::take(&mut recovery.background_threads),
+            )
+            .await;
         }
         if let Some(id) = self.current_displayed_thread_id()
             && let Some(mut input) = input.clone()
@@ -708,7 +805,8 @@ impl App {
             if started.is_subagent {
                 self.threads.agent_navigation.mark_subagent(id);
             }
-            if pending_displayed_profile.is_none()
+            if !recovered_locally
+                && pending_displayed_profile.is_none()
                 && let Some(channel) = self.threads.thread_event_channels.get(&id)
                 && let Some(cached) = channel.store.lock().await.session.as_ref()
             {
@@ -847,7 +945,6 @@ impl App {
             self.refresh_agents_overview_threads(app_server);
         }
         if let Some(owner) = interrupted_overview_owner
-            && owner != app_server.backend_id()
             && let Some(handle) = self.backend_registry.request_handle(owner)
         {
             self.start_agents_overview_refresh_for_backend(owner, handle);
@@ -855,6 +952,26 @@ impl App {
         self.chat_widget.forget_inherited_quota_provider();
         self.chat_widget.statusline_disconnected = false;
         self.chat_widget.refresh_status_line();
+        self.reconnect.expected_daemon_restart = false;
+        let mut resume_unsent_queue = !recovered_locally;
+        if let Some(recovery) = local_recovery {
+            let outcome = self
+                .continue_recovered_local_tree(app_server, recovery.plan)
+                .await;
+            // Continuation is admitted before its TurnStarted notification is rendered. Do not
+            // start a queued follow-up until that turn completes; an idle restored thread can
+            // resume known-unsent input now. Existing recovery holds and uncertain receipts
+            // remain owned by the chat widget.
+            resume_unsent_queue = outcome.is_some_and(|outcome| {
+                displayed.is_some_and(|id| {
+                    !outcome.resumed_turns.contains(&id)
+                        && !outcome
+                            .paused_threads
+                            .iter()
+                            .any(|(paused_id, _)| *paused_id == id)
+                })
+            });
+        }
         self.chat_widget.update_account_state(
             bootstrap.status_account_display,
             bootstrap.plan_type,
@@ -870,7 +987,7 @@ impl App {
             );
         }
         self.feedback_audience = bootstrap.feedback_audience;
-        if displayed.is_some_and(|id| !self.thread_unavailable(id)) {
+        if resume_unsent_queue && displayed.is_some_and(|id| !self.thread_unavailable(id)) {
             self.chat_widget.maybe_send_next_queued_input();
         }
         let connected_notice_key = crate::status::remote_connection::server_version_notice_key(

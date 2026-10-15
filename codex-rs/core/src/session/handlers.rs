@@ -537,7 +537,7 @@ pub async fn set_thread_memory_mode(sess: &Arc<Session>, sub_id: String, mode: T
 }
 
 pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
-    stop_session_execution(sess).await;
+    let may_wake_root = stop_session_execution(sess).await;
     // The legacy path still drains already accepted shell and completion producers.
     // It does not promise the durable path's authoritative process-exit acknowledgement.
     sess.services
@@ -564,7 +564,16 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         warn!("failed to shutdown code mode session: {err}");
     }
     shutdown_session_services(sess).await;
-    if let Err(error) = persist_completion_mailbox_before_shutdown(sess).await {
+    if let Err(error) = persist_completion_mailbox_before_shutdown(sess, may_wake_root).await {
+        let runtime = &sess.services.local_agent_runtime;
+        if runtime.suspension_root().is_some() {
+            runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
+                "tree_suspension",
+                "persist_child_result",
+                Some(sess.thread_id),
+                "completion_history_unavailable",
+            ));
+        }
         sess.quarantine_history(format!("completion shutdown drain failed: {error}"));
         sess.close_history_publication().await;
     }
@@ -572,13 +581,14 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     emit_thread_stop_lifecycle(sess).await;
 }
 
-pub(super) async fn stop_session_execution(sess: &Arc<Session>) {
+pub(super) async fn stop_session_execution(sess: &Arc<Session>) -> bool {
     sess.approval_publications.close();
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.close();
     }
     let runtime = &sess.services.local_agent_runtime;
-    let wakes_root = runtime.suspension_root() == Some(sess.thread_id)
+    // Aborting a task can change its status. Capture the user's wake policy first.
+    let may_wake_root = runtime.suspension_root() == Some(sess.thread_id)
         && (sess.has_outstanding_durable_sleep() || sess.should_wake_on_agent_messages().await);
     let startup_prewarm = {
         let mut state = sess.state.lock().await;
@@ -630,69 +640,18 @@ pub(super) async fn stop_session_execution(sess: &Arc<Session>) {
         sess.record_annotated_conversation_items(&context, context.model_info(), injected)
             .await;
     }
-    // A draining host can reject an idle root's wake and then shut down normally.
-    // Evicted workers must keep their mailbox for reload.
-    if runtime.suspension_root().is_some()
-        || sess
-            .input_queue
-            .has_mailbox_items_matching(|mail| {
-                mail.recipient.is_root()
-                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
-            })
-            .await
-    {
-        let pending: Vec<_> = sess
-            .input_queue
-            .drain_mailbox()
-            .await
-            .into_iter()
-            .map(|mail| mail.communication)
-            .filter(crate::PendingAgentMessage::awaits_result_write)
-            .collect();
-        if !pending.is_empty() && sess.live_thread().is_some() {
-            let turn_id = {
-                let state = sess.state.lock().await;
-                state.last_started_turn_id.clone().or_else(|| {
-                    state
-                        .turn_attribution
-                        .as_ref()
-                        .map(|turn| turn.turn_id.clone())
-                })
-            };
-            if wakes_root {
-                if let Some(turn_id) = turn_id.as_ref() {
-                    runtime.record_root_wake_after(turn_id.clone());
-                } else {
-                    runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
-                        "tree_suspension",
-                        "record_root_wake",
-                        Some(sess.thread_id),
-                        "missing_previous_turn",
-                    ));
-                }
-            }
-            let context = sess
-                .new_turn_with_default_settings(
-                    turn_id.unwrap_or_else(super::new_submission_id),
-                    Default::default(),
-                )
-                .await;
-            for result in pending {
-                sess.record_inter_agent_communication(&context, context.model_info(), result)
-                    .await;
-            }
-        }
-    }
     super::async_compaction::shutdown(sess).await;
     let shell_snapshot_prewarm = sess.state.lock().await.shell_snapshot_prewarm.take();
     if let Some(shell_snapshot_prewarm) = shell_snapshot_prewarm {
         shell_snapshot_prewarm.abort();
         let _ = shell_snapshot_prewarm.await;
     }
+    may_wake_root
 }
 
 pub(super) async fn persist_completion_mailbox_before_shutdown(
     sess: &Arc<Session>,
+    may_wake_root: bool,
 ) -> CodexResult<()> {
     sess.drain_observed_communications().await;
     sess.submission_admission.drain_accepted_completions().await;
@@ -704,9 +663,68 @@ pub(super) async fn persist_completion_mailbox_before_shutdown(
     let writes = &sess.services.unified_exec_manager.startup_publications;
     writes.close();
     writes.wait().await;
+    let runtime = &sess.services.local_agent_runtime;
+    let suspending = runtime.suspension_root().is_some();
+    if suspending && sess.submission_admission.requires_reload() {
+        return Err(CodexErr::Fatal(
+            "cannot hand off completion history before canonical reload".to_string(),
+        ));
+    }
     if !sess.submission_admission.requires_reload() {
         sess.check_history_publication()?;
-        sess.drain_completion_mailbox().await?;
+        let mut pending = Vec::new();
+        let mut previous_turn = None;
+        let draining_root_mail = sess
+            .input_queue
+            .has_mailbox_items_matching(|mail| {
+                mail.recipient.is_root()
+                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
+                    && mail.awaits_result_write()
+            })
+            .await;
+        if (suspending || draining_root_mail) && sess.live_thread().is_some() {
+            pending = sess.input_queue.drain_shutdown_results().await;
+            if may_wake_root || !pending.is_empty() {
+                let state = sess.state.lock().await;
+                previous_turn = state.last_started_turn_id.clone().or_else(|| {
+                    state
+                        .turn_attribution
+                        .as_ref()
+                        .map(|turn| turn.turn_id.clone())
+                });
+            }
+        }
+        let has_native_results = !pending.is_empty();
+        if has_native_results {
+            let context = sess
+                .new_turn_with_default_settings(
+                    previous_turn
+                        .clone()
+                        .unwrap_or_else(super::new_submission_id),
+                    Default::default(),
+                )
+                .await;
+            for result in pending {
+                sess.record_inter_agent_communication(&context, context.model_info(), result)
+                    .await;
+            }
+        }
+        let has_canonical_results = sess.drain_completion_mailbox().await?;
+        if may_wake_root
+            && sess.live_thread().is_some()
+            && (has_native_results || has_canonical_results)
+        {
+            if let Some(turn_id) = previous_turn {
+                runtime.record_root_wake_after(turn_id);
+            } else {
+                runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
+                    "tree_suspension",
+                    "record_root_wake",
+                    Some(sess.thread_id),
+                    "missing_previous_turn",
+                ));
+            }
+        }
     }
     sess.close_history_publication().await;
     Ok(())
@@ -1123,6 +1141,7 @@ pub(super) async fn submission_loop(
                 Op::RecoverTurn {
                     thread_settings,
                     start_options,
+                    expected_previous_turn_id,
                     reply,
                 } => {
                     let result = turn_input::handle_recovery(
@@ -1133,6 +1152,7 @@ pub(super) async fn submission_loop(
                         },
                         start_options,
                         sub.id.clone(),
+                        expected_previous_turn_id,
                     )
                     .await;
                     let _ = reply.send(result);
