@@ -154,13 +154,21 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         .collect::<Vec<_>>();
     assert_eq!(
         turn_completions.len(),
-        1,
-        "the unrelated child completion should not reach the primary subscription: {stderr}"
+        2,
+        "the parent's viewer should observe its child completing before the parent: {stderr}"
     );
 
-    let [primary_completion] = turn_completions.as_slice() else {
+    let [child_completion, primary_completion] = turn_completions.as_slice() else {
         unreachable!("checked turn/completed count")
     };
+    assert_eq!(
+        lines[*child_completion + 1..*primary_completion]
+            .iter()
+            .filter(|line| line.contains("app-server typed request"))
+            .count(),
+        0,
+        "exec must not request the child's history: {stderr}"
+    );
     assert_eq!(
         lines[*primary_completion + 1..]
             .iter()
