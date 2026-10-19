@@ -50,7 +50,6 @@ use crate::transport::start_websocket_acceptor;
 use codex_analytics::AppServerRpcTransport;
 use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::JSONRPCMessage;
-use codex_app_server_protocol::MESSAGE_BOARD_CLIENT_NAME;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::TextPosition as AppTextPosition;
 use codex_app_server_protocol::TextRange as AppTextRange;
@@ -1411,22 +1410,11 @@ pub async fn run_main_with_transport_options(
                     created = thread_created_rx.recv(), if listen_for_threads && !ready_to_exit => {
                         match created {
                             Ok(thread_id) => {
-                                let mut subscriber_ids = Vec::new();
-                                for (connection_id, connection_state) in &connections {
-                                    // The board only injects mail. Subscribing it keeps idle children loaded.
-                                    if connection_state
-                                        .session
-                                        .app_server_client_name()
-                                        .is_some_and(|name| name != MESSAGE_BOARD_CLIENT_NAME)
-                                    {
-                                        subscriber_ids.push(*connection_id);
-                                    }
-                                }
                                 let processor = Arc::clone(&processor);
                                 // Attachment can wait on snapshot locks; keep force shutdown responsive.
                                 thread_listener_tasks.spawn(async move {
                                     processor
-                                        .try_attach_thread_listener(thread_id, subscriber_ids)
+                                        .try_attach_created_thread_listener(thread_id)
                                         .await;
                                 });
                             }
