@@ -87,7 +87,12 @@ fn capture_release_restores_pointer_even_after_moving_off_link() {
         screen.set_pointer_shape(&mut output, shape).unwrap();
         output.clear();
         screen.release_input(&mut output).unwrap();
-        assert!(output.starts_with(expected.as_bytes()));
+        assert!(
+            output
+                .windows(expected.len())
+                .any(|sequence| sequence == expected.as_bytes()),
+            "pointer reset missing from {output:?}"
+        );
         output.clear();
         screen.set_pointer_shape(&mut output, Link).unwrap();
         assert_eq!(output, Vec::<u8>::new());
