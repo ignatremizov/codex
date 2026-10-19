@@ -53,7 +53,10 @@ type PendingInterruptQueue = Vec<(String, ConnectionRequestId)>;
 // The unload that inserts an entry owns its removal. Dropping the sender wakes deferred
 // listener attachment only after that unload finishes cleanup.
 pub(crate) type PendingThreadUnloads = Arc<Mutex<HashMap<ThreadId, watch::Sender<()>>>>;
+
+mod terminal_waits;
 mod transcript_delivery;
+pub(crate) use terminal_waits::ActiveTerminalWaits;
 pub(crate) use transcript_delivery::TranscriptResumePause;
 #[cfg(test)]
 #[path = "thread_state/transcript_tests.rs"]
@@ -166,6 +169,7 @@ pub(crate) struct ThreadState {
     current_turn_history: ThreadHistoryBuilder,
     history_mode: ThreadHistoryMode,
     evict_superseded_agent_text: bool,
+    pub(crate) terminal_waits: ActiveTerminalWaits,
     listener_thread: Option<Weak<CodexThread>>,
     watch_registration: WatchRegistration,
 }
@@ -179,7 +183,11 @@ impl ThreadState {
 
     pub(crate) fn reset_after_rollback(&mut self) {
         self.current_turn_history.reset();
-        self.turn_summary = TurnSummary::default();
+        self.terminal_waits = ActiveTerminalWaits::default();
+        self.last_started_turn_id = None;
+        self.forwarded_turn_id = None;
+        self.turn_summaries.clear();
+        self.command_start_times.clear();
         self.last_terminal_turn_id = None;
     }
 
@@ -207,6 +215,9 @@ impl ThreadState {
         thread_settings_baseline: Option<ThreadSettings>,
         history_mode: ThreadHistoryMode,
     ) -> (mpsc::UnboundedReceiver<ThreadListenerCommand>, u64) {
+        if !self.listener_matches(conversation) {
+            self.terminal_waits = ActiveTerminalWaits::default();
+        }
         if let Some(previous) = self.cancel_tx.replace(cancel_tx) {
             let _ = previous.send(());
         }
@@ -238,6 +249,7 @@ impl ThreadState {
         self.forwarded_turn_id = None;
         self.turn_summaries.clear();
         self.command_start_times.clear();
+        self.terminal_waits = ActiveTerminalWaits::default();
         self.listener_thread = None;
         self.watch_registration = WatchRegistration::default();
     }
@@ -325,6 +337,7 @@ impl ThreadState {
         event_turn_id: &str,
         event: &EventMsg,
     ) -> ThreadHistoryChangeSet {
+        self.terminal_waits.observe(event_turn_id, event);
         if let EventMsg::TurnStarted(payload) = event {
             self.note_turn_started(event_turn_id, payload.started_at);
             self.forwarded_turn_id =
