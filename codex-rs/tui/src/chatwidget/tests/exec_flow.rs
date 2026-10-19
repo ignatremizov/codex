@@ -95,6 +95,8 @@ async fn replayed_background_terminals_belong_to_the_displayed_thread() {
         .collect::<Vec<_>>()
         .join("\n");
     insta::assert_snapshot!(history, @r"
+    • Running sleep 100
+
     /ps
 
     Background terminals
