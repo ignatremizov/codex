@@ -184,7 +184,6 @@ fn empty_tui_table_uses_config_defaults() {
             show_server_version_notice: true,
             question_esc_back: true,
             fullscreen_transcript: true,
-            collapse_turn_details: true,
             show_compact_summary: true,
             alternate_screen: AltScreenMode::Auto,
             status_line_use_colors: true,
