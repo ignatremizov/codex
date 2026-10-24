@@ -1,10 +1,20 @@
 //! Retain live wait identities across bounded event eviction and widget reconstruction.
 
+use super::ThreadBufferedEvent;
 use super::ThreadEventStore;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::TerminalWait;
 
 impl ThreadEventStore {
+    /// Rebuild wait presentation from the current identities after replay or a history refresh.
+    pub(super) fn active_wait_events(&self) -> impl Iterator<Item = ThreadBufferedEvent> + '_ {
+        self.terminal_waits.values().cloned().map(|wait| {
+            ThreadBufferedEvent::Notification(Box::new(ServerNotification::TerminalInteraction(
+                wait,
+            )))
+        })
+    }
+
     pub(super) fn track_terminal_wait(&mut self, notification: &ServerNotification) {
         let ServerNotification::TerminalInteraction(wait) = notification else {
             return;

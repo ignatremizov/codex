@@ -150,6 +150,7 @@ pub(super) struct ThreadEventStore {
     /// Output received since deactivation can change the transcript rebuilt on replay.
     pub(super) replay_may_have_output: bool,
     pub(super) buffered_agent_message_delta_bytes: usize,
+    pub(super) buffered_notification_bytes: usize,
     delegated_turns: VecDeque<String>,
     recap_progress: recap::RecapProgress,
 }
@@ -166,7 +167,7 @@ impl ThreadEventStore {
             } = &mut notification.item.payload
         {
             // Refreshed turns contain the text; retain only the live question state.
-            text.clear();
+            *text = String::new();
             return true;
         }
         match event {
@@ -214,6 +215,7 @@ impl ThreadEventStore {
             capacity,
             replay_may_have_output: false,
             buffered_agent_message_delta_bytes: 0,
+            buffered_notification_bytes: 0,
             delegated_turns: VecDeque::new(),
             recap_progress: recap::RecapProgress::default(),
         }
@@ -240,14 +242,29 @@ impl ThreadEventStore {
         self.rebase_buffer(Self::event_survives_session_refresh);
     }
 
-    pub(super) fn rebase_buffer(&mut self, keep: impl FnMut(&mut ThreadBufferedEvent) -> bool) {
+    pub(super) fn rebase_buffer(&mut self, mut keep: impl FnMut(&mut ThreadBufferedEvent) -> bool) {
         self.buffer_truncated = false;
         let tail = self
             .attachment_prefix
             .take()
             .map(|prefix| self.buffer.split_off(prefix.min(self.buffer.len())));
-        self.buffer.retain_mut(keep);
-        self.buffered_agent_message_delta_bytes = 0;
+        let mut notification_bytes = 0;
+        let mut agent_delta_bytes = 0;
+        self.buffer.retain_mut(|event| {
+            if !keep(event) {
+                return false;
+            }
+            if let ThreadBufferedEvent::Notification(notification) = event {
+                notification_bytes +=
+                    super::thread_event_buffer::replay_payload_bytes(notification.as_ref());
+                if let ServerNotification::AgentMessageDelta(delta) = notification.as_ref() {
+                    agent_delta_bytes += delta.delta.len();
+                }
+            }
+            true
+        });
+        self.buffered_agent_message_delta_bytes = agent_delta_bytes;
+        self.buffered_notification_bytes = notification_bytes;
         if let Some(tail) = tail {
             // Status broadcasts can predate the subscription. Only replay the latest
             // status against the snapshot, even if we missed the newer TurnStarted.
@@ -577,13 +594,7 @@ impl ThreadEventStore {
         }
         // Restore only waits still active at this snapshot boundary, even if their start was
         // evicted from the bounded buffer. Historical start/finish pairs remain presentation-only.
-        snapshot
-            .events
-            .extend(self.terminal_waits.values().cloned().map(|wait| {
-                ThreadBufferedEvent::Notification(Box::new(
-                    ServerNotification::TerminalInteraction(wait),
-                ))
-            }));
+        snapshot.events.extend(self.active_wait_events());
         // A live app-server turn snapshot can already include these transient items. Keep the
         // original buffer for later disk-only refreshes, but render each item only once.
         let hydrated_mirror_ids = {

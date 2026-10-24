@@ -2221,6 +2221,7 @@ impl App {
             store.set_session(session.clone(), turns.clone());
             store.rebase_buffer(keep);
             snapshot.active_reasoning_item = store.active_reasoning_item.clone();
+            snapshot.events.extend(store.active_wait_events());
         }
         snapshot.session = Some(session);
         snapshot.turns = turns;
