@@ -111,6 +111,10 @@ async fn guardian_history_survives_restart_and_user_fork(
                 .features
                 .enable(Feature::SendMessageToUserAsync)
                 .expect("enable async messaging");
+            config
+                .features
+                .enable(Feature::InstantInterrupt)
+                .expect("let the reply interrupt the held model response");
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
         });
@@ -199,7 +203,12 @@ async fn guardian_history_survives_restart_and_user_fork(
     )
     .await
     .context("question turn continuation")?;
-    initial.submit_text_turn(reply).await?;
+    tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        initial.submit_text_turn(reply),
+    )
+    .await
+    .context("steered reply did not complete while the prior response was held")??;
     drop(hold_response);
     stream.shutdown().await;
     initial.codex.submit(Op::Compact).await?;
