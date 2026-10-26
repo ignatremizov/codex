@@ -679,16 +679,16 @@ impl App {
                     self.request_older_history_page(app_server, thread_id);
                 }
             }
-            AppEvent::OlderThreadHistoryLoaded { key, cursor, result } => {
+            AppEvent::OlderThreadHistoryLoaded { key, request, result } => {
                 if key.backend_id != app_server.backend_id() {
                     return Ok(AppRunControl::Continue);
                 }
                 let thread_id = key.thread_id;
                 if let Err(err) = self
-                    .handle_older_history_page(tui, app_server, thread_id, &cursor, result)
+                    .handle_older_history_page(tui, app_server, thread_id, &request, result)
                     .await
                 {
-                    app_server.cancel_older_history_page(thread_id, &cursor);
+                    app_server.cancel_older_history_page(thread_id, &request);
                     self.fail_older_history_page(tui, thread_id);
                     tracing::warn!(%thread_id, error = %err, "failed to load older transcript history");
                 }
@@ -1293,7 +1293,7 @@ impl App {
                     );
                     self.scrollback_has_older_history = app_server.has_older_history(id);
                     if self.transcript_view.history == TranscriptHistoryState::LoadingOlder
-                        && app_server.pending_older_history_cursor(id).is_none()
+                        && app_server.pending_older_history_request(id).is_none()
                     {
                         self.transcript_view.history = if self.scrollback_has_older_history {
                             TranscriptHistoryState::Partial

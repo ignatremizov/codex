@@ -6,15 +6,14 @@ use std::collections::HashSet;
 use super::view_history::HistoryOutput;
 use super::view_history::HistoryPrint;
 use super::*;
-use crate::app_server_session::HISTORY_ITEM_PAGE_LIMIT;
-use crate::app_server_session::thread_items_page_params;
+use crate::app_server_session::LoadedOlderHistoryPage;
+use crate::app_server_session::OlderHistoryPageContents;
+use crate::app_server_session::OlderHistoryPageRequest;
 use crate::exec_cell::OutputPreviewLineLimits;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::TranscriptCells;
 use crate::thread_transcript::thread_items_to_transcript_cells_with_preview_line_limits;
-use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::ThreadItemsListResponse;
 
 #[path = "history_completion.rs"]
 mod completion;
@@ -33,35 +32,52 @@ impl App {
         if self.resume_parked_history(app_server, thread_id) {
             return true;
         }
-        let Some(cursor) = app_server.begin_older_history_page(thread_id) else {
+        let Some(store) = self
+            .threads
+            .thread_event_channels
+            .get(&thread_id)
+            .map(|channel| Arc::clone(&channel.store))
+        else {
             return false;
         };
+        let Some(load) = app_server.begin_older_history_page(thread_id) else {
+            return false;
+        };
+        let request = load.request.clone();
         tracing::debug!(
             %thread_id,
-            %cursor,
+            cursor = %request.cursor,
             overlay = self.overlay.is_some(),
             "loading older transcript history page"
         );
         let key = app_server.backend_id().thread(thread_id);
-        let request_id = app_server.next_request_id();
-        let request_handle = app_server.request_handle();
         let app_event_tx = self.backend_completion_sender(key.backend_id);
         tokio::spawn(async move {
-            let result = request_handle
-                .request_typed::<ThreadItemsListResponse>(ClientRequest::ThreadItemsList {
-                    request_id,
-                    params: thread_items_page_params(
-                        thread_id,
-                        /*turn_id*/ None,
-                        Some(cursor.clone()),
-                        HISTORY_ITEM_PAGE_LIMIT,
-                    ),
-                })
-                .await
-                .map_err(|err| err.to_string());
+            // Only metadata is needed to associate the bounded item page with its turns.
+            // Never retain this store guard while waiting for server responses.
+            let turns = {
+                let store = store.lock().await;
+                store
+                    .turns
+                    .iter()
+                    .map(|turn| Turn {
+                        id: turn.id.clone(),
+                        client_turn_id: turn.client_turn_id.clone(),
+                        root_turn_id: turn.root_turn_id.clone(),
+                        items: Vec::new(),
+                        items_view: turn.items_view,
+                        status: turn.status.clone(),
+                        error: turn.error.clone(),
+                        started_at: turn.started_at,
+                        completed_at: turn.completed_at,
+                        duration_ms: turn.duration_ms,
+                    })
+                    .collect()
+            };
+            let result = load.fetch(turns).await.map_err(|err| err.to_string());
             app_event_tx.send(AppEvent::OlderThreadHistoryLoaded {
                 key,
-                cursor,
+                request,
                 result,
             });
         });
@@ -83,14 +99,14 @@ impl App {
     }
 
     fn resume_parked_history(&mut self, server: &mut AppServerSession, id: ThreadId) -> bool {
-        let Some((cursor, result)) = server.take_deferred_history_page(id) else {
+        let Some((request, result)) = server.take_deferred_history_page(id) else {
             return false;
         };
         let key = server.backend_id().thread(id);
         self.backend_completion_sender(key.backend_id)
             .send(AppEvent::OlderThreadHistoryLoaded {
                 key,
-                cursor,
+                request,
                 result,
             });
         true
@@ -101,10 +117,10 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
-        cursor: &str,
-        result: Result<ThreadItemsListResponse, String>,
+        request: &OlderHistoryPageRequest,
+        result: Result<LoadedOlderHistoryPage, String>,
     ) -> Result<()> {
-        if !app_server.is_older_history_page_pending(thread_id, cursor) {
+        if !app_server.is_older_history_page_pending(thread_id, request) {
             return Ok(());
         }
         let key = app_server.backend_id().thread(thread_id);
@@ -120,14 +136,14 @@ impl App {
             .get(key)
             .is_some_and(|view| view.parked.is_some());
         if replaying || waiting_side || retained {
-            app_server.defer_history_page(thread_id, result);
+            app_server.defer_history_page(thread_id, request, result);
             return Ok(());
         }
         if foreign
             || self.view_for_thread(thread_id).is_none()
             || (!parked && tui.is_owned_screen() && !self.scrollback_has_older_history)
         {
-            app_server.cancel_older_history_page(thread_id, cursor);
+            app_server.cancel_older_history_page(thread_id, request);
             return Ok(());
         }
         let page = result.map_err(|err| color_eyre::eyre::eyre!(err))?;
@@ -137,47 +153,30 @@ impl App {
             .get(&thread_id)
             .map(|channel| Arc::clone(&channel.store))
         else {
-            app_server.cancel_older_history_page(thread_id, cursor);
+            app_server.cancel_older_history_page(thread_id, request);
             return Ok(());
         };
-        let (cwd, snapshotted_turn_ids, mut turns) = {
-            let store = store.lock().await;
-            (
-                store
-                    .session
-                    .as_ref()
-                    .map(|session| session.cwd.to_path_buf())
-                    .unwrap_or_else(|| self.config.cwd.to_path_buf()),
-                store
-                    .turns
-                    .iter()
-                    .map(|turn| turn.id.clone())
-                    .collect::<HashSet<_>>(),
-                store
-                    .turns
-                    .iter()
-                    .map(|turn| Turn {
-                        id: turn.id.clone(),
-                        client_turn_id: turn.client_turn_id.clone(),
-                        root_turn_id: turn.root_turn_id.clone(),
-                        items: Vec::new(),
-                        items_view: turn.items_view,
-                        status: turn.status.clone(),
-                        error: turn.error.clone(),
-                        started_at: turn.started_at,
-                        completed_at: turn.completed_at,
-                        duration_ms: turn.duration_ms,
-                    })
-                    .collect(),
-            )
-        };
-        let items = app_server
-            .apply_older_history_page(thread_id, cursor, page, &mut turns)
-            .await?;
         let mut locked_store = store.lock().await;
+        let Some(OlderHistoryPageContents {
+            turns,
+            items,
+            snapshotted_turn_ids,
+        }) = app_server.apply_older_history_page(thread_id, request, page)
+        else {
+            return Ok(());
+        };
+        let cwd = locked_store
+            .session
+            .as_ref()
+            .and_then(|session| session.cwd.to_abs_path().ok())
+            .unwrap_or_else(|| self.config.cwd.clone());
         let inserted = reconcile_older_turns(&mut locked_store.turns, turns, &snapshotted_turn_ids);
         let mut items = items;
-        items.retain(|(_, item)| inserted.contains(item.id()));
+        items.retain(|(turn_id, item)| {
+            inserted
+                .get(turn_id)
+                .is_some_and(|ids| ids.contains(item.id()))
+        });
         let turns = &locked_store.turns;
         let hidden_item_ids = hidden_review_item_ids(turns);
         let visibility = if self.config.show_raw_agent_reasoning {
@@ -631,13 +630,13 @@ fn reconcile_older_turns(
     current: &mut Vec<Turn>,
     incoming: Vec<Turn>,
     snapshotted_turn_ids: &HashSet<String>,
-) -> HashSet<String> {
+) -> HashMap<String, HashSet<String>> {
     let indices = current
         .iter()
         .enumerate()
         .map(|(index, turn)| (turn.id.clone(), index))
         .collect::<HashMap<_, _>>();
-    let mut inserted = HashSet::new();
+    let mut inserted = HashMap::<String, HashSet<String>>::new();
     let mut older = Vec::new();
     for mut turn in incoming {
         if snapshotted_turn_ids.contains(&turn.id) && !indices.contains_key(&turn.id) {
@@ -655,10 +654,20 @@ fn reconcile_older_turns(
                 .collect::<HashSet<_>>();
             turn.items
                 .retain(|item| known.insert(item.id().to_string()));
-            inserted.extend(turn.items.iter().map(|item| item.id().to_string()));
+            if !turn.items.is_empty() {
+                inserted
+                    .entry(turn.id)
+                    .or_default()
+                    .extend(turn.items.iter().map(|item| item.id().to_string()));
+            }
             retained.items.splice(0..0, turn.items);
         } else {
-            inserted.extend(turn.items.iter().map(|item| item.id().to_string()));
+            if !turn.items.is_empty() {
+                inserted
+                    .entry(turn.id.clone())
+                    .or_default()
+                    .extend(turn.items.iter().map(|item| item.id().to_string()));
+            }
             older.push(turn);
         }
     }

@@ -416,14 +416,23 @@ async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
         "turnId":"older-turn",
         "item":{"type":"agentMessage","id":"older-item","text":"Earlier side reply"}
     }))?;
-    let page = AppEvent::OlderThreadHistoryLoaded {
-        key: owner.thread(child),
-        cursor: source.begin_older_history_page(child).unwrap(),
-        result: Ok(codex_app_server_protocol::ThreadItemsListResponse {
+    let load = source.begin_older_history_page(child).unwrap();
+    let request = load.request.clone();
+    let loaded = super::pagination_completion_tests::prepare_page(
+        &app,
+        child,
+        load,
+        codex_app_server_protocol::ThreadItemsListResponse {
             data: vec![entry],
             next_cursor: None,
             backwards_cursor: None,
-        }),
+        },
+    )
+    .await?;
+    let page = AppEvent::OlderThreadHistoryLoaded {
+        key: owner.thread(child),
+        request: request.clone(),
+        result: Ok(loaded),
     };
     app.select_agent_thread(&mut tui, &mut source, parent)
         .await?;
@@ -492,7 +501,10 @@ async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
     app.reconnect.offline = reconnected;
     Box::pin(app.handle_event(&mut tui, source, page)).await?;
     app.reconnect.offline = false;
-    assert!(source.pending_older_history_cursor(child).is_none());
+    assert_eq!(
+        source.is_older_history_page_pending(child, &request),
+        !lagged
+    );
     if lagged {
         assert!(source.take_deferred_history_page(child).is_none());
     }

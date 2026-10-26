@@ -45,7 +45,10 @@ fn overlapping_history_keeps_live_turn_state_and_newer_items() {
     ];
     assert_eq!(
         reconcile_older_turns(&mut current, older, &HashSet::from(["shared".to_string()]),),
-        HashSet::from(["first".to_string(), "before".to_string()]),
+        HashMap::from([
+            ("old".to_string(), HashSet::from(["first".to_string()])),
+            ("shared".to_string(), HashSet::from(["before".to_string()])),
+        ]),
     );
     assert_eq!(
         current,
@@ -64,7 +67,7 @@ fn overlapping_history_keeps_live_turn_state_and_newer_items() {
 fn page_reconciliation_preserves_live_payloads_and_rejects_removed_turns() {
     let mut current = vec![turn("live", TurnStatus::InProgress, &["newer"])];
     let incoming = vec![
-        turn("older", TurnStatus::Completed, &["old"]),
+        turn("older", TurnStatus::Completed, &["old", "newer"]),
         turn("live", TurnStatus::Completed, &["older", "newer"]),
         turn("removed", TurnStatus::Completed, &["stale"]),
     ];
@@ -77,12 +80,18 @@ fn page_reconciliation_preserves_live_payloads_and_rejects_removed_turns() {
 
     assert_eq!(
         inserted,
-        HashSet::from(["old".to_string(), "older".to_string()])
+        HashMap::from([
+            (
+                "older".to_string(),
+                HashSet::from(["old".to_string(), "newer".to_string()]),
+            ),
+            ("live".to_string(), HashSet::from(["older".to_string()])),
+        ])
     );
     assert_eq!(
         current,
         vec![
-            turn("older", TurnStatus::Completed, &["old"]),
+            turn("older", TurnStatus::Completed, &["old", "newer"]),
             turn("live", TurnStatus::InProgress, &["older", "newer"]),
         ],
     );
@@ -517,9 +526,10 @@ fn page_hydrates_not_loaded_view_without_replacing_live_state(has_item: bool) {
     );
     assert_eq!(
         inserted,
-        older_ids
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<HashSet<_>>()
+        if has_item {
+            HashMap::from([("live".to_string(), HashSet::from(["older".to_string()]))])
+        } else {
+            HashMap::new()
+        }
     );
 }
