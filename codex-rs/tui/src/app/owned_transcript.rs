@@ -1462,6 +1462,12 @@ impl App {
             && key.kind != KeyEventKind::Release
             // Route this key against the hint it arrived on, before refreshing geometry.
             && !self.chat_widget.interrupts_acknowledged_steer(*key)
+            // Interrupt and quit shortcuts must not wait for an eager repaint. Transcript
+            // interactions retain priority, including Ctrl+C when it copies selected text.
+            && (self.transcript_view.owns_interaction_key(*key)
+                || !(self.keymap.chat.interrupt_turn.is_pressed(*key)
+                    || (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c' | 'C' | 'd' | 'D')))))
             && (!self.chat_widget.is_in_paste_burst()
                 || self.transcript_view.is_search_editing()
                 || self.transcript_view.is_review_browser()
