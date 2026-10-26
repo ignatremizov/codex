@@ -49,10 +49,7 @@ async fn drain_fork_attachment(
                     if matches!(notification.as_ref(), ServerNotification::ThreadStarted(started)
                         if started.thread.id == fork_id));
             app.handle_backend_event(server, event).await;
-            while let Some(event) = app
-                .active_thread_rx_mut()
-                .and_then(|receiver| receiver.try_recv().ok())
-            {
+            while let Some(event) = app.pop_active_thread_event() {
                 app.handle_thread_event_now(event);
             }
             if fork_started {
@@ -774,12 +771,12 @@ async fn prompt_fork_keeps_exact_selection_when_an_older_page_arrives() -> Resul
         loop {
             let event = events.recv().await.expect("attachment event");
             if let AppEvent::OlderThreadHistoryLoaded {
-                thread_id,
-                cursor,
+                key,
+                request: cursor,
                 result,
             } = event
             {
-                assert_eq!(thread_id, source_id);
+                assert_eq!(key, server.backend_id().thread(source_id));
                 break Ok::<_, color_eyre::eyre::Report>((
                     cursor,
                     result.map_err(color_eyre::eyre::Report::msg)?,
