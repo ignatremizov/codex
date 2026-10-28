@@ -8,6 +8,10 @@ mod dynamic_tools;
 mod host_recovery;
 
 use super::image_rollout::RecordingFileAttachmentStore;
+
+#[path = "code_mode_mcp_search_tests.rs"]
+mod mcp_search;
+
 use anyhow::Context;
 use anyhow::Result;
 use base64::Engine;
