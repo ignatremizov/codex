@@ -397,6 +397,9 @@ impl ToolSearchHandler {
 #[cfg(test)]
 #[path = "tool_search_index_tests.rs"]
 mod index_tests;
+#[cfg(test)]
+#[path = "tool_search_mcp_name_tests.rs"]
+mod mcp_name_tests;
 
 #[cfg(test)]
 mod tests {
