@@ -763,7 +763,11 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 "Current",
                 ThreadStatus::Idle,
             );
-            let (revert, ()) = tokio::join!(server.revert_thread(id, "discarded".into()), async {
+            let boundary = crate::app_backtrack::PromptEditBoundary {
+                turn_id: "discarded".into(),
+                before_item_id: None,
+            };
+            let (revert, ()) = tokio::join!(server.revert_thread(id, boundary), async {
                 let read = commands.recv().await.unwrap();
                 read.response.send(Ok(Ok(serde_json::json!({"thread":thread,"itemsBackwardsCursor":"before-resize","turnsBackwardsCursor":null})))).unwrap();
             });
@@ -4439,6 +4443,11 @@ pub(super) enum HistoryCapabilities {
     RollbackRejected,
     RollbackUnknown,
     RollbackCommittedRefreshFails,
+    RevertRefreshFails,
+    RevertRefreshDisconnects,
+    RevertRefreshStalls,
+    PromptItemBoundariesUnavailable,
+    PromptItemBoundariesOmitted,
 }
 
 #[path = "legacy_rollback_proxy.rs"]
@@ -4623,6 +4632,7 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
         let mut inventories = usize::from(failed_thread_name == Some("background"));
         let mut reject_detach = false;
         let mut rollback_attempted = false;
+        let mut revert_refresh_pending = false;
         let mut reject_thread_list = history_capabilities == HistoryCapabilities::ThreadListFails;
         loop {
             let frame = tokio::select! {
@@ -4686,6 +4696,42 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                         .lock()
                         .expect("request recorder lock")
                         .push(request.clone());
+                    if revert_refresh_pending
+                        && matches!(
+                            request.method.as_str(),
+                            "thread/turns/list" | "thread/items/list"
+                        )
+                    {
+                        // Fault only the edit's first refresh request; later reads can inspect
+                        // the actual committed history without retrying the mutation.
+                        revert_refresh_pending = false;
+                        match history_capabilities {
+                            HistoryCapabilities::RevertRefreshFails => {
+                                websocket
+                                    .send(Message::Text(
+                                        serde_json::to_string(&JSONRPCMessage::Error(
+                                            JSONRPCError {
+                                                id: request.id,
+                                                error: JSONRPCErrorError {
+                                                    code: -32603,
+                                                    data: None,
+                                                    message: "canonical refresh unavailable".into(),
+                                                },
+                                            },
+                                        ))?
+                                        .into(),
+                                    ))
+                                    .await?;
+                                continue;
+                            }
+                            HistoryCapabilities::RevertRefreshDisconnects => {
+                                websocket.close(/*msg*/ None).await?;
+                                break;
+                            }
+                            HistoryCapabilities::RevertRefreshStalls => continue,
+                            _ => {}
+                        }
+                    }
                     if let Some(error) = legacy_rollback_proxy::fault(
                         history_capabilities,
                         &request,
@@ -5227,6 +5273,10 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                     | ClientRequest::ThreadResume { .. }
                                     | ClientRequest::ThreadFork { .. }
                             ) || matches!(&request, ClientRequest::ThreadRead { params, .. } if params.include_turns);
+                            let omit_prompt_boundary_capability = history_capabilities
+                                == HistoryCapabilities::PromptItemBoundariesOmitted
+                                && matches!(&request, ClientRequest::ServerRead { .. });
+                            let is_revert = matches!(&request, ClientRequest::ThreadRevert { .. });
                             let mut result = embedded.request(request).await?;
                             if returning_thread
                                 && let HistoryCapabilities::MismatchedThreadId(id) =
@@ -5234,6 +5284,19 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 && let Ok(value) = &mut result
                             {
                                 value["thread"]["id"] = serde_json::json!(id);
+                            }
+                            if is_revert && result.is_ok() {
+                                revert_refresh_pending = matches!(
+                                    history_capabilities,
+                                    HistoryCapabilities::RevertRefreshFails
+                                        | HistoryCapabilities::RevertRefreshDisconnects
+                                        | HistoryCapabilities::RevertRefreshStalls
+                                );
+                            }
+                            if omit_prompt_boundary_capability
+                                && let Ok(serde_json::Value::Object(value)) = &mut result
+                            {
+                                value.remove("supportsPromptItemBoundaries");
                             }
                             if advertise_paginated && let Ok(value) = &mut result {
                                 value["thread"]["historyMode"] = serde_json::json!("paginated");

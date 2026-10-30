@@ -169,7 +169,7 @@ async fn resume_with_saved_server_profile() -> Result<()> {
             /*workspace_roots*/ None,
             thread_id,
             /*last_turn_id*/ None,
-            /*before_turn_id*/ None,
+            /*before_prompt*/ None,
             ForkGoalContinuation::GoalFree,
             /*selected_profile*/ None,
         )
