@@ -128,7 +128,7 @@ pub(crate) fn thread_to_transcript_cells(
             let mut cells = thread_items_to_transcript_cells(
                 thread_id,
                 cwd.as_path(),
-                turn.items.into_iter().map(|entry| entry.payload),
+                turn.item_payloads().cloned(),
                 raw_reasoning_visibility,
                 config,
             );

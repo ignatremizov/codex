@@ -810,6 +810,7 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
         request_id(/*id*/ 100),
         ThreadRevertParams {
             thread_id: thread_id.to_string(),
+            before_item_id: None,
             before_turn_id: first.clone(),
         },
         /*app_server_client_name*/ None,

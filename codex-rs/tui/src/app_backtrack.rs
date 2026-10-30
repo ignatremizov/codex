@@ -33,7 +33,9 @@ pub(crate) use prompt_projection::truncate_before_prompt;
 pub(crate) use prompt_projection::user_count;
 pub(crate) use prompt_projection::user_positions_iter;
 pub(crate) use prompt_target::LegacyRollbackTarget;
-pub(crate) use prompt_target::selected_prompt_turn_index;
+pub(crate) use prompt_target::PromptEditBoundary;
+pub(crate) use prompt_target::PromptEditTarget;
+pub(crate) use prompt_target::selected_prompt_target;
 
 use std::sync::Arc;
 
@@ -642,20 +644,14 @@ pub(crate) fn loaded_prompt_boundaries(turns: &[Turn]) -> Vec<(String, Option<St
         .collect()
 }
 
-/// Find the persisted turn that contains a selected transcript prompt.
-///
-/// Replay hides review prompts and other display-empty inputs, so the selected ordinal must be
-/// resolved against the same visible projection before restoring its canonical mention bindings.
-/// On success, retain only the displayed prefix preceding the selected turn.
-///
-/// A turn can contain multiple user messages when it was steered. Only its initial prompt can be
-/// reopened independently because app-server cannot revert in the middle of a turn.
-pub(crate) fn backtrack_revert_before_turn_id(
+/// Find the selected prompt in the loaded projection and retain its displayed prefix.
+pub(crate) fn paginated_prompt_boundary(
     turns: &mut Vec<Turn>,
     loaded: &[(String, Option<String>)],
+    identity: Option<&crate::history_cell::UserMessageIdentity>,
     nth_user_message: usize,
     prompt: &mut UserMessage,
-) -> Result<String> {
+) -> Result<PromptEditBoundary> {
     // Items are paged in completion order. A late result can leave multiple turns
     // partially loaded, so each turn has its own boundary. New live turns follow
     // the loaded tail and have no clipped items.
@@ -684,6 +680,46 @@ pub(crate) fn backtrack_revert_before_turn_id(
             return Err(boundary_missing());
         }
     }
+    let (turn_index, item_index) =
+        locate_displayed_prompt(turns, &offsets, nth_user_message, prompt)?;
+    let turn = &mut turns[turn_index];
+    let item_id = turn.items[item_index].id();
+    if let Some(identity) = identity
+        && (identity.turn_id != turn.id || identity.item_id != item_id)
+    {
+        bail!("the selected prompt identity no longer matches the persisted thread");
+    }
+    let before_item_id = turn.items[..item_index]
+        .iter()
+        .any(|item| matches!(&item.payload, ThreadItemPayload::UserMessage { .. }))
+        .then(|| item_id.to_owned());
+    let boundary = PromptEditBoundary {
+        turn_id: turn.id.clone(),
+        before_item_id,
+    };
+    if boundary.before_item_id.is_some() {
+        turn.items.truncate(item_index);
+        turn.status = TurnStatus::Interrupted;
+        turn.error = None;
+        turn.completed_at = None;
+        turn.duration_ms = None;
+        turns.truncate(turn_index + 1);
+    } else {
+        turns.truncate(turn_index);
+    }
+    for (turn, offset) in turns.iter_mut().zip(offsets) {
+        turn.items.drain(..offset);
+    }
+    Ok(boundary)
+}
+
+/// Resolve an ordinal using only displayed items and restore its canonical mention bindings.
+fn locate_displayed_prompt(
+    turns: &[Turn],
+    offsets: &[usize],
+    nth_user_message: usize,
+    prompt: &mut UserMessage,
+) -> Result<(usize, usize)> {
     let mut visible_user_messages_seen = 0_usize;
     let mut review_mode = false;
     for (turn_index, turn) in turns.iter().enumerate() {
@@ -699,14 +735,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
                         matches!(&item.payload, ThreadItemPayload::ExitedReviewMode { .. })
                     })
             });
-        // Clipped items affect whether an input is a steer, but were never displayed and
-        // therefore must not change the transcript's review visibility or prompt ordinals.
-        let mut user_messages_in_turn = turn
-            .item_payloads()
-            .take(first_item)
-            .filter(|item| matches!(item, ThreadItemPayload::UserMessage { .. }))
-            .count();
-        for item in &turn.items[first_item..] {
+        for (index, item) in turn.items[first_item..].iter().enumerate() {
             let content = match &item.payload {
                 ThreadItemPayload::EnteredReviewMode { .. } => {
                     review_mode = true;
@@ -719,8 +748,6 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 ThreadItemPayload::UserMessage { content, .. } => content,
                 _ => continue,
             };
-            let is_steer = user_messages_in_turn > 0;
-            user_messages_in_turn = user_messages_in_turn.saturating_add(/*rhs*/ 1);
             if review_mode {
                 continue;
             }
@@ -744,9 +771,6 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 continue;
             }
 
-            if is_steer {
-                bail!("the selected prompt is a steer and cannot be edited independently");
-            }
             if matches!(turn.status, TurnStatus::InProgress) {
                 bail!("the selected prompt belongs to a turn that is still in progress");
             }
@@ -761,12 +785,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
             }
             prompt.mention_bindings = mention_bindings_from_user_inputs(content, &display.message);
 
-            let before_turn_id = turn.id.clone();
-            turns.truncate(turn_index);
-            for (turn, offset) in turns.iter_mut().zip(offsets) {
-                turn.items.drain(..offset);
-            }
-            return Ok(before_turn_id);
+            return Ok((turn_index, first_item + index));
         }
         if turn.status == TurnStatus::Interrupted {
             review_mode = false;
@@ -899,6 +918,22 @@ mod tests {
         }
     }
 
+    fn backtrack_revert_before_turn_id(
+        turns: &mut Vec<Turn>,
+        loaded: &[(String, Option<String>)],
+        nth_user_message: usize,
+        prompt: &mut UserMessage,
+    ) -> Result<String> {
+        paginated_prompt_boundary(
+            turns,
+            loaded,
+            /*identity*/ None,
+            nth_user_message,
+            prompt,
+        )
+        .map(|boundary| boundary.turn_id)
+    }
+
     #[test]
     fn backtrack_revert_before_turn_id_resolves_first_and_later_prompts() {
         let mut hidden = turn("hidden", TurnStatus::Completed, /*user_messages*/ 1);
@@ -943,25 +978,26 @@ mod tests {
     }
 
     #[test]
-    fn backtrack_revert_before_turn_id_rejects_mid_turn_steers() {
+    fn backtrack_revert_retains_the_prefix_of_mid_turn_steers() {
         let mut turns = vec![turn(
             "turn-1",
             TurnStatus::Completed,
             /*user_messages*/ 2,
         )];
 
-        let error = backtrack_revert_before_turn_id(
+        let selected = paginated_prompt_boundary(
             &mut turns,
             &[],
+            /*identity*/ None,
             /*nth_user_message*/ 1,
             &mut prompt("turn-1-prompt-1"),
         )
-        .expect_err("a steer cannot be edited independently");
+        .expect("locate the steer's containing turn");
 
-        assert_eq!(
-            error.to_string(),
-            "the selected prompt is a steer and cannot be edited independently"
-        );
+        assert_eq!(selected.turn_id, "turn-1");
+        assert_eq!(selected.before_item_id.as_deref(), Some("user-1"));
+        assert_eq!(turns[0].status, TurnStatus::Interrupted);
+        assert_eq!(turns[0].items.len(), 1);
     }
 
     #[test]
@@ -1012,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn backtrack_revert_partial_history_does_not_make_a_steer_editable() {
+    fn backtrack_revert_partial_history_locates_a_visible_steer() {
         let mut turns = vec![turn(
             "turn-1",
             TurnStatus::Completed,
@@ -1022,17 +1058,17 @@ mod tests {
             turns[0].id.clone(),
             Some(turns[0].items[1].id().to_string()),
         );
-        let error = backtrack_revert_before_turn_id(
+        let selected = paginated_prompt_boundary(
             &mut turns,
             &[start_item],
+            /*identity*/ None,
             /*nth_user_message*/ 0,
             &mut prompt("turn-1-prompt-1"),
         )
-        .expect_err("the loaded page starts mid-turn");
-        assert_eq!(
-            error.to_string(),
-            "the selected prompt is a steer and cannot be edited independently"
-        );
+        .expect("the loaded page starts at the selected steer");
+        assert_eq!(selected.turn_id, "turn-1");
+        assert_eq!(selected.before_item_id.as_deref(), Some("user-1"));
+        assert!(turns[0].items.is_empty());
     }
 
     #[test]

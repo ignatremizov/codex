@@ -217,7 +217,7 @@ stream_max_retries = 0
                         Some(chat.session_workspace_roots()),
                         thread_id,
                         /*last_turn_id*/ None,
-                        /*before_turn_id*/ None,
+                        /*before_prompt*/ None,
                         ForkGoalContinuation::GoalFree,
                         /*selected_profile*/ None,
                     )

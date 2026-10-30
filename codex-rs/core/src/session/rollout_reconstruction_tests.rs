@@ -4582,6 +4582,8 @@ async fn hangup_input_replays_once_and_does_not_create_a_rollback_boundary() {
     let turn_b = user_message("turn B");
     let rollback = RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
         num_turns: 1,
+        materialized_turns: None,
+        rollback_start_index: None,
     }));
     let records = vec![
         RolloutItem::ResponseItem(turn_a.clone().into()),
