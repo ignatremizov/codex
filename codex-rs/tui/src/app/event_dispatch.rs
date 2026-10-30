@@ -20,7 +20,6 @@ use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFl
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
 use crate::status::StatusAccountDisplay;
-use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
 #[cfg(target_os = "windows")]
@@ -952,7 +951,7 @@ impl App {
                         app_server.uses_remote_workspace().then(|| self.chat_widget.session_workspace_roots()),
                         thread_id,
                         /*last_turn_id*/ None,
-                        /*before_turn_id*/ None,
+                        /*before_prompt*/ None,
                         ForkGoalContinuation::GoalFree,
                         selected_profile.as_ref(),
                     ).await {
@@ -1039,7 +1038,9 @@ impl App {
                 selected_cell,
                 mut prompt,
             } => {
-                if self.chat_widget.thread_id() != Some(thread_id) {
+                if self.chat_widget.thread_id() != Some(thread_id)
+                    || self.thread_backend_id(thread_id).is_some_and(|id| id != app_server.backend_id())
+                {
                     return Ok(AppRunControl::Continue);
                 }
                 self.chat_widget.cancel_dictation();
@@ -1101,7 +1102,7 @@ impl App {
                     }
                     return Ok(AppRunControl::Continue);
                 }
-                let selection: Result<(String, Vec<Turn>)> = async {
+                let selection: Result<(crate::app_backtrack::PromptEditBoundary, Vec<Turn>)> = async {
                     let channel = self.threads.thread_event_channels.get(&thread_id)
                         .ok_or_else(|| color_eyre::eyre::eyre!("the selected thread is no longer available"))?;
                     let (loaded, latest_turn_id) = {
@@ -1125,15 +1126,23 @@ impl App {
                     if thread.turns.last().map(|turn| &turn.id) != latest_turn_id.as_ref() {
                         color_eyre::eyre::bail!("thread history changed; reload the session before editing this prompt");
                     }
-                    let before_turn_id = crate::app_backtrack::backtrack_revert_before_turn_id(
+                    let identity = selected_cell
+                        .as_any()
+                        .downcast_ref::<crate::history_cell::UserHistoryCell>()
+                        .and_then(|cell| cell.identity.get());
+                    let boundary = crate::app_backtrack::paginated_prompt_boundary(
                         &mut thread.turns,
                         &loaded,
+                        identity,
                         nth_user_message,
                         &mut prompt,
                     )?;
-                    Ok((before_turn_id, thread.turns))
+                    if boundary.before_item_id.is_some() {
+                        app_server.require_prompt_item_boundaries().await?;
+                    }
+                    Ok((boundary, thread.turns))
                 }.await;
-                let (before_turn_id, mut retained_turns) = match selection {
+                let (boundary, mut retained_turns) = match selection {
                     Ok(selection) => selection,
                     Err(err) => {
                         self.restore_backtrack_prompt_after_revert_error(prompt, err);
@@ -1142,11 +1151,12 @@ impl App {
                     }
                 };
                 if self.config.features.enabled(Feature::ForkPromptEdits) {
-                    self.fork_for_prompt_edit(tui, app_server, thread_id, before_turn_id, prompt)
+                    self.fork_for_prompt_edit(tui, app_server, thread_id, boundary, prompt)
                         .await;
                     return Ok(AppRunControl::Continue);
                 }
-                let reverted = match app_server.revert_thread(thread_id, before_turn_id).await {
+                let is_steer = boundary.before_item_id.is_some();
+                let reverted = match app_server.revert_thread(thread_id, boundary).await {
                     Ok(reverted) => reverted,
                     Err(err) => {
                     // Validation and unsupported-method errors leave history unchanged. Other
@@ -1162,24 +1172,32 @@ impl App {
                     }
                 };
                 self.chat_widget.restore_user_message_to_composer(prompt.clone());
-                // Stop on any post-mutation failure: accepting input against the old displayed
-                // transcript would hide the fact that server history has already changed.
-                tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
-                    while let Some(event) = app_server.next_event().await {
-                        let is_reverted = event.backend_id == app_server.backend_id() && matches!(
-                            &event.event,
-                            AppServerEvent::ServerNotification(notification)
-                                if matches!(notification.as_ref(), ServerNotification::ThreadReverted(notification)
-                                    if notification.thread_id == thread_id.to_string())
-                        );
-                        self.handle_backend_event(app_server, event).await;
-                        if is_reverted {
-                            return Ok(());
-                        }
+                if is_steer {
+                    // Keep the older cursor, but invalidate any request issued against the
+                    // old history before the rollback fence.
+                    let pagination = app_server.history_pagination(thread_id);
+                    app_server.restore_history_pagination(thread_id, pagination);
+                    self.history_recovery_required.insert(thread_id);
+                    self.pending_thread_switch_resets += 1;
+                    self.chat_widget.set_queue_autosend_suppressed(/*suppressed*/ true);
+                    let refresh: Result<()> = async {
+                        self.wait_for_prompt_revert(app_server, thread_id).await?;
+                        self.reconcile_steer_revert(app_server, thread_id, reverted, retained_turns, prompt).await
+                    }.await;
+                    if let Err(error) = refresh {
+                        // Keep the stale thread read-only, but release this edit's input barrier
+                        // so navigation and quit still work, including after a reconnect.
+                        self.pending_thread_switch_resets -= 1;
+                        self.recover_transport_error(&error);
+                        self.chat_widget.add_error_message(format!(
+                            "Could not finish editing this prompt: {error:#}. Your draft is preserved. Start a new conversation, or quit and reopen this conversation in a new Codex process."
+                        ));
+                        tui.frame_requester().schedule_frame();
                     }
-                    Err(color_eyre::eyre::eyre!("app-server disconnected"))
-                }).await
-                    .wrap_err("history was reverted, but refreshing the session timed out; resume this session to reload it")??;
+                    return Ok(AppRunControl::Continue);
+                }
+                // Whole-turn edits retain the existing post-mutation failure handling.
+                self.wait_for_prompt_revert(app_server, thread_id).await?;
                 app_server.refresh_reverted_history(thread_id, &reverted, &mut retained_turns).await
                     .wrap_err("history was reverted, but refreshing retained items failed; resume this session to reload it")?;
                 // Preserve the widget and unrelated threads; only replace this replay store.
@@ -1205,8 +1223,6 @@ impl App {
                 if self.primary_thread_id == Some(thread_id) {
                     self.primary_session_configured = Some(session.clone());
                 }
-                self.threads.thread_event_channels.remove(&thread_id);
-                self.thread_views.detach();
                 self.recap.reset_for_new_thread(Instant::now());
                 self.recap.seed_from_turns(&retained_turns, Instant::now());
                 self.threads.retain_realtime_replay_state(
@@ -1218,19 +1234,24 @@ impl App {
                     pane.clear_files();
                 }
                 self.chat_widget.reset_after_prompt_revert(reverted.thread.path, &retained_turns);
-                self.ensure_thread_channel(thread_id).store.lock().await
-                    .set_session(session, retained_turns);
-                self.activate_thread_channel(thread_id).await;
+                let channel = self.ensure_thread_channel(thread_id);
+                channel.history_may_be_incomplete = false;
+                channel.mark_live();
+                let mut store = channel.store.lock().await;
+                *store = ThreadEventStore::new(store.capacity);
+                store.set_session(session, retained_turns);
+                drop(store);
                 // Apply the trim after any transcript inserts produced by shutdown notifications.
                 // The existing reset barrier keeps terminal input blocked until then.
                 self.pending_thread_switch_resets += 1;
                 self.app_event_tx.send(AppEvent::FinishPromptRevert {
-                    thread_id, nth_user_message,
+                    key: self.thread_view_key(thread_id), nth_user_message,
                     canonical_cells: None,
                 });
             }
-            AppEvent::FinishPromptRevert { thread_id, nth_user_message, canonical_cells } => {
-                if self.chat_widget.thread_id() == Some(thread_id) {
+            AppEvent::FinishPromptRevert { key, nth_user_message, canonical_cells } => {
+                let thread_id = key.thread_id;
+                if self.thread_views.current_key() == Some(key) {
                     let canonical_reset = canonical_cells.is_some();
                     if let Some(cells) = canonical_cells {
                         self.transcript_cells = cells;

@@ -57,6 +57,7 @@ use crate::app_server_session::AppServerStartedThread;
 use crate::app_server_session::LoadedOlderHistoryPage;
 use crate::app_server_session::OlderHistoryPageRequest;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::TerminalTitleItem;
@@ -983,7 +984,7 @@ pub(crate) enum AppEvent {
         prompt: UserMessage,
     },
     FinishPromptRevert {
-        thread_id: ThreadId,
+        key: ThreadKey,
         nth_user_message: usize,
         canonical_cells: Option<Vec<Arc<dyn HistoryCell>>>,
     },
