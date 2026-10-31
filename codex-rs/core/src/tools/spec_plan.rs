@@ -12,6 +12,7 @@ use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
+use crate::tools::handlers::CompactHandler;
 use crate::tools::handlers::ConfigTool;
 use crate::tools::handlers::CurrentTimeHandler;
 use crate::tools::handlers::DynamicToolHandler;
@@ -1594,6 +1595,22 @@ fn add_core_utility_tools(
 
     if turn_context.config.update_plan_enabled {
         registry.add(PlanHandler);
+    }
+
+    if turn_context.config.compact_tool_enabled
+        && !turn_context.host_root_capabilities_restricted
+        && (!turn_context.session_source.is_non_root_agent()
+            || matches!(
+                &turn_context.session_source,
+                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+            ))
+    {
+        registry.add_with_exposure(
+            CompactHandler {
+                token_budget_mode: features.enabled(Feature::TokenBudget),
+            },
+            ToolExposure::DirectModelOnly,
+        );
     }
 
     if features.enabled(Feature::DeferredExecutor) {

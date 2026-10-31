@@ -69,7 +69,7 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
                 .features
                 .enable(Feature::IncrementalTools)
                 .expect("enable incremental tools");
-            // Keep request_user_input as the only model-only registration.
+            // Keep request_user_input and compact as the model-only registrations.
             for feature in [
                 Feature::Collab,
                 Feature::SleepTool,
@@ -139,10 +139,11 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
     let tools = body["tools"].as_array().expect("request tools");
     assert!(tools.iter().any(|tool| tool["type"] == "web_search"));
     assert!(namespace_child_tool(&body, "message_user", "request_user_input").is_none());
-    // Count direct registrations, including each namespace child separately.
+    assert!(tools.iter().any(|tool| tool["name"] == "compact"));
+    // Namespace children count separately. Compaction is the model-only direct tool.
     let direct_count = tools
         .iter()
-        .filter(|tool| tool["type"] != "web_search")
+        .filter(|tool| tool["type"] != "web_search" && tool["name"] != "compact")
         .map(|tool| {
             tool.get("tools")
                 .and_then(Value::as_array)
@@ -192,7 +193,7 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
         samples,
         BTreeMap::from([
             ("direct".to_string(), (1, direct_count as f64)),
-            ("direct_model_only".to_string(), (1, 0.0)),
+            ("direct_model_only".to_string(), (1, 1.0)),
             ("deferred".to_string(), (1, 1.0)),
             ("deferred_model_only".to_string(), (1, 1.0)),
             ("code_mode_only".to_string(), (1, 0.0)),

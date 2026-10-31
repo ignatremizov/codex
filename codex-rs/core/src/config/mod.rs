@@ -1272,6 +1272,8 @@ pub struct Config {
 
     /// Whether to register the update_plan tool.
     pub update_plan_enabled: bool,
+    /// Whether to register the model-facing compact tool.
+    pub compact_tool_enabled: bool,
     /// User-controlled V1 directory discovery, independent of messaging and spawn permission.
     pub list_agents_enabled: bool,
 
@@ -4406,6 +4408,11 @@ impl Config {
         let update_plan_enabled = resolve_update_plan_enabled(&cfg);
         let response_process_mode = cfg.responses.as_ref().and_then(|responses| responses.process_mode);
         let response_process_mode = response_process_mode.unwrap_or_default();
+        let compact_tool_enabled = cfg
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.compact.as_ref())
+            .is_none_or(|config| config.enabled);
         let list_agents_enabled = cfg
             .tools
             .as_ref()
@@ -5234,6 +5241,7 @@ impl Config {
             use_search_mcp,
             experimental_request_user_input_enabled,
             update_plan_enabled,
+            compact_tool_enabled,
             list_agents_enabled,
             tool_registry,
             response_process_mode,

@@ -6,8 +6,8 @@ Scenario: Direct Guardian review applies the PreToolUse rewrite before checking 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
-        - namespace/functions; hash=42a1e6648ccef1f0
+00:additional_tools/developer (1; hash=f0facc78647e6d18):
+        - namespace/functions; hash=da74c27bc03b2a08
           - custom/exec
           - function/wait
 01:message/developer:
