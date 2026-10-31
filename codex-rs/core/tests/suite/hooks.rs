@@ -1285,12 +1285,13 @@ fn sse_event(event: Value) -> String {
     sse(vec![event])
 }
 
-#[test_case::test_case("send_message_to_user_async", r#"{"message":"Progress update."}"#; "send")]
-#[test_case::test_case("request_user_input_async", r#"{"questions":[{"title":"Which environment?"}]}"#; "question")]
+#[test_case::test_case("send_message_to_user_async", r#"{"message":"Progress update."}"#, r#"{"accepted":true}"#; "send")]
+#[test_case::test_case("request_user_input_async", r#"{"questions":[{"title":"Which environment?"}]}"#, r#"{"accepted":true,"question_refs":["q1"]}"#; "question")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_messaging_hooks_keep_their_legacy_tool_name(
     name: &'static str,
     args: &str,
+    expected_output: &str,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -1346,8 +1347,10 @@ async fn async_messaging_hooks_keep_their_legacy_tool_name(
     assert_eq!(pre[0]["tool_name"], name);
     assert_eq!(post[0]["tool_name"], name);
     assert_eq!(
-        responses.requests()[1].function_call_output_text("message"),
-        Some(r#"{"accepted":true}"#.to_string())
+        responses.requests()[1]
+            .function_call_output_text("message")
+            .as_deref(),
+        Some(expected_output)
     );
     Ok(())
 }

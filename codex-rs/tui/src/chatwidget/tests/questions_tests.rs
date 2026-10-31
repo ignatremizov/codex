@@ -13,8 +13,8 @@ fn questions() -> Vec<AsyncUserInputQuestion> {
 }
 
 #[tokio::test]
-async fn unavailable_send_keeps_answer_and_skip_remains_available() {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+async fn unavailable_thread_keeps_the_answer_and_defers_local_skip() {
+    let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.add_async_questions("message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("kept answer".into());
@@ -22,7 +22,9 @@ async fn unavailable_send_keeps_answer_and_skip_remains_available() {
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
     assert_eq!(question_count(&chat), 2);
     chat.handle_key_event(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
-    assert_eq!(question_count(&chat), 1);
+    assert_eq!(question_count(&chat), 2);
+    assert!(render_bottom_popup(&chat, /*width*/ 100).contains("kept answer"));
+    assert_no_submit_op(&mut ops);
 }
 
 #[tokio::test]

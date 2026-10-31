@@ -150,6 +150,10 @@ impl App {
                 && let ServerNotificationThreadTarget::Thread(thread_id) =
                     server_notification_thread_target(notification)
             {
+                self.reconcile_agent_question_receipt(
+                    event.backend_id.thread(thread_id),
+                    notification,
+                );
                 if self.backend_registry.owner(thread_id) == Some(event.backend_id)
                     && let ServerNotification::ServerRequestResolved(resolved) = notification
                 {
