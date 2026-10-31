@@ -223,6 +223,7 @@ impl Handler {
                         .emit_wait_item_completed(
                             &turn,
                             TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+                                lifecycle: None,
                                 id: call_id.to_string(),
                                 tool: CollabAgentTool::Wait,
                                 status: CollabAgentToolCallStatus::Failed,
@@ -253,7 +254,8 @@ impl Handler {
             .emit_turn_item_started(
                 &turn,
                 &TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
-                    id: call_id.clone(),
+                    lifecycle: None,
+                    id: call_id.to_string(),
                     tool: CollabAgentTool::Wait,
                     status: CollabAgentToolCallStatus::InProgress,
                     observe_commentary: None,
@@ -337,6 +339,7 @@ impl Handler {
             .emit_wait_item_completed(
                 &turn,
                 TurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+                    lifecycle: None,
                     id: call_id.into(),
                     tool: CollabAgentTool::Wait,
                     status,

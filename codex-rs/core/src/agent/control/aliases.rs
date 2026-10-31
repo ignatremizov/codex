@@ -99,9 +99,15 @@ impl LocalAgentControl {
     ) -> CodexResult<AgentResumePlan> {
         let state = self.runtime.upgrade()?;
         let thread = state.get_thread(thread_id).await.ok();
+        let current_alias = self.current_agent_alias(thread_id).await?;
+        let independent_root = current_alias.as_ref().is_some_and(|alias| {
+            alias.session_id == SessionId::from(thread_id) && alias.agent_ref == 1
+        });
         if let Some(thread) = &thread
             && (thread.session_source().is_internal()
-                || thread.session.session_id() != self.session_id())
+                || (thread.session.session_id() != self.session_id()
+                    && !(independent_root
+                        && thread.session.session_id() == SessionId::from(thread_id))))
         {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
@@ -109,7 +115,6 @@ impl LocalAgentControl {
             Some(thread) => thread.agent_status().await,
             None => AgentStatus::NotFound,
         };
-        let current_alias = self.current_agent_alias(thread_id).await?;
         let current_owner = current_alias.as_ref().map(|alias| alias.session_id);
         let known_to_current_root = self.get_agent_metadata(thread_id).is_some();
         let belongs_to_current_root = self
@@ -119,7 +124,8 @@ impl LocalAgentControl {
                 && (known_to_current_root
                     || self.bound_session_id().is_none()
                     || !matches!(status, AgentStatus::NotFound)));
-        if !matches!(status, AgentStatus::NotFound) && !belongs_to_current_root {
+        if !matches!(status, AgentStatus::NotFound) && !belongs_to_current_root && !independent_root
+        {
             return Err(CodexErr::InvalidRequest(format!(
                 "agent {thread_id} is live under another root; close it before adoption"
             )));

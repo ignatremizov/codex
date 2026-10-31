@@ -152,7 +152,8 @@ impl CodexThread {
             ));
         }
         let observed_status = resume_plan.status;
-        let target_is_live = !matches!(observed_status, AgentStatus::NotFound);
+        let target_is_live = !matches!(observed_status, AgentStatus::NotFound)
+            && !resume_plan.ownership.transfers_ownership();
         if target_is_live {
             let target = agent_control.owned_live_thread(target_thread_id).await?;
             let turn = self.session.new_default_turn().await;

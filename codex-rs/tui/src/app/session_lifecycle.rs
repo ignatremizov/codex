@@ -593,9 +593,8 @@ impl App {
                     session.active_permission_profile = cached.active_permission_profile.clone();
                     session.approvals_reviewer = cached.approvals_reviewer;
                 }
-                // `thread/read` can seed replay state, but it does not attach the app-server
-                // listener that `thread/resume` establishes, so treat this path as replay-only.
-                session.model.clear();
+                // The server's read projection supplies the display model without attaching a
+                // listener. The channel's replay-only state still requires a later live resume.
                 if external_writer {
                     app_server.freeze_viewed_receipt(thread_id);
                 }
@@ -2406,35 +2405,36 @@ impl App {
         } = prepared;
         debug_assert_eq!(backend_id, app_server.backend_id());
         let resumed_thread_id = resumed.session.thread_id;
+        let recovering = self.history_recovery_required.contains(&resumed_thread_id);
         self.backend_registry.observe(backend_id, resumed_thread_id);
         let has_resumed_mode = resumed.session.collaboration_mode.is_some();
         let was_reconnecting = !switched_backend && self.chat_widget.thread_stream_disconnected;
-        let owned_channel = self
-            .threads
-            .thread_event_channels
-            .get(&resumed_thread_id)
+        let cached_channel = self.threads.thread_event_channels.get(&resumed_thread_id);
+        let owned_channel = cached_channel
             .filter(|channel| channel.backend_id.is_none_or(|owner| owner == backend_id));
         let same_thread =
             !switched_backend && self.chat_widget.thread_id() == Some(resumed_thread_id);
         let refreshing_history = same_thread
             && !was_reconnecting
             && owned_channel.is_some_and(|channel| channel.history_may_be_incomplete);
+        // A detach removes the old channel before reloading the still-displayed draft.
         let retained_input = (same_thread
-            && owned_channel.is_some()
+            && (owned_channel.is_some() || (recovering && cached_channel.is_none()))
             && (refreshing_history
                 || was_reconnecting
                 || self.chat_widget.is_read_only_view()
-                || self.chat_widget.has_provider_error()))
-        .then(|| {
-            self.thread_views
-                .current_mut()
-                .chat_widget
-                .capture_thread_input_state()
-        })
-        .flatten();
+                || self.chat_widget.has_provider_error()
+                || recovering))
+            .then(|| {
+                self.thread_views
+                    .current_mut()
+                    .chat_widget
+                    .capture_thread_input_state()
+            })
+            .flatten();
         let mut confirmed_message_ids =
             super::thread_events::confirmed_user_message_ids(&resumed.turns, std::iter::empty());
-        if let Some(channel) = owned_channel {
+        if !recovering && let Some(channel) = owned_channel {
             let store = channel.store.lock().await;
             confirmed_message_ids.extend(super::thread_events::confirmed_user_message_ids(
                 &store.turns,
@@ -2492,6 +2492,9 @@ impl App {
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
                 self.remember_attached_host_project(app_server);
+                if view.is_interactive() && origin == ResumeOrigin::Manual {
+                    self.history_recovery_required.remove(&resumed_thread_id);
+                }
                 if view.is_interactive() && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);
                 }
@@ -2517,6 +2520,12 @@ impl App {
                 {
                     // A successful resume is the authority for clearing the old rejection.
                     input.provider_error = None;
+                    if recovering {
+                        input.recovered_queue = true;
+                        input.reconnect_pending = true;
+                        input.questions = None;
+                        input.pending_thread_settings = None;
+                    }
                     if use_session_model_settings {
                         self.chat_widget
                             .update_input_collaboration_mode(&mut input, has_resumed_mode);
@@ -2526,7 +2535,8 @@ impl App {
                     let pending_settings = keep_blank_settings
                         .then(|| input.pending_thread_settings.take())
                         .flatten();
-                    let reconcile_input = refreshing_history
+                    let reconcile_input = recovering
+                        || refreshing_history
                         || !input.pending_steers.is_empty()
                         || input.has_unconfirmed_messages();
                     if reconcile_input {
@@ -2549,7 +2559,7 @@ impl App {
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);
                     }
-                    if was_reconnecting && view.is_interactive() {
+                    if was_reconnecting && !recovering && view.is_interactive() {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
