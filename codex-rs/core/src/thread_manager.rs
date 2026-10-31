@@ -1,4 +1,8 @@
+mod detach;
 mod fork_aliases;
+pub(crate) use detach::AgentBranchHandoff;
+pub(crate) use detach::AgentDetachAuthority;
+pub use detach::DetachedAgentBranch;
 mod loaded_subtree;
 mod managed;
 mod model_catalog;
@@ -2943,10 +2947,16 @@ impl ThreadManagerState {
             .session_source
             .as_ref()
             .unwrap_or(&self.session_source);
-        request.parent_thread_id = request
-            .parent_thread_id
-            .or_else(|| options.initial_history.get_resumed_parent_thread_id())
-            .or_else(|| source.parent_thread_id());
+        if options
+            .thread_extension_init
+            .get::<crate::session::AgentSessionOwnershipOverride>()
+            .is_none()
+        {
+            request.parent_thread_id = request
+                .parent_thread_id
+                .or_else(|| options.initial_history.get_resumed_parent_thread_id())
+                .or_else(|| source.parent_thread_id());
+        }
         let membership = runtime.admit_session(request.parent_thread_id)?;
         let owns_startup = request.startup.is_none();
         let startup_state = Arc::clone(

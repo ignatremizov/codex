@@ -308,6 +308,9 @@ impl App {
             || self.chat_widget.thread_stream_disconnected
             || self.active_thread_id != Some(target_session.thread_id)
             || self
+                .history_recovery_required
+                .contains(&target_session.thread_id)
+            || self
                 .thread_event_channels
                 .get(&target_session.thread_id)
                 .is_some_and(|channel| {
@@ -2172,6 +2175,7 @@ impl App {
         (active_thread_id != primary_thread_id).then_some((active_thread_id, primary_thread_id))
     }
 
+    #[cfg(test)]
     pub(super) fn replay_thread_snapshot(
         &mut self,
         snapshot: ThreadEventSnapshot,

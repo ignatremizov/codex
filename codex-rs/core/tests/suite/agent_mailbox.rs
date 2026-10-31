@@ -4,16 +4,20 @@ use super::*;
 use crate::suite::abort_lifecycle::AbortGate;
 use crate::suite::settings_commits::COMMITTED_MODEL;
 use crate::suite::settings_commits::PauseAfterCommit;
+use codex_core::UserAgentFinalResponseHandling;
+use codex_core::UserAgentResponseHandling;
 use codex_core::config::Config;
 use codex_core::config::MultiAgentMessageDelivery;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
 use codex_protocol::ThreadId;
+use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnAbortReason;
 use core_test_support::ThreadIdle;
 use core_test_support::streaming_sse::StreamingSseChunk;
@@ -212,6 +216,214 @@ fn one_worker_slot(
                 .expect("configure agent tools");
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
+}
+
+#[tokio::test]
+async fn v3_worker_completion_wakes_idle_root_with_attributed_result() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    const RESULT: &str = "The worker finished its investigation.";
+    let (release_spawn, spawn_gate) = oneshot::channel();
+    let (release_result, result_gate) = oneshot::channel();
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let spawn = ev_function_call_with_namespace(
+        "spawn-worker",
+        MULTI_AGENT_V2_NAMESPACE,
+        "spawn_agent",
+        r#"{"task_name":"worker","message":"Investigate","fork_turns":"none"}"#,
+    );
+    let (stream, _) = start_streaming_sse_server(vec![
+        vec![
+            chunk(None, vec![spawn]),
+            chunk(Some(spawn_gate), vec![ev_completed("spawn-worker")]),
+        ],
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(result_gate),
+                vec![
+                    ev_assistant_message("result", RESULT),
+                    ev_completed("worker"),
+                ],
+            ),
+        ],
+        vec![chunk(None, vec![ev_completed("root-idle")])],
+        vec![chunk(None, vec![ev_completed("root-awake")])],
+    ])
+    .await;
+    let server = start_mock_server().await;
+    let base_url = format!("{}/v1", stream.uri());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = one_worker_slot(extensions)
+        .with_config(move |config| {
+            config.model_provider.base_url = Some(base_url);
+            config
+                .features
+                .enable(Feature::WakeOnAgentMessages)
+                .expect("enable root wake");
+            config
+                .features
+                .disable(Feature::EnableRequestCompression)
+                .expect("capture uncompressed request bodies");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let (turn, ()) = tokio::join!(test.submit_turn("Spawn the worker."), async {
+        stream.wait_for_request_count(/*count*/ 2).await;
+        release_spawn.send(()).expect("worker is sampling");
+    });
+    turn?;
+    assert_eq!(
+        test.codex.multi_agent_version(),
+        Some(MultiAgentVersion::V3)
+    );
+    ThreadIdle::wait(&test.codex).await;
+    release_result.send(()).expect("release the worker result");
+    let completed = core_test_support::wait_for_event_with_timeout(
+        &test.codex,
+        |event| matches!(event, EventMsg::TurnComplete(_)),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(matches!(completed, EventMsg::TurnComplete(event) if event.error.is_none()));
+
+    let requests = stream.requests().await;
+    let [_, _, _, wake] = requests.as_slice() else {
+        anyhow::bail!("expected exactly four requests, got {}", requests.len());
+    };
+    let wake: serde_json::Value = serde_json::from_slice(wake)?;
+    let messages = wake["input"]
+        .as_array()
+        .context("root wake input")?
+        .iter()
+        .filter(|item| item["type"] == "agent_message")
+        .collect::<Vec<_>>();
+    let [result] = messages.as_slice() else {
+        anyhow::bail!("expected one attributed worker result, got {messages:?}");
+    };
+    assert_eq!(
+        (&result["author"], &result["recipient"]),
+        (&json!("/root/worker"), &json!("/root"))
+    );
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(RESULT)),
+        "{result:?}"
+    );
+    test.codex.shutdown_and_wait().await?;
+    stream.shutdown().await;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ColdWorkerOwnership {
+    Close,
+    Detach,
+}
+
+#[test_case(ColdWorkerOwnership::Close; "closed worker stays closed")]
+#[test_case(ColdWorkerOwnership::Detach; "detached worker resumes as main")]
+#[tokio::test]
+async fn v3_cold_worker_respects_durable_ownership(ownership: ColdWorkerOwnership) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = one_worker_slot(extensions)
+        .with_history_mode(ThreadHistoryMode::Legacy)
+        .build_with_auto_env(&server)
+        .await?;
+    let mut created = test.thread_manager.subscribe_thread_created();
+    let root = mount_root_collaboration_call(
+        &server,
+        "Spawn the worker.",
+        "spawn-worker",
+        "spawn_agent",
+        json!({"task_name":"worker","message":"Investigate","fork_turns":"none"}),
+    )
+    .await;
+    let root_id = test.session_configured.thread_id.to_string();
+    let worker_model = mount_sse_once_match(
+        &server,
+        move |request: &wiremock::Request| {
+            request
+                .headers
+                .get("thread-id")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|id| id != root_id.as_str())
+        },
+        sse(vec![
+            ev_response_created("result"),
+            ev_assistant_message("result-message", "Worker result."),
+            ev_completed("result"),
+        ]),
+    )
+    .await;
+    test.submit_turn("Spawn the worker.").await?;
+    ThreadIdle::wait(&test.codex).await;
+    let worker_id = created.try_recv()?;
+    let worker = test.thread_manager.get_thread(worker_id).await?;
+    core_test_support::wait_for_successful_turn(&worker).await;
+    ThreadIdle::wait(&worker).await;
+    assert_eq!(
+        (root.requests().len(), worker_model.requests().len()),
+        (1, 1)
+    );
+
+    match ownership {
+        ColdWorkerOwnership::Close => {
+            assert_eq!(
+                test.thread_manager.try_evict_v2_thread(worker).await?,
+                codex_core::ThreadEvictionOutcome::Evicted
+            );
+            test.codex
+                .close_agent(
+                    &worker_id.to_string(),
+                    UserAgentResponseHandling::from_parts(
+                        /*commentary*/ false,
+                        UserAgentFinalResponseHandling::None,
+                        /*queue_input*/ false,
+                    ),
+                )
+                .await?;
+            let error = test
+                .thread_manager
+                .ensure_multi_agent_v2_child_loaded(worker_id)
+                .await
+                .expect_err("a closed worker must not be reloaded for delivery");
+            assert!(error.to_string().contains("open V3 tree"), "{error}");
+            assert!(test.thread_manager.get_thread(worker_id).await.is_err());
+        }
+        ColdWorkerOwnership::Detach => {
+            let path = worker.rollout_path().context("durable V3 worker history")?;
+            let detached = test.thread_manager.detach_agent_branch(worker_id).await?;
+            assert_eq!(detached.unloaded_thread_ids, vec![worker_id]);
+            let resumed = test
+                .thread_manager
+                .resume_legacy_thread_from_rollout(
+                    test.config.clone(),
+                    path,
+                    test.thread_manager.auth_manager(),
+                    /*parent_trace*/ None,
+                    ClientMcpExtensions::default(),
+                )
+                .await?;
+            assert_eq!(resumed.thread_id, worker_id);
+            assert_eq!(
+                resumed.thread.multi_agent_version(),
+                Some(MultiAgentVersion::V3)
+            );
+            assert!(resumed.thread.allows_direct_user_input().await);
+            assert_eq!(resumed.thread.session_source().parent_thread_id(), None);
+            resumed.thread.shutdown_and_wait().await?;
+        }
+    }
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

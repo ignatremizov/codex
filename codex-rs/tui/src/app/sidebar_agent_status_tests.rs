@@ -521,6 +521,10 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
     ))
     .await?;
+    for id in [child, nested] {
+        let saved = server.thread_read(id, /*include_turns*/ false).await?;
+        assert_eq!(saved.can_accept_direct_input, Some(false), "{id}");
+    }
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     let mut tui = crate::tui::test_support::make_test_tui_with_size(Size::new(
