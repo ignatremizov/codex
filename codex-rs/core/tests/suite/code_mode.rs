@@ -993,6 +993,7 @@ async fn code_mode_only_restricts_prompt_tools() -> Result<()> {
         vec![
             "exec".to_string(),
             "wait".to_string(),
+            "compact".to_string(),
             "multi_agent_v1".to_string(),
             "web_search".to_string()
         ]
@@ -4279,9 +4280,12 @@ if (!tool) {
         vec![
             "exec".to_string(),
             "wait".to_string(),
+            "compact".to_string(),
+            "multi_agent_v1".to_string(),
             "web_search".to_string()
         ]
     );
+    assert!(namespace_child_tool(&first_body, "multi_agent_v1", "check_mail").is_some());
 
     let exec_description = first_body
         .get("tools")
@@ -4409,6 +4413,7 @@ store("discoveredToolName", toolName);
 text(JSON.stringify({
   found: Boolean(toolName),
   searchFound: Array.isArray(searchResult) && searchResult.length > 0,
+  requestUserInputFound: ALL_TOOLS.some(({name}) => name === "message_user__request_user_input"),
 }));
 "#,
                 ),
@@ -4466,16 +4471,19 @@ text(JSON.stringify({
     assert_eq!(requests.len(), 3);
     let first_body = requests[0].body_json();
     let first_tool_names = tool_names(&first_body);
-    for expected in ["exec", "wait", "request_user_input", "web_search"] {
+    for expected in ["exec", "wait", "compact", "web_search"] {
         assert!(
             first_tool_names.iter().any(|name| name == expected),
             "missing {expected} from Code Mode tools: {first_tool_names:?}"
         );
     }
-    if !code_mode_only {
-        assert!(first_tool_names.iter().any(|name| name == "multi_agent_v1"));
-        assert!(namespace_child_tool(&first_body, "multi_agent_v1", "check_mail").is_some());
-    }
+    assert!(
+        !first_tool_names
+            .iter()
+            .any(|name| name == "request_user_input")
+    );
+    assert!(namespace_child_tool(&first_body, "message_user", "request_user_input").is_none());
+    assert!(namespace_child_tool(&first_body, "multi_agent_v1", "check_mail").is_some());
 
     let exec_description = first_body
         .get("tools")
@@ -4546,6 +4554,7 @@ text(JSON.stringify({
         serde_json::json!({
             "found": true,
             "searchFound": true,
+            "requestUserInputFound": true,
         })
     );
 

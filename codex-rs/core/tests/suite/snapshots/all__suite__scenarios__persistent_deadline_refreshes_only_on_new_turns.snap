@@ -6,20 +6,24 @@ Scenario: Persistent keeps standing guidance across turns and renews the deadlin
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (4; hash=1e16d7b2b1176791):
-        - namespace/functions; hash=0fd0b8b78d51899b
+00:additional_tools/developer (4; hash=f41ba31cf316b94e):
+        - namespace/functions; hash=d54997eca7672924
           - function/exec_command
           - function/write_stdin
+          - function/update_plan
+          - function/compact
           - function/request_user_input_async
+          - function/send_user_message_async
           - custom/apply_patch
           - function/view_image
           - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=c927c78983a7a446
           - function/curr_time
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b6ae17ff940f314e
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent

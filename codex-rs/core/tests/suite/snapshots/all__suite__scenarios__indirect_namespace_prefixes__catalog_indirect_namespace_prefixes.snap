@@ -47,7 +47,7 @@ Settings:
 07:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
-     | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=a760dd5c2484ff73]
+     | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=c6aa01dc3efd24bc]
 
 ## Window 2 (after request 2)
 Settings: relative to window 1
@@ -81,7 +81,7 @@ Settings: relative to window 1
 07:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
-     | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=a760dd5c2484ff73]
+     | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=c6aa01dc3efd24bc]
 08:message/assistant:
     Done.
 09:message/developer:
@@ -99,4 +99,4 @@ Settings: relative to window 1
 12:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
-     | {"descriptions":["View a local image file from the filesystem when visual inspection is needed. Use this...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=dafcf2a1f1aff990]
+     | {"descriptions":["View a local image file from the filesystem when visual inspection is needed. Use this...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=3ca0f924f3a27fd1]

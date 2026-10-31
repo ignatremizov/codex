@@ -1,5 +1,6 @@
 pub(crate) mod apply_patch;
 pub(crate) mod apply_patch_spec;
+mod compact;
 mod config;
 mod current_time;
 mod dynamic;
@@ -64,6 +65,7 @@ pub(crate) use crate::tools::code_mode::CodeModeWaitHandler;
 pub use apply_patch::ApplyPatchHandler;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::protocol::AskForApproval;
+pub(crate) use compact::CompactHandler;
 pub(crate) use config::ConfigTool;
 pub use current_time::CurrentTimeHandler;
 pub use dynamic::DynamicToolHandler;

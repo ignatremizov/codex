@@ -10,6 +10,7 @@ use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_core::compact::SUMMARY_PREFIX;
 use codex_core::config::Config;
 use codex_exec_server::LOCAL_FS;
+use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
@@ -49,6 +50,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
+use core_test_support::ThreadIdle;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::hooks::trust_discovered_hooks;
@@ -954,8 +956,11 @@ async fn guardian_rejected_compaction_leaves_the_active_turn_running() -> Result
         body: sse(vec![ev_completed("active-turn")]),
     }]])
     .await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
         .with_config(|config| config.features.disable(Feature::TokenBudget).unwrap())
+        .with_extensions(Arc::new(extensions.build()))
         .build_with_streaming_server(&server)
         .await?;
     let codex = &test.codex;
@@ -1008,6 +1013,7 @@ async fn guardian_rejected_compaction_leaves_the_active_turn_running() -> Result
         matches!(&outcome, EventMsg::TurnComplete(done) if done.error.is_none()),
         "{outcome:?}"
     );
+    ThreadIdle::wait(codex).await;
 
     codex.submit(Op::Compact).await?;
     let idle_rejection = wait_for_event(codex, |event| {
@@ -1022,6 +1028,7 @@ async fn guardian_rejected_compaction_leaves_the_active_turn_running() -> Result
         codex.agent_status().await,
         AgentStatus::Errored(rejection.message)
     );
+    assert_eq!(server.requests().await.len(), 1);
     Ok(())
 }
 
