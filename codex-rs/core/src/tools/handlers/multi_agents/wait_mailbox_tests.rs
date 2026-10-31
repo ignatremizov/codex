@@ -118,7 +118,7 @@ fn direct_wait_invocation(
         turn,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
-        call_id: "wait-selected".to_string(),
+        call_id: "wait-selected".into(),
         tool_name: Handler::default().tool_name(),
         source: ToolCallSource::Direct,
         payload: ToolPayload::Function {
@@ -129,7 +129,7 @@ fn direct_wait_invocation(
 
 #[tokio::test]
 async fn activity_rechecks_selection_without_claiming_or_consuming() -> anyhow::Result<()> {
-    let (mut session, _) = make_session_and_context().await;
+    let (mut session, turn) = make_session_and_context().await;
     attach_in_memory_thread_store(&mut session).await;
     let session = Arc::new(session);
     let selected = ThreadId::new();
@@ -137,6 +137,7 @@ async fn activity_rechecks_selection_without_claiming_or_consuming() -> anyhow::
     let selection = MailboxSelection::Senders(vec![MailboxSender::Agent(selected)]);
     let wait = wait_for_outcome(
         &session,
+        &turn.sub_id,
         Vec::new(),
         Vec::new(),
         Instant::now() + Duration::from_secs(/*secs*/ 10),
@@ -189,7 +190,7 @@ async fn activity_rechecks_selection_without_claiming_or_consuming() -> anyhow::
 
 #[tokio::test]
 async fn pending_mail_needs_no_activity_signal_and_completion_wins() -> anyhow::Result<()> {
-    let (mut session, _) = make_session_and_context().await;
+    let (mut session, turn) = make_session_and_context().await;
     attach_in_memory_thread_store(&mut session).await;
     let session = Arc::new(session);
     let sender = ThreadId::new();
@@ -197,6 +198,7 @@ async fn pending_mail_needs_no_activity_signal_and_completion_wins() -> anyhow::
     let selection = MailboxSelection::Senders(vec![MailboxSender::Agent(sender)]);
     let (statuses, reason) = wait_for_outcome(
         &session,
+        &turn.sub_id,
         Vec::new(),
         Vec::new(),
         Instant::now(),
@@ -206,6 +208,7 @@ async fn pending_mail_needs_no_activity_signal_and_completion_wins() -> anyhow::
     assert_eq!((statuses, reason), (Vec::new(), WaitReturnReason::Mail));
     let (statuses, reason) = wait_for_outcome(
         &session,
+        &turn.sub_id,
         Vec::new(),
         vec![(
             sender,
@@ -236,13 +239,14 @@ async fn pending_mail_needs_no_activity_signal_and_completion_wins() -> anyhow::
 
 #[tokio::test]
 async fn unselected_pending_mail_does_not_prevent_timeout() -> anyhow::Result<()> {
-    let (mut session, _) = make_session_and_context().await;
+    let (mut session, turn) = make_session_and_context().await;
     attach_in_memory_thread_store(&mut session).await;
     let session = Arc::new(session);
     accept_agent_mail(&session, ThreadId::new()).await?;
     let selection = MailboxSelection::Senders(vec![MailboxSender::Agent(ThreadId::new())]);
     let (statuses, reason) = wait_for_outcome(
         &session,
+        &turn.sub_id,
         Vec::new(),
         Vec::new(),
         Instant::now(),
@@ -255,7 +259,7 @@ async fn unselected_pending_mail_does_not_prevent_timeout() -> anyhow::Result<()
 
 #[tokio::test]
 async fn ready_terminal_subscription_wins_over_selected_mail() -> anyhow::Result<()> {
-    let (mut session, _) = make_session_and_context().await;
+    let (mut session, turn) = make_session_and_context().await;
     attach_in_memory_thread_store(&mut session).await;
     let session = Arc::new(session);
     let (sender, _) = make_session_and_context().await;
@@ -266,6 +270,7 @@ async fn ready_terminal_subscription_wins_over_selected_mail() -> anyhow::Result
     let selection = MailboxSelection::Senders(vec![MailboxSender::Agent(sender.thread_id)]);
     let (statuses, reason) = wait_for_outcome(
         &session,
+        &turn.sub_id,
         vec![(sender.thread_id, subscription)],
         Vec::new(),
         Instant::now(),
@@ -318,7 +323,7 @@ async fn direct_result_carries_operation_but_nested_retains_completion_only_reso
                 "return_reason": "mail",
                 "mail_only_targets": [sender.to_string()],
             }),
-            invocation.call_id.clone(),
+            invocation.call_id.as_str().to_owned(),
             MailboxSelection::Senders(vec![MailboxSender::Agent(sender)]),
         ),
     );
@@ -403,7 +408,7 @@ async fn same_invocation_recovers_immediately_without_expanding_fixed_membership
         invocation: MailboxInvocation {
             receiver_thread_id: session.thread_id,
             turn_id: turn.sub_id.clone(),
-            tool_call_id: invocation.call_id.clone(),
+            tool_call_id: invocation.call_id.as_str().to_owned(),
         },
         selection: MailboxSelection::Senders(vec![MailboxSender::Agent(sender)]),
     };
@@ -433,7 +438,7 @@ async fn same_invocation_recovers_immediately_without_expanding_fixed_membership
         ),
         (
             expected_output.clone(),
-            invocation.call_id.clone(),
+            invocation.call_id.as_str().to_owned(),
             params.selection.clone()
         ),
     );
