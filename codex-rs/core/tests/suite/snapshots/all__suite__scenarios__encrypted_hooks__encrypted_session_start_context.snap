@@ -20,6 +20,7 @@ Scenario: A synchronous MCP SessionStart hook returns a public status and marked
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent

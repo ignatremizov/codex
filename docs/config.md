@@ -88,8 +88,9 @@ deny an otherwise globally allowed fork. This role-local exception projects
 only `allow_history_forks`, not arbitrary agent settings or provider/permission
 overrides. Configured default-role identity is retained for cold reload, and V1
 and V2 restores reapply the saved role's authorization without replacing live
-runtime permissions or service-tier authority. V1 restore keeps its existing
-caller-model precedence; V2 keeps its existing stored-model precedence.
+runtime permissions or service-tier authority. When `resume_agent` reopens a
+child in the same owning session, omitted model and reasoning options keep
+the child's saved values; a role's history authorization does not change them.
 
 Use V1 `fork_context = true` for full history, or V2 `fork_turns = "all"` or a
 positive integer string for full or recent-turn context. Selecting a history

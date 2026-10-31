@@ -30,7 +30,7 @@ impl ToolExecutor<ToolInvocation> for Handler {
 
     fn search_info(&self) -> Option<ToolSearchInfo> {
         multi_agent_tool_search_info(
-            "resume_agent resume reopen closed agent subagent thread id target",
+            "resume_agent resume reopen closed agent subagent thread id target model reasoning effort",
             self.spec(),
         )
     }
@@ -112,27 +112,6 @@ async fn handle_resume_agent(
     };
     let needs_restore =
         matches!(status, AgentStatus::NotFound) || resume_plan.ownership.transfers_ownership();
-    let mut live_adoption_error = None;
-    if let Some(thread) = live_thread
-        && !needs_restore
-        && receiver_thread_id != session.thread_id()
-    {
-        match local_agent_control
-            .ensure_v1_completion_watcher(
-                thread,
-                resumed_session_source.clone(),
-                args.w,
-                status.clone(),
-            )
-            .await
-        {
-            Ok(adopted_status) => status = adopted_status,
-            Err(err) => {
-                live_adoption_error = Some(collab_agent_error(receiver_thread_id, err));
-            }
-        }
-    }
-
     session
         .emit_turn_item_started(
             &turn,
@@ -161,7 +140,7 @@ async fn handle_resume_agent(
         .await;
 
     let mut adoption = None;
-    let (receiver_agent, error) = if needs_restore {
+    let (receiver_agent, target_thread, mut error) = if needs_restore {
         let result = Box::pin(try_resume_closed_agent(
             &session,
             &turn,
@@ -176,43 +155,46 @@ async fn handle_resume_agent(
             Ok((agent, thread, committed_adoption)) => {
                 adoption = committed_adoption;
                 status = agent.status;
-                let error = if !matches!(status, AgentStatus::NotFound)
-                    && receiver_thread_id != session.thread_id()
-                {
-                    match local_agent_control
-                        .ensure_v1_completion_watcher(
-                            thread,
-                            resumed_session_source,
-                            args.w,
-                            status.clone(),
-                        )
-                        .await
-                    {
-                        Ok(adopted_status) => {
-                            status = adopted_status;
-                            None
-                        }
-                        Err(err) => Some(collab_agent_error(receiver_thread_id, err)),
-                    }
-                } else {
-                    None
-                };
                 (
                     local_agent_control
                         .get_agent_presentation_ref(receiver_thread_id)
                         .await
                         .unwrap_or(receiver_agent),
-                    error,
+                    Some(thread),
+                    None,
                 )
             }
             Err(error) => {
                 status = AgentStatus::NotFound;
-                (receiver_agent, Some(error))
+                (receiver_agent, None, Some(error))
             }
         }
     } else {
-        (receiver_agent, live_adoption_error)
+        (receiver_agent, live_thread, None)
     };
+    if let Some(thread) = target_thread {
+        if (args.model.is_some() || args.reasoning_effort.is_some())
+            && let Err(err) = local_agent_control
+                .update_resumed_agent_model(&thread, args.model.as_deref(), args.reasoning_effort)
+                .await
+        {
+            error = Some(collab_agent_error(receiver_thread_id, err));
+        }
+        if error.is_none() && !matches!(status, AgentStatus::NotFound) {
+            match local_agent_control
+                .ensure_v1_completion_watcher(
+                    thread,
+                    resumed_session_source,
+                    args.w,
+                    status.clone(),
+                )
+                .await
+            {
+                Ok(adopted_status) => status = adopted_status,
+                Err(err) => error = Some(collab_agent_error(receiver_thread_id, err)),
+            }
+        }
+    }
     session
         .emit_turn_item_completed(
             &turn,
@@ -289,6 +271,8 @@ impl CoreToolRuntime for Handler {
 struct ResumeAgentArgs {
     id: String,
     task: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     w: ResponseObservationPolicy,
 }
