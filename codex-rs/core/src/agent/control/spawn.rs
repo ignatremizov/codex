@@ -245,17 +245,57 @@ impl LocalAgentControl {
 
     /// Reload under the provided parent or recover it for a cold, environment-restricted child.
     /// Keep the returned residency pin until the caller has submitted its input.
-    pub(crate) async fn ensure_v3_agent_loaded(
+    pub(crate) fn ensure_v3_agent_loaded(
+        &self,
+        config: Config,
+        thread_id: ThreadId,
+        parent: Option<Arc<CodexThread>>,
+    ) -> futures::future::BoxFuture<'_, CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>>>
+    {
+        Box::pin(async move {
+            let membership = self.runtime.admit_start()?;
+            let control = self.clone();
+            tokio::spawn(async move {
+                control
+                    .ensure_v3_agent_loaded_serialized(config, thread_id, parent, membership)
+                    .await
+            })
+            .await
+            .map_err(|error| CodexErr::Fatal(format!("agent restoration worker failed: {error}")))?
+        })
+    }
+
+    async fn ensure_v3_agent_loaded_serialized(
         &self,
         mut config: Config,
         thread_id: ThreadId,
-        mut parent: Option<Arc<CodexThread>>,
+        parent: Option<Arc<CodexThread>>,
+        membership: AgentTreeMembership,
     ) -> CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-        let membership = self.runtime.admit_start()?;
         let state = self.runtime.upgrade()?;
+        let lifecycle = state.agent_lifecycle_lock(thread_id).lock_owned().await;
+        state.ensure_membership_mutation_allowed(thread_id).await?;
+        state.check_restoration_fence(thread_id)?;
+        if let Some(alias) = self.current_agent_alias(thread_id).await?
+            && (Some(alias.session_id) != self.bound_session_id()
+                || alias.state != codex_agent_graph_store::AgentAliasState::Active)
+        {
+            return Err(CodexErr::InvalidRequest(format!(
+                "agent {thread_id} no longer belongs to this open V3 tree"
+            )));
+        }
         if parent.is_none()
             && let Ok(thread) = state.get_thread(thread_id).await
         {
+            if !thread.is_running()
+                || !self
+                    .runtime
+                    .shares_tree_with(&thread.session.services.local_agent_runtime)
+            {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "agent {thread_id} is unavailable in this V3 tree"
+                )));
+            }
             return self.runtime.pin_v2_residency(&thread).await;
         }
         let registered_metadata = self
@@ -336,27 +376,37 @@ impl LocalAgentControl {
         };
         // A follow-up can come from a sibling or skip an unloaded parent.
         // Restore the actual owner before applying the child's saved environment limit.
-        if parent.is_none()
+        let parent = if parent.is_none()
             && evicted_environments.is_none()
             && initial_history.resumed_spawn_environment_ids().is_some()
         {
             let parent_id = session_source.parent_thread_id().ok_or_else(|| {
                 CodexErr::InvalidRequest(format!("missing parent for restricted child {thread_id}"))
             })?;
-            parent = Some(if let Ok(owner) = state.get_thread(parent_id).await {
-                owner
+            if let Ok(owner) = state.get_thread(parent_id).await {
+                Some(owner)
             } else {
+                // Subtree handoff locks ancestors first. Restore the missing parent
+                // outside the child gate, then revalidate ownership and history.
                 let root_id = self
                     .runtime
                     .registry
                     .agent_id_for_path(&AgentPath::root())
                     .ok_or(CodexErr::ThreadNotFound(parent_id))?;
                 let root = state.get_thread(root_id).await?;
-                Box::pin(self.load_suspended_child(&root, parent_id))
-                    .await?
-                    .thread
-            });
-        }
+                drop(lifecycle);
+                let owner = self.load_suspended_child(&root, parent_id).await?.thread;
+                return Box::pin(self.ensure_v3_agent_loaded_serialized(
+                    config,
+                    thread_id,
+                    Some(owner),
+                    membership,
+                ))
+                .await;
+            }
+        } else {
+            parent
+        };
         let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
         if let Some(parent) = &parent {
             let parent_thread_id = parent.session.thread_id;
@@ -624,42 +674,37 @@ impl LocalAgentControl {
                 if let Some(parent_thread_id) = owner_thread_id {
                     self.validate_loaded_v3_child(&reloaded_thread.thread, parent_thread_id)?;
                 }
-                let runtime = self.runtime.clone();
-                let control = self.clone();
-                // Finish registration even if the sender is cancelled while acquiring its pin.
-                tokio::spawn(async move {
-                    let _membership = membership;
-                    let residency_pin = runtime.pin_v2_residency(&reloaded_thread.thread).await?;
-                    runtime.registry.clear_evicted_environments(thread_id);
-                    residency_slot.commit();
-                    let child_agent_path = notification_source.get_agent_path();
-                    let child_reference = child_agent_path
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| reloaded_thread.thread_id.to_string());
-                    control
-                        .maybe_start_completion_watcher(
-                            &reloaded_thread.thread,
-                            Some(notification_source),
-                            child_reference,
-                            child_agent_path,
-                            MultiAgentVersion::V3,
+                let residency_pin = self
+                    .runtime
+                    .pin_v2_residency(&reloaded_thread.thread)
+                    .await?;
+                self.runtime.registry.clear_evicted_environments(thread_id);
+                residency_slot.commit();
+                let child_agent_path = notification_source.get_agent_path();
+                let child_reference = child_agent_path
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| reloaded_thread.thread_id.to_string());
+                self.maybe_start_completion_watcher(
+                    &reloaded_thread.thread,
+                    Some(notification_source),
+                    child_reference,
+                    child_agent_path,
+                    MultiAgentVersion::V3,
+                )
+                .await;
+                // Register before listeners can forward events from the resumed thread.
+                if let Some(client_metadata) = subagent_analytics {
+                    reloaded_thread
+                        .thread
+                        .emit_subagent_session_started(
+                            client_metadata,
+                            Some(stored_thread.created_at),
                         )
                         .await;
-                    // Register before listeners can forward events from the resumed thread.
-                    if let Some(client_metadata) = subagent_analytics {
-                        reloaded_thread
-                            .thread
-                            .emit_subagent_session_started(
-                                client_metadata,
-                                Some(stored_thread.created_at),
-                            )
-                            .await;
-                    }
-                    state.notify_thread_created(reloaded_thread.thread_id);
-                    Ok(residency_pin)
-                })
-                .await?
+                }
+                state.notify_thread_created(reloaded_thread.thread_id);
+                Ok(residency_pin)
             }
             Err(err) => {
                 if let Ok(thread) = state.get_thread(thread_id).await {

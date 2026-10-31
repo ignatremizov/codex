@@ -341,6 +341,7 @@ mod mcp_runtime;
 mod model_catalog_settings;
 mod model_id_mapping;
 pub(crate) mod multi_agents;
+mod ownership_handoff;
 mod passive_final_activity;
 mod plugin_selection;
 mod prompt_input;

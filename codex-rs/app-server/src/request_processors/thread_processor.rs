@@ -57,6 +57,7 @@ use codex_protocol::config_types::MultiAgentMode;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::plain_output_text;
+use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::rollout_without_exact_rollback_ranges;
 use codex_thread_store::LocalHistoryAccount;
@@ -3062,11 +3063,12 @@ impl ThreadRequestProcessor {
         let fallback_provider = self.config.model_provider_id.clone();
 
         for stored_thread in stored_threads {
-            let (thread, _) = thread_from_stored_thread(
+            let (mut thread, _) = thread_from_stored_thread(
                 stored_thread,
                 fallback_provider.as_str(),
                 &self.config.cwd,
             )?;
+            self.apply_current_agent_ownership(&mut thread).await?;
             data.push(thread);
         }
 
@@ -3257,17 +3259,18 @@ impl ThreadRequestProcessor {
         })
     }
 
-    fn thread_search_stored_rows(
+    async fn thread_search_stored_rows(
         &self,
         search_results: Vec<StoredThreadSearchResult>,
     ) -> Result<Vec<ThreadSearchResult>, JSONRPCErrorError> {
         let mut data = Vec::with_capacity(search_results.len());
         for result in search_results {
-            let (thread, _) = thread_from_stored_thread(
+            let (mut thread, _) = thread_from_stored_thread(
                 result.thread,
                 &self.config.model_provider_id,
                 &self.config.cwd,
             )?;
+            self.apply_current_agent_ownership(&mut thread).await?;
             data.push(ThreadSearchResult {
                 thread,
                 snippet: result.snippet,
@@ -3281,7 +3284,7 @@ impl ThreadRequestProcessor {
         &self,
         search_results: Vec<StoredThreadSearchResult>,
     ) -> Result<Vec<ThreadSearchResult>, JSONRPCErrorError> {
-        let mut data = self.thread_search_stored_rows(search_results)?;
+        let mut data = self.thread_search_stored_rows(search_results).await?;
         let statuses = self
             .thread_watch_manager
             .loaded_statuses_for_threads(data.iter().map(|result| result.thread.id.clone()))
@@ -3298,7 +3301,7 @@ impl ThreadRequestProcessor {
         &self,
         search_results: Vec<StoredThreadSearchResult>,
     ) -> Result<Vec<ThreadSearchResult>, JSONRPCErrorError> {
-        let mut data = self.thread_search_stored_rows(search_results)?;
+        let mut data = self.thread_search_stored_rows(search_results).await?;
         enrich_loaded_threads(
             &self.thread_manager,
             &self.thread_watch_manager,
@@ -3412,6 +3415,28 @@ impl ThreadRequestProcessor {
                 })?
         };
 
+        // A saved worker can be inspected without resuming it. Use its explicit
+        // startup version when the local store supplied a rollout path.
+        if loaded_thread.is_none()
+            && matches!(
+                &thread.source,
+                codex_app_server_protocol::SessionSource::SubAgent(
+                    SubAgentSource::ThreadSpawn { .. }
+                )
+            )
+            && let Some(path) = thread.path.as_deref()
+            && let Ok(metadata) = codex_rollout::read_session_meta_line(path).await
+            && metadata.meta.id == thread_id
+            && let Some(version) = metadata.meta.multi_agent_version
+        {
+            thread.can_accept_direct_input = Some(can_accept_direct_input(
+                Some(version),
+                &metadata.meta.source,
+            ));
+        }
+        self.apply_current_agent_ownership(&mut thread)
+            .await
+            .map_err(ThreadReadViewError::JsonRpc)?;
         thread.daybreak_enabled = pending_preference.resolve(thread.daybreak_enabled);
 
         let has_live_in_progress_turn = if let Some(loaded_thread) = loaded_thread.as_ref() {

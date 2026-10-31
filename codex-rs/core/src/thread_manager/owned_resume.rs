@@ -406,25 +406,47 @@ impl ThreadManager {
     ) -> CodexResult<NewThread> {
         let config = options.config.clone();
         let initial_history = options.initial_history.clone();
+        let thread_id = match &initial_history {
+            InitialHistory::Resumed(history) => Some(history.conversation_id),
+            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
+        };
+        let _target_guard = match thread_id {
+            Some(id) => {
+                let guard = self.state.agent_lifecycle_lock(id).lock_owned().await;
+                self.state.ensure_membership_mutation_allowed(id).await?;
+                Some(guard)
+            }
+            None => None,
+        };
+        // A promoted V3 Main still has its original spawn source in history. Route it
+        // through native alias recovery so that source does not become its live identity.
+        let needs_v3_ownership_recovery = if self.state.agent_control_factory.is_none()
+            && initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V3)
+            && initial_history
+                .get_resumed_session_sources()
+                .is_some_and(|(source, _)| {
+                    matches!(
+                        source,
+                        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+                    )
+                })
+            && let Some(id) = thread_id
+        {
+            self.state
+                .current_agent_alias(id)
+                .await?
+                .is_some_and(|alias| {
+                    alias.session_id == SessionId::from(id) && alias.agent_ref == 1
+                })
+        } else {
+            false
+        };
         if self.state.agent_control_factory.is_some()
-            || initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V3)
+            || (initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V3)
+                && !needs_v3_ownership_recovery)
         {
             // The selected host owns generic resume. Alias recovery is not permission to
             // bind that request to a concrete local controller or mutate its local graph.
-            let _lifecycle = match &initial_history {
-                InitialHistory::Resumed(history) => {
-                    let guard = self
-                        .state
-                        .agent_lifecycle_lock(history.conversation_id)
-                        .lock_owned()
-                        .await;
-                    self.state
-                        .ensure_membership_mutation_allowed(history.conversation_id)
-                        .await?;
-                    Some(guard)
-                }
-                InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
-            };
             let control = self
                 .agent_control_for_resumed_history(&config, &initial_history)
                 .await?;
@@ -441,18 +463,6 @@ impl ThreadManager {
                 .await
                 .map(ThreadSpawnResult::into_new_thread);
         }
-        let thread_id = match &initial_history {
-            InitialHistory::Resumed(history) => Some(history.conversation_id),
-            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
-        };
-        let _target_guard = match thread_id {
-            Some(id) => {
-                let guard = self.state.agent_lifecycle_lock(id).lock_owned().await;
-                self.state.ensure_membership_mutation_allowed(id).await?;
-                Some(guard)
-            }
-            None => None,
-        };
         let loaded_thread = {
             let threads = self.state.threads.read().await;
             thread_id.and_then(|id| threads.get(&id)).cloned()
@@ -563,7 +573,14 @@ impl ThreadManager {
             {
                 // An explicitly loaded root rollout may live outside the local index.
                 // Its identity-matched metadata already supplies the durable source.
-                recorded_source
+                if matches!(
+                    &recorded_source,
+                    SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+                ) {
+                    self.state.session_source.clone()
+                } else {
+                    recorded_source
+                }
             } else if let Some(stored) = unindexed_legacy_source {
                 let recorded_source = stored.source.clone();
                 control
@@ -665,7 +682,9 @@ impl ThreadManager {
         let is_resumed_thread = matches!(&initial_history, InitialHistory::Resumed(_));
         options.session_source = Some(source.clone());
         options.thread_source = thread_source;
-        if controlled_child {
+        // Worker sources and current roots supply their authoritative parent here.
+        // Specialized saved subagents still restore the parent from their rollout.
+        if alias.is_some() && (controlled_child || owner_id == thread_id) {
             options
                 .thread_extension_init
                 .insert(crate::session::AgentSessionOwnershipOverride {

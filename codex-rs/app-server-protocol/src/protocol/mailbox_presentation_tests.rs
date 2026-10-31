@@ -24,6 +24,7 @@ use pretty_assertions::assert_eq;
 
 fn send_item() -> CollabAgentToolCallItem {
     CollabAgentToolCallItem {
+        lifecycle: None,
         id: "mail-send".to_string(),
         tool: CollabAgentTool::SendInput,
         status: CollabAgentToolCallStatus::InProgress,
@@ -190,6 +191,7 @@ fn structured_mailbox_metadata_survives_live_transport_and_rollout_replay() {
                     turn_attribution: None,
                     root_turn_id: None,
                     turn_id: "turn".to_string(),
+                    client_turn_id: None,
                     trace_id: None,
                     started_at: None,
                     model_context_window: None,
@@ -345,6 +347,7 @@ fn mailbox_read_item_survives_live_transport_and_rollout_replay() {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn".to_string(),
+            client_turn_id: None,
             trace_id: None,
             started_at: None,
             model_context_window: None,

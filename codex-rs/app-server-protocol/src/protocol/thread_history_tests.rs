@@ -83,6 +83,7 @@ fn orphan_completion_preserves_an_unrelated_active_turn_and_its_following_items(
         .expect("terminal completion"),
     );
     let wait = codex_protocol::items::CollabAgentToolCallItem {
+        lifecycle: None,
         input_batch: None,
         target_messages: None,
         queue_input: None,
@@ -1097,6 +1098,7 @@ fn detached_user_shell_activity_does_not_replace_the_active_turn() {
             changed_turns: vec![ThreadHistoryTurnMetadata {
                 turn_id: shell_turn_id.to_string(),
                 root_turn_id: None,
+                client_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
                 started_at: None,
@@ -3253,6 +3255,7 @@ fn reconstructs_collab_resume_end_item() {
     assert_eq!(
         item.payload,
         ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             input_batch: None,
             target_messages: None,
             queue_input: None,
@@ -3313,6 +3316,7 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             input_batch: None,
             target_messages: None,
             queue_input: None,
@@ -3391,6 +3395,7 @@ fn reconstructs_interrupted_send_input_as_completed_collab_call() {
     assert_eq!(
         turns[0].items[1].payload,
         ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             input_batch: None,
             target_messages: None,
             queue_input: None,
@@ -3648,6 +3653,7 @@ fn legacy_wait_end_preserves_canonical_failure() {
         thread_id,
         turn_id: builder.ensure_turn().id.clone(),
         item: CoreTurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+            lifecycle: None,
             input_batch: None,
             target_messages: None,
             queue_input: None,

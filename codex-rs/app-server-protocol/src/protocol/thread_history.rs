@@ -1372,6 +1372,7 @@ impl ThreadHistoryBuilder {
         payload: &codex_protocol::protocol::CollabAgentSpawnBeginEvent,
     ) {
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             id: payload.call_id.clone(),
@@ -1422,6 +1423,7 @@ impl ThreadHistoryBuilder {
             None => (Vec::new(), Vec::new(), HashMap::new()),
         };
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1448,6 +1450,7 @@ impl ThreadHistoryBuilder {
         payload: &codex_protocol::protocol::CollabAgentInteractionBeginEvent,
     ) {
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1480,6 +1483,7 @@ impl ThreadHistoryBuilder {
         let receiver_id = payload.receiver_thread_id.to_string();
         let received_status = CollabAgentState::from(payload.status.clone());
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1523,6 +1527,7 @@ impl ThreadHistoryBuilder {
         payload: &codex_protocol::protocol::CollabWaitingBeginEvent,
     ) {
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1585,6 +1590,7 @@ impl ThreadHistoryBuilder {
             .map(|(id, status)| (id.to_string(), CollabAgentState::from(status.clone())))
             .collect();
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1611,6 +1617,7 @@ impl ThreadHistoryBuilder {
         payload: &codex_protocol::protocol::CollabCloseBeginEvent,
     ) {
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1645,6 +1652,7 @@ impl ThreadHistoryBuilder {
         .into_iter()
         .collect();
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1671,6 +1679,7 @@ impl ThreadHistoryBuilder {
         payload: &codex_protocol::protocol::CollabResumeBeginEvent,
     ) {
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,
@@ -1708,6 +1717,7 @@ impl ThreadHistoryBuilder {
         .into_iter()
         .collect();
         let item = ThreadItemPayload::CollabAgentToolCall {
+            lifecycle: None,
             target_messages: None,
             queue_input: None,
             observe_commentary: None,

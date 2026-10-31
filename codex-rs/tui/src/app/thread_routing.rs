@@ -293,6 +293,9 @@ impl App {
             || self.chat_widget.thread_stream_disconnected
             || self.active_thread_id() != Some(target_session.thread_id)
             || self
+                .history_recovery_required
+                .contains(&target_session.thread_id)
+            || self
                 .threads
                 .thread_event_channels
                 .get(&target_session.thread_id)
@@ -2016,7 +2019,11 @@ impl App {
             let now = Instant::now();
             self.recap.seed_from_turns(&turns, now);
             self.schedule_recap_check(thread_id, now);
-            self.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+            self.replay_thread_snapshot_with_kind(
+                snapshot,
+                /*resume_restored_queue*/ false,
+                ReplayKind::ThreadSnapshot,
+            );
             if let Some(turn) = probe
                 && let Some(owner) = owner
                 && let Some(handle) = self.backend_registry.request_handle(owner)
@@ -2279,6 +2286,7 @@ impl App {
         (active_thread_id != primary_thread_id).then_some((active_thread_id, primary_thread_id))
     }
 
+    #[cfg(test)]
     pub(super) fn replay_thread_snapshot(
         &mut self,
         snapshot: ThreadEventSnapshot,
