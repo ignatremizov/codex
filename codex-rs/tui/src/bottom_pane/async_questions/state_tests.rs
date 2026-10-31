@@ -692,6 +692,21 @@ fn answered_questions_do_not_reopen_when_history_precedes_local_drafts() {
 }
 
 #[test]
+fn restoring_a_locally_accepted_answer_still_requires_a_receipt() {
+    let mut original = editor();
+    let first_id = original.state.pending[0].question_id.clone();
+    original.accept_answer();
+
+    let mut restored = editor();
+    restored.restore(original.capture());
+    assert_eq!(restored.state.pending, original.state.pending);
+    assert!(!restored.is_answer_confirmed(&first_id));
+
+    restored.resolve_answers(std::slice::from_ref(&first_id));
+    assert!(restored.is_answer_confirmed(&first_id));
+}
+
+#[test]
 fn oversized_question_ids_keep_questions_answerable_without_echoing_the_id() {
     let mut editor = editor();
     editor.clear_pending();

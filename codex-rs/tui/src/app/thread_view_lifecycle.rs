@@ -281,6 +281,8 @@ impl App {
         thread_id: ThreadId,
     ) {
         self.chat_widget
+            .set_question_backend(app_server.backend_id());
+        self.chat_widget
             .set_task_mentions_enabled(app_server.task_tools_available(thread_id));
         self.chat_widget
             .note_rendered_width(tui.terminal.last_known_screen_size.width);
@@ -369,6 +371,12 @@ impl App {
             WidgetSelection::Select(key) | WidgetSelection::Install(key) => {
                 self.thread_views.selected_backend_id() == key.backend_id
             }
+        };
+        let question_backend_id = match &next {
+            WidgetSelection::Replace(_, thread_id) => self
+                .conversation_backend_id(*thread_id)
+                .unwrap_or_else(|| self.thread_views.selected_backend_id()),
+            WidgetSelection::Select(key) | WidgetSelection::Install(key) => key.backend_id,
         };
         let departing = &mut self.thread_views.current_mut().chat_widget;
         if departing.has_realtime_handoff() && !departing.realtime_conversation_is_running() {
@@ -483,6 +491,8 @@ impl App {
             chat_widget.set_primary_collab_agent_metadata(primary_thread_id);
         }
         chat_widget.restore_kill_buffer_snapshot(previous.take_kill_buffer_snapshot());
+        chat_widget.inherit_agent_questions(previous);
+        chat_widget.set_question_backend(question_backend_id);
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);
         if previous.realtime_conversation_is_running() {
             previous.park_voice();

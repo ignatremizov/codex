@@ -826,15 +826,30 @@ impl App {
                 {
                     return;
                 }
+                // Retained question editors can outlive the task whose channels were reset.
+                self.reconcile_agent_question_receipt(
+                    app_server_client.backend_id().thread(thread_id),
+                    &notification,
+                );
                 let untracked_thread =
                     self.primary_thread_id.is_some() && !self.owns_thread_for_routing(thread_id);
-                if untracked_thread
-                    && !self
+                let question_needs_parent =
+                    super::agent_questions::is_native_async_question(&notification)
+                        && Some(thread_id) != self.agent_root_thread_id()
+                        && self
+                            .threads
+                            .agent_navigation
+                            .parent_thread_id(thread_id)
+                            .is_none();
+                if untracked_thread || question_needs_parent {
+                    let owned = self
                         .owns_untracked_notification(app_server_client, thread_id, &notification)
-                        .await
-                {
-                    return;
+                        .await;
+                    if untracked_thread && !owned {
+                        return;
+                    }
                 }
+                self.track_agent_questions(app_server_client, thread_id, &notification);
                 let result = if self.primary_thread_id.is_none() && !background_voice {
                     self.enqueue_primary_thread_notification(notification).await
                 } else {

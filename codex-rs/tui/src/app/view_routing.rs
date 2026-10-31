@@ -168,6 +168,7 @@ impl App {
                 | AppEvent::LookupMessageHistoryEntry { .. }
                 | AppEvent::LookupMessageHistoryBatch { .. }
                 | AppEvent::Dot(crate::dot::Event::Send { .. })
+                | AppEvent::AnswerAgentQuestion(_)
         ) || (event.has_independent_destination()
             && view_id
                 .backend_id
