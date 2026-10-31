@@ -16,18 +16,21 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=9206703d606fd6c9):
-        - namespace/functions; hash=53a1496b8cb346ba
+00:additional_tools/developer (3; hash=3f1bcc236ac4973c):
+        - namespace/functions; hash=976a5339c8ee8520
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input_async
+          - function/send_user_message_async
           - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=1197ef52437e1b83
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -57,17 +60,20 @@ Settings:
 ## Window 2 (after request 3: input diverged at item 00)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=ef5c95aeb6799fba):
-        - namespace/functions; hash=b734d9ddd4d3e8ed
+00:additional_tools/developer (3; hash=102cf5f86d177d93):
+        - namespace/functions; hash=0497459dcd7b366f
           - custom/exec
           - function/wait
+          - function/compact
+          - function/request_user_input_async
           - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=1197ef52437e1b83
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent

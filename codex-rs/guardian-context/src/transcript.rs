@@ -345,6 +345,7 @@ fn collect_transcript_for_review(
                             | "followup_task"
                             | "interrupt_agent"
                             | "stop_agent"
+                            | "resume_agent"
                     )
                 {
                     entries.push(ConversationTranscriptEntry {

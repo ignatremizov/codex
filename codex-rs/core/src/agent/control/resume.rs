@@ -757,6 +757,14 @@ impl LocalAgentControl {
             apply_restored_agent_model(&mut config, stored_model, stored_model_provider)?;
             config.model_reasoning_effort = stored_reasoning_effort;
             config.service_tier = stored_service_tier;
+        } else if multi_agent_version == MultiAgentVersion::V1
+            && matches!(authority, ResumeAuthority::ModelControlled)
+            && session_source.is_non_root_agent()
+        {
+            // Resume the owned child's model choices without changing the caller's provider
+            // or service-tier authority. Explicit resume_agent overrides are applied later.
+            config.model = stored_model.or(config.model);
+            config.model_reasoning_effort = stored_reasoning_effort;
         }
         let parent_thread_id = session_source
             .parent_thread_id()

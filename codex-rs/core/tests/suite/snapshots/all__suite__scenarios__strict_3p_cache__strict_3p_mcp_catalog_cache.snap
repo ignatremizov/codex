@@ -20,14 +20,17 @@ Settings:
         - namespace/functions; hash=<INITIAL_BUILD_HASH>
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input_async
+          - function/send_user_message_async
           - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b6ae17ff940f314e
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
