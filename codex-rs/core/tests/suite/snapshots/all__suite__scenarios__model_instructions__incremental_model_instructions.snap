@@ -16,13 +16,16 @@ Settings:
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=86ed27a8ce319b21):
-        - namespace/functions; hash=3fd5e7004553e7b9
+00:additional_tools/developer (2; hash=3c92204b3db85fc4):
+        - namespace/functions; hash=a57ec362693c0b91
           - function/exec_command
           - function/write_stdin
+          - function/update_plan
+          - function/compact
           - function/request_user_input
           - function/view_image
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=d492855cc7064c73
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=f5b7ae1735df8bba
+          - function/check_mail
           - function/close_agent
           - function/resume_agent
           - function/send_input
@@ -63,13 +66,16 @@ Settings:
 ## Window 2 (after request 4: input diverged at item 01)
 Settings: same as window 1
 -- request 5 (turn) --
-00:additional_tools/developer (2; hash=86ed27a8ce319b21):
-        - namespace/functions; hash=3fd5e7004553e7b9
+00:additional_tools/developer (2; hash=3c92204b3db85fc4):
+        - namespace/functions; hash=a57ec362693c0b91
           - function/exec_command
           - function/write_stdin
+          - function/update_plan
+          - function/compact
           - function/request_user_input
           - function/view_image
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=d492855cc7064c73
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=f5b7ae1735df8bba
+          - function/check_mail
           - function/close_agent
           - function/resume_agent
           - function/send_input

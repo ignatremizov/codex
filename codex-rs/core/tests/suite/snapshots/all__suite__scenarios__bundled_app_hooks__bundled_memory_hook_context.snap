@@ -9,12 +9,16 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[3]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <PLUGINS_INSTRUCTIONS>
-    [03] <tools>
+01:message/developer[4]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <PLUGINS_INSTRUCTIONS>
+    [04] <tools>
         Deferred tool namespaces:
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -27,12 +31,16 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
 -- request 2 (compaction) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[3]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <PLUGINS_INSTRUCTIONS>
-    [03] <tools>
+01:message/developer[4]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <PLUGINS_INSTRUCTIONS>
+    [04] <tools>
         Deferred tool namespaces:
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -49,12 +57,16 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
 -- request 3 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[3]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <PLUGINS_INSTRUCTIONS>
-    [03] <tools>
+01:message/developer[4]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <PLUGINS_INSTRUCTIONS>
+    [04] <tools>
         Deferred tool namespaces:
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

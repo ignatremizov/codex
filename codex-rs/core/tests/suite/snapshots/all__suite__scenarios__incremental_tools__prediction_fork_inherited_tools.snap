@@ -16,11 +16,14 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=db5407962f84b284):
-        - namespace/functions; hash=42507901e1c84d86
+00:additional_tools/developer (2; hash=1a4030b1235f72b9):
+        - namespace/functions; hash=0da5130a9b8593e8
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer:
@@ -40,11 +43,14 @@ Settings:
 ## Window 2 (after request 2: input diverged at item 05)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=db5407962f84b284):
-        - namespace/functions; hash=42507901e1c84d86
+00:additional_tools/developer (2; hash=1a4030b1235f72b9):
+        - namespace/functions; hash=0da5130a9b8593e8
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer:

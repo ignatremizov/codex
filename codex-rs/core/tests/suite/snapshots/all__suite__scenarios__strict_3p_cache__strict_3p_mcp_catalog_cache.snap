@@ -20,6 +20,7 @@ Settings:
         - namespace/functions; hash=<INITIAL_BUILD_HASH>
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317

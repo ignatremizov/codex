@@ -21,6 +21,7 @@ use crate::session::command_approval::QueuedSubmission;
 use crate::session::session::Session;
 use crate::session::thread_settings;
 use crate::session::turn_input;
+use crate::state::TaskKind;
 use codex_protocol::approvals::ExecApprovalKind;
 
 use crate::config::Config;
@@ -469,7 +470,7 @@ pub async fn reload_user_config(sess: &Arc<Session>) {
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let local_reset = sess.enabled(Feature::TokenBudget);
-    // Reject invalid settings before interrupting. Ordinary turn construction
+    // Validate before scheduling inline compaction or replacing a turn. Ordinary turn construction
     // validates again after teardown, when a Guardian refresh may have landed.
     let admission = if local_reset {
         Ok(())
@@ -501,6 +502,43 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         if let Err(error) = sess.tx_event.try_send(Event { id: sub_id, msg }) {
             debug!(%error, "dropping compaction rejection because the event channel is closed");
         }
+        return;
+    }
+    let unsupported_turn = loop {
+        let changed = sess.active_turn_transition.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        {
+            let active = sess.active_turn.lock().await;
+            if active.as_ref().is_none_or(|turn| !turn.terminal_pending) {
+                break match active
+                    .as_ref()
+                    .and_then(|active| active.task.as_ref())
+                    .filter(|task| !task.cancellation_token.is_cancelled())
+                {
+                    Some(task) => match task.kind {
+                        TaskKind::Regular => {
+                            super::inline_compaction::request(&task.turn_context);
+                            return;
+                        }
+                        TaskKind::Compact => return,
+                        TaskKind::Review => Some(Arc::clone(&task.turn_context)),
+                    },
+                    None => None,
+                };
+            }
+        }
+        // A finishing task cannot accept inline compaction or be replaced.
+        changed.await;
+    };
+    if let Some(turn_context) = unsupported_turn {
+        sess.send_event(
+            &turn_context,
+            EventMsg::Warning(WarningEvent {
+                message: "Wait for the review to finish before compacting.".to_string(),
+            }),
+        )
+        .await;
         return;
     }
     // Stop the old turn before the compact task picks up the next turn's environments.
