@@ -7,16 +7,18 @@ Scenario: A worker inherits the parent prefix with only the classified developer
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=680fd3366725685c):
-        - namespace/functions; hash=5d1725624851d789
+00:additional_tools/developer (2; hash=2acb50b11f2ae793):
+        - namespace/functions; hash=6329e6b393fbc58a
           - custom/exec
           - function/wait
           - function/compact
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fa938390146e0df3
+          - function/new_context
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fe9bb2eadbbb6b1c
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -56,33 +58,46 @@ Scenario: A worker inherits the parent prefix with only the classified developer
 11:message/user:
     Have a worker check both results.
 -- request 3 (turn) --
-11:function_call/collaboration.spawn_agent:{"fork_turns":"all","message":"Check both inherited results.","task_message":"Check both inherited results.","task_name":"worker"}
-12:function_call_output:{"task_name":"/root/worker"}
-13:message/user:
+12:function_call/collaboration.spawn_agent:{"fork_turns":"all","message":"Check both inherited results.","task_message":"Check both inherited results.","task_name":"worker"}
+13:function_call_output:{"task_name":"/root/worker"}
+14:message/user:
     <ENVIRONMENT_CONTEXT>
 
 ## Window 2 (after request 3: input diverged at item 02)
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=680fd3366725685c):
-        - namespace/functions; hash=5d1725624851d789
+00:additional_tools/developer (2; hash=2acb50b11f2ae793):
+        - namespace/functions; hash=6329e6b393fbc58a
           - custom/exec
           - function/wait
           - function/compact
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fa938390146e0df3
+          - function/new_context
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fe9bb2eadbbb6b1c
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
+02:message/developer[3]:
     [01] Check both results independently.
-    [02] <PERMISSIONS_INSTRUCTIONS>
-03:message/developer:
-    You are /root. Coordinate the investigation.
+    [02] <context_window_guidance>
+        For tasks that may span context windows, use `notes` to maintain a concise checkpoint of the goal, decis... notes, but writes are limited to the current thread. [hash=3eea124e6983e23d]
+
+        It is a good idea to take incremental notes while you work so that you do not miss any important info. Y...ver-run the context window without any documentation. [hash=6d014a8420d908e2]
+
+        If Previous context window id is present in `<context_window>`, it means a context reset occurred and th...tems`, or `search_contents` to locate the item first. [hash=e2d9878e9e72f8c8]
+
+        Treat notes and history as internal bookkeeping. Do not mention them in user-facing messages.
+
+        </context_window_guidance>
+    [03] <PERMISSIONS_INSTRUCTIONS>
+03:function_call_output/agent.thread_hint:Agent name: /root
+    First context window id: <UUID 1>
+    Current context window id: <UUID 1>
 04:message/developer:
     <MULTI_AGENT_ROLE>
 05:message/developer:
@@ -99,12 +114,15 @@ Scenario: A worker inherits the parent prefix with only the classified developer
     The second result is ready.
 11:message/user:
     Have a worker check both results.
-11:function_call/collaboration.spawn_agent:{"fork_turns":"all","message":"Check both inherited results.","task_message":"Check both inherited results.","task_name":"worker"}
-12:function_call_output:aborted
-13:message/developer:
-    You are now a newly spawned child agent. The preceding conversation is inherited parent context. Follow ...are not inherited. Report your result to your parent. [hash=0e586a5d405d39db]
+12:function_call/collaboration.spawn_agent:{"fork_turns":"all","message":"Check both inherited results.","task_message":"Check both inherited results.","task_name":"worker"}
+13:function_call_output:aborted
 14:message/developer:
-    You are a worker. Report to your parent.
+    You are now a newly spawned child agent. The preceding conversation is inherited parent context. Follow ...are not inherited. Report your result to your parent. [hash=0e586a5d405d39db]
 15:message/developer:
+    <MULTI_AGENT_ROLE>
+16:function_call_output/agent.thread_hint:Agent name: /root/worker
+    First context window id: <UUID 2>
+    Current context window id: <UUID 2>
+17:message/developer:
     <MULTI_AGENT_MODE>
-16:agent_message
+18:agent_message

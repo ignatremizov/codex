@@ -52,6 +52,7 @@ use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
 use crate::tools::handlers::multi_agents_v2::FollowupTaskHandler as FollowupTaskHandlerV2;
 use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
 use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHandlerV2;
+use crate::tools::handlers::multi_agents_v2::ResumeAgentHandler as ResumeAgentHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
 use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
@@ -1682,6 +1683,17 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                         model_messages.multi_agent_tool_description_override("wait_agent"),
                     ),
                     exposure,
+                );
+            }
+            if turn_context.multi_agent_version == MultiAgentVersion::V2 {
+                registry.register_trusted_with_native_review(
+                    multi_agent_v2_handler(
+                        ResumeAgentHandlerV2,
+                        tool_namespace,
+                        model_messages.multi_agent_tool_description_override("resume_agent"),
+                    ),
+                    exposure,
+                    native_review,
                 );
             }
             let stop = if turn_context.multi_agent_version == MultiAgentVersion::V3 {

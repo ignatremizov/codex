@@ -6,18 +6,21 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=08fdf601acba9636):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=84bdd2026677db74):
+        - namespace/functions; hash=af40d672a31d5ba5
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
           - function/request_user_input_async
+          - function/send_user_message_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fe9bb2eadbbb6b1c
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -53,18 +56,21 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=08fdf601acba9636):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=84bdd2026677db74):
+        - namespace/functions; hash=af40d672a31d5ba5
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
           - function/request_user_input_async
+          - function/send_user_message_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fe9bb2eadbbb6b1c
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -103,8 +109,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     </command_sessions>
 13:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-14:additional_tools/developer (1; hash=2a7a524a5c95d741):
-        - namespace/functions; hash=429e5891e0f9c86b
+14:additional_tools/developer (1; hash=ce7ee0a87cd451eb):
+        - namespace/functions; hash=7871f7a470f0c22d
           - custom/exec
 15:message/developer:
     <model_instructions>
@@ -118,18 +124,21 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=d5796ee97b1e1527):
-        - namespace/functions; hash=f6f779209c4af0f3
+00:additional_tools/developer (3; hash=b071b402768b1edd):
+        - namespace/functions; hash=a281b52a83283a2a
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
           - function/request_user_input_async
+          - function/send_user_message_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=fe9bb2eadbbb6b1c
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
+          - function/resume_agent
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
@@ -162,8 +171,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     </command_sessions>
 11:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-12:additional_tools/developer (1; hash=fd836d9e37127de2):
-        - namespace/functions; hash=04341bdad1d8e6f6
+12:additional_tools/developer (1; hash=dece3acf134646de):
+        - namespace/functions; hash=e8f953439682bb8c
           - custom/exec
 13:message/developer:
     <model_instructions>
