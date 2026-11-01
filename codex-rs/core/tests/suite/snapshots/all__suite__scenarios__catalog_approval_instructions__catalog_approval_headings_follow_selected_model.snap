@@ -37,24 +37,28 @@ Settings:
           - function/wait_agent
 01:message/developer:
     Help with the workspace.
-02:message/developer:
-    <permissions instructions>
-    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-    # Permission Requests
+02:message/developer[2]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <permissions instructions>
+        Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
+        # Permission Requests
 
-    Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
+        Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
 
-    ## Preferred request mode
+        ## Preferred request mode
 
-    <OMITTED 29 LINES; ~379 TOKENS; hash=d11e3f29e8628ec8>
-    # Model A permission requests
+        <OMITTED 29 LINES; ~379 TOKENS; hash=d11e3f29e8628ec8>
+        # Model A permission requests
 
-    The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
+        The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
 
-    # Model A automatic review
+        # Model A automatic review
 
-    `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
-    </permissions instructions>
+        `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
+        </permissions instructions>
 03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
@@ -91,24 +95,28 @@ Settings: relative to window 1
           - function/wait_agent
 01:message/developer:
     Help with the workspace.
-02:message/developer:
-    <permissions instructions>
-    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-    # Permission Requests
+02:message/developer[2]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <permissions instructions>
+        Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
+        # Permission Requests
 
-    Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
+        Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
 
-    ## Preferred request mode
+        ## Preferred request mode
 
-    <OMITTED 29 LINES; ~379 TOKENS; hash=d11e3f29e8628ec8>
-    # Model A permission requests
+        <OMITTED 29 LINES; ~379 TOKENS; hash=d11e3f29e8628ec8>
+        # Model A permission requests
 
-    The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
+        The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
 
-    # Model A automatic review
+        # Model A automatic review
 
-    `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
-    </permissions instructions>
+        `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
+        </permissions instructions>
 03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
