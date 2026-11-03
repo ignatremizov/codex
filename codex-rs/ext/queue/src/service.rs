@@ -38,6 +38,13 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::sync::broadcast::error::TryRecvError;
 use uuid::Uuid;
 
+use self::steering::QueueDelivery;
+use self::steering::decode_input;
+use self::steering::encode_input;
+
+#[path = "steering.rs"]
+mod steering;
+
 /// Input and caller options for adding a user message to the queue.
 #[derive(Debug)]
 pub struct EnqueueRequest {
@@ -81,6 +88,7 @@ pub struct QueuedItem {
     pub responsesapi_client_metadata: Option<HashMap<String, String>>,
     /// Opaque client ID for the turn this item starts.
     pub client_turn_id: Option<String>,
+    delivery: QueueDelivery,
 }
 
 #[derive(Debug, Error)]
@@ -259,30 +267,39 @@ impl QueuedItemService {
                             };
                             if matches!(
                                 thread.agent_status().await,
-                                AgentStatus::Running
-                                    | AgentStatus::Interrupted
+                                AgentStatus::Interrupted
                                     | AgentStatus::Shutdown
                                     | AgentStatus::NotFound
                             ) {
                                 return;
                             }
-                            match service
-                                .queue
-                                .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
-                                .await
-                            {
-                                Ok(items) if items.is_empty() => {
-                                    if reevaluate_loaded_idle {
+                            if matches!(thread.agent_status().await, AgentStatus::Running) {
+                                match service.dispatch_steers(thread.as_ref()).await {
+                                    Ok(false) => return,
+                                    Ok(true) => {}
+                                    Err(error) => {
+                                        tracing::warn!(%thread_id, %error, "failed to check queued steers");
+                                    }
+                                }
+                            } else {
+                                match service
+                                    .queue
+                                    .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
+                                    .await
+                                {
+                                    Ok(items) if items.is_empty() => {
+                                        if reevaluate_loaded_idle {
+                                            service.wake_if_loaded(thread_id).await;
+                                        }
+                                        return;
+                                    }
+                                    Ok(_) => {
+                                        reevaluate_loaded_idle = false;
                                         service.wake_if_loaded(thread_id).await;
                                     }
-                                    return;
-                                }
-                                Ok(_) => {
-                                    reevaluate_loaded_idle = false;
-                                    service.wake_if_loaded(thread_id).await;
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%thread_id, %error, "failed to check queued user input");
+                                    Err(error) => {
+                                        tracing::warn!(%thread_id, %error, "failed to check queued user input");
+                                    }
                                 }
                             }
                         }
@@ -316,6 +333,24 @@ impl QueuedItemService {
         &self,
         request: EnqueueRequest,
     ) -> Result<QueuedItem, QueueServiceError> {
+        self.enqueue_with_delivery(request, QueueDelivery::NextTurn)
+            .await
+    }
+
+    /// Durably accept active-turn input, falling back to a new turn when idle.
+    pub async fn enqueue_steer(
+        &self,
+        request: EnqueueRequest,
+    ) -> Result<QueuedItem, QueueServiceError> {
+        self.enqueue_with_delivery(request, QueueDelivery::Steer)
+            .await
+    }
+
+    async fn enqueue_with_delivery(
+        &self,
+        request: EnqueueRequest,
+        delivery: QueueDelivery,
+    ) -> Result<QueuedItem, QueueServiceError> {
         let EnqueueRequest {
             thread_id,
             input,
@@ -323,8 +358,9 @@ impl QueuedItemService {
             client_turn_id,
         } = request;
         let input = prepare_queued_user_input(input).await?;
-        let payload = queued_input_payload(
+        let payload = encode_input(
             &input,
+            delivery,
             responsesapi_client_metadata.as_ref(),
             client_turn_id.as_deref(),
         )?;
@@ -410,7 +446,7 @@ impl QueuedItemService {
             .await?
             .into_iter()
             .find(|item| item.id == queued_item_id);
-        let (previous_client_id, previous_metadata, client_turn_id) = previous
+        let (previous_client_id, previous_metadata, client_turn_id, delivery) = previous
             .map(|item| {
                 let client_id = if let TurnInput::UserInput { client_id, .. } = item.input {
                     client_id
@@ -421,6 +457,7 @@ impl QueuedItemService {
                     client_id,
                     item.responsesapi_client_metadata,
                     item.client_turn_id,
+                    item.delivery,
                 )
             })
             .unwrap_or_default();
@@ -431,7 +468,12 @@ impl QueuedItemService {
             .filter(|metadata| !metadata.is_empty())
             .or(previous_metadata);
         let input = prepare_queued_user_input(input).await?;
-        let payload = queued_input_payload(&input, metadata.as_ref(), client_turn_id.as_deref())?;
+        let payload = encode_input(
+            &input,
+            delivery,
+            metadata.as_ref(),
+            client_turn_id.as_deref(),
+        )?;
         let item = self
             .queue
             .update(thread_id, queued_item_id, payload)
@@ -631,6 +673,11 @@ impl QueuedItemService {
         if let Ok(thread) = manager.get_thread(thread_id).await
             && !matches!(thread.agent_status().await, AgentStatus::Interrupted)
         {
+            if matches!(thread.agent_status().await, AgentStatus::Running)
+                && let Err(error) = self.dispatch_steers(thread.as_ref()).await
+            {
+                tracing::warn!(%thread_id, %error, "failed to deliver queued steer");
+            }
             thread
                 .emit_thread_idle_lifecycle_if_idle(ThreadIdleCause::Completed)
                 .await;
@@ -721,25 +768,6 @@ where
     }
 }
 
-fn queued_input_payload(
-    input: &TurnInput,
-    metadata: Option<&HashMap<String, String>>,
-    client_turn_id: Option<&str>,
-) -> Result<String, QueueServiceError> {
-    if metadata.is_none() && client_turn_id.is_none() {
-        return Ok(serde_json::to_string(input)?);
-    }
-    let mut payload = serde_json::to_value(input)?;
-    // Keep TurnInput's wire shape so older readers can still execute the input.
-    if let Some(metadata) = metadata {
-        payload["UserInput"]["responsesapi_client_metadata"] = serde_json::to_value(metadata)?;
-    }
-    if let Some(client_turn_id) = client_turn_id {
-        payload["UserInput"]["client_turn_id"] = client_turn_id.into();
-    }
-    Ok(serde_json::to_string(&payload)?)
-}
-
 impl TryFrom<QueuedUserSubmissionRecord> for QueuedItem {
     type Error = QueueServiceError;
 
@@ -756,9 +784,11 @@ impl TryFrom<QueuedUserSubmissionRecord> for QueuedItem {
         } else {
             (None, None)
         };
+        let (input, delivery) = decode_input(payload)?;
         Ok(QueuedItem {
             id: record.id,
-            input: serde_json::from_value(payload)?,
+            input,
+            delivery,
             responsesapi_client_metadata: metadata.map(serde_json::from_value).transpose()?,
             client_turn_id: client_turn_id.map(serde_json::from_value).transpose()?,
         })
