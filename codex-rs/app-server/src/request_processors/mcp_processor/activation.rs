@@ -22,6 +22,16 @@ impl McpRequestProcessor {
         } = params;
         let (_, thread) = self.load_thread(&thread_id).await?;
         ensure_direct_input_allowed(thread.as_ref()).await?;
+        Box::pin(crate::mcp_refresh::reload_thread_mcp_config(
+            &thread,
+            &self.config_manager,
+        ))
+        .await
+        .map_err(|error| {
+            internal_error(format!(
+                "failed to refresh MCP configuration for thread {thread_id}: {error:#}"
+            ))
+        })?;
         let (mcp_config, _) = thread.current_mcp_config_and_runtime_context().await;
         let Some(registration) = mcp_config.mcp_server_catalog.server_by_name(&server_name) else {
             return Err(invalid_request(format!(
