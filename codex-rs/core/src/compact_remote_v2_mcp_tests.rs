@@ -20,7 +20,7 @@ fn message(role: &str, text: &str) -> ResponseItemEnvelope {
 
 fn explicit_inventory(id: &str, server_name: &str, inventory: &str) -> ResponseItemEnvelope {
     let mut item: ResponseItem = ContextualUserFragment::into(McpServerUseInstructions::new(
-        server_name.to_string(),
+        codex_mcp::McpServerKey::unscoped(server_name),
         inventory.to_string(),
     ));
     item.set_id(Some(ResponseItemId::with_suffix("msg", id)));

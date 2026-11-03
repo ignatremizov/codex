@@ -30,6 +30,9 @@ use tokio::time::timeout;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const HIDDEN_SERVER: &str = "Hidden.Docs";
 
+#[path = "mcp_activation_refresh_tests.rs"]
+mod refresh_tests;
+
 #[derive(Clone, Copy)]
 enum ActivationMoment {
     BeforeFirstTurn,
@@ -46,6 +49,7 @@ async fn activate(
         params: ThreadMcpServerActivateParams {
             thread_id: thread_id.to_string(),
             server_name: server_name.to_string(),
+            environment_id: None,
         },
     })
     .await

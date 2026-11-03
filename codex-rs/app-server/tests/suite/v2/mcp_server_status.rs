@@ -31,9 +31,14 @@ use codex_app_server_protocol::McpServerStatusDetail;
 use codex_app_server_protocol::PluginInstallParams;
 use codex_app_server_protocol::PluginInstallResponse;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadMcpServerActivateOutcome;
+use codex_app_server_protocol::ThreadMcpServerActivateParams;
+use codex_app_server_protocol::ThreadMcpServerActivateResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnEnvironmentParams;
+use codex_app_server_protocol::TurnStartParams;
+use codex_app_server_protocol::UserInput;
 use codex_core::config::set_project_trust_level;
 use codex_features::Feature;
 use codex_http_client::HttpClientBuilder;
@@ -42,6 +47,7 @@ use codex_rmcp_client::McpOAuthCallbackMode;
 use codex_rmcp_client::resolve_mcp_oauth_callback_url;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::responses;
 use core_test_support::skip_if_remote;
 use core_test_support::stdio_server_bin;
 use pretty_assertions::assert_eq;
@@ -1958,7 +1964,7 @@ url = "{underscore_server_url}/mcp"
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_server_status_keeps_same_named_environment_inventory_separate() -> Result<()> {
-    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+    let server = responses::start_mock_server().await;
     let (first_url, first_handle) = start_mcp_server("lookup", /*tools_error*/ None).await?;
     let (second_url, second_handle) = start_mcp_server("lookup", /*tools_error*/ None).await?;
     let codex_home = TempDir::new()?;
@@ -1985,7 +1991,9 @@ async fn mcp_server_status_keeps_same_named_environment_inventory_separate() -> 
         };
         std::fs::write(
             home.path().join("config.toml"),
-            format!("[mcp_servers.notes]\nurl = \"{url}/mcp\"\n{headers}"),
+            format!(
+                "[mcp_servers.notes]\nurl = \"{url}/mcp\"\nallow_implicit_invocation = false\n{headers}"
+            ),
         )?;
         let home_value = toml::Value::String(home.path().to_string_lossy().into_owned());
         environment_config.push_str(&format!(
@@ -2188,6 +2196,58 @@ async fn mcp_server_status_keeps_same_named_environment_inventory_separate() -> 
             .await?;
         assert!(error.error.message.contains("unknown MCP server"));
     }
+    for environment_id in ["env-a", "env-b"] {
+        let response: ThreadMcpServerActivateResponse = app
+            .request(|request_id| ClientRequest::ThreadMcpServerActivate {
+                request_id,
+                params: ThreadMcpServerActivateParams {
+                    thread_id: thread.id.clone(),
+                    server_name: "notes".to_string(),
+                    environment_id: Some(environment_id.to_string()),
+                },
+            })
+            .await?;
+        assert_eq!(response.outcome, ThreadMcpServerActivateOutcome::Activated);
+    }
+    let model = responses::mount_sse_once(&server, responses::sse_completed("activated")).await;
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id: thread.id.clone(),
+            input: vec![UserInput::Text {
+                text: "Which tool inventories are available?".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        }),
+    )
+    .await??;
+    let request = model.single_request();
+    let inventories = request
+        .message_input_texts("developer")
+        .into_iter()
+        .filter(|text| text.contains("<mcp_use>"))
+        .collect::<Vec<_>>();
+    let [first, second] = inventories.as_slice() else {
+        anyhow::bail!("expected an inventory for each explicitly activated registration");
+    };
+    assert!(first.contains("notes (environment env-a)") && first.contains(&first_url));
+    assert!(second.contains("notes (environment env-b)") && second.contains(&second_url));
+    assert!(!first.contains(&second_url) && !second.contains(&first_url));
+    let legacy: ThreadMcpServerActivateResponse = app
+        .request(|request_id| ClientRequest::ThreadMcpServerActivate {
+            request_id,
+            params: ThreadMcpServerActivateParams {
+                thread_id: thread.id.clone(),
+                server_name: "notes".to_string(),
+                environment_id: None,
+            },
+        })
+        .await?;
+    assert_eq!(
+        legacy.outcome,
+        ThreadMcpServerActivateOutcome::AlreadyActivated
+    );
     first_handle.abort();
     let _ = first_handle.await;
     second_handle.abort();

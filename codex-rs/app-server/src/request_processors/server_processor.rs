@@ -10,6 +10,7 @@ pub(crate) fn startup_server_metadata(config: &Config) -> ServerReadResponse {
     );
     ServerReadResponse {
         supports_prompt_item_boundaries: true,
+        supports_environment_mcp_activation: true,
         auth_profile: ServerAuthProfile {
             profile_opaque_id: identity.profile_opaque_id,
             display_label: identity.display_label,

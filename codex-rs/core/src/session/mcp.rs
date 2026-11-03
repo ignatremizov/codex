@@ -577,13 +577,20 @@ impl Session {
             .map_err(|_| CodexErr::TurnAborted)?;
         self.reconcile_mcp_runtime(captured_executor_discovery_v2)
             .await;
+        let mut required_keys = recovered_oauth_servers;
+        required_keys.extend(
+            self.mcp_prompt
+                .first_turn_servers
+                .lock()
+                .await
+                .iter()
+                .cloned(),
+        );
+        required_keys.sort_unstable();
+        required_keys.dedup();
         self.services
             .mcp_runtime
-            .current_binding_with_requirements(
-                required_servers,
-                &recovered_oauth_servers,
-                required_plugins,
-            )
+            .current_binding_with_requirements(required_servers, &required_keys, required_plugins)
             .await
             .ok_or(CodexErr::TurnAborted)
     }

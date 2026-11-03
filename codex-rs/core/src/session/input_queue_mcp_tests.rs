@@ -18,10 +18,12 @@ fn instant_input_detection_stops_at_the_explicit_activation_boundary() {
         }],
         client_id: Some("client-next".to_string()),
     };
-    let boundary =
-        TurnInput::ResponseItem(ResponseItemEnvelope::new(ContextualUserFragment::into(
-            McpServerUseInstructions::new("docs".to_string(), "[]".to_string()),
-        )));
+    let boundary = TurnInput::ResponseItem(ResponseItemEnvelope::new(
+        ContextualUserFragment::into(McpServerUseInstructions::new(
+            codex_mcp::McpServerKey::unscoped("docs"),
+            "[]".to_string(),
+        )),
+    ));
     let mut queue = TurnInputQueue::default();
     queue.append_to_front(vec![boundary.clone().into(), user.clone().into()]);
     assert!(!queue.has_user_input());
@@ -100,10 +102,12 @@ async fn partial_boundary_drain_tracks_the_remaining_notifying_injection() {
         let state = Arc::clone(&active_turn.turn_state);
         let active = Mutex::new(Some(active_turn));
         let injection = response_injection(activity);
-        let boundary =
-            TurnInput::ResponseItem(ResponseItemEnvelope::new(ContextualUserFragment::into(
-                McpServerUseInstructions::new("docs".to_string(), "[]".to_string()),
-            )));
+        let boundary = TurnInput::ResponseItem(ResponseItemEnvelope::new(
+            ContextualUserFragment::into(McpServerUseInstructions::new(
+                codex_mcp::McpServerKey::unscoped("docs"),
+                "[]".to_string(),
+            )),
+        ));
         if injection_after_boundary {
             input_queue
                 .extend_pending_input_for_turn_state(&state, vec![boundary.clone()])
@@ -154,10 +158,12 @@ async fn partial_boundary_drain_preserves_the_remaining_notification_kind() {
         let active = Mutex::new(Some(active_turn));
         let before = response_injection(before_activity);
         let after = response_injection(after_activity);
-        let boundary =
-            TurnInput::ResponseItem(ResponseItemEnvelope::new(ContextualUserFragment::into(
-                McpServerUseInstructions::new("docs".to_string(), "[]".to_string()),
-            )));
+        let boundary = TurnInput::ResponseItem(ResponseItemEnvelope::new(
+            ContextualUserFragment::into(McpServerUseInstructions::new(
+                codex_mcp::McpServerKey::unscoped("docs"),
+                "[]".to_string(),
+            )),
+        ));
         input_queue
             .extend_pending_input_and_notify_for_turn_state(&state, vec![before.clone()])
             .await;
@@ -193,7 +199,7 @@ async fn queued_passive_injected_mail_does_not_become_a_followup_trigger() {
     let queue = InputQueue::new();
     let mail = response_injection(InputQueueActivity::Mailbox);
     let context = TurnInput::ResponseItem(ResponseItemEnvelope::new(ContextualUserFragment::into(
-        McpServerUseInstructions::new("docs".into(), "[]".into()),
+        McpServerUseInstructions::new(codex_mcp::McpServerKey::unscoped("docs"), "[]".into()),
     )));
     queue
         .queue_turn_inputs(vec![context.clone(), mail.clone()])

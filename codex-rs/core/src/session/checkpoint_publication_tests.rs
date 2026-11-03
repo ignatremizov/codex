@@ -103,7 +103,10 @@ async fn checkpoint_and_cold_reconstruction_preserve_full_mcp_union_and_latest_e
         })).expect("catalog"))
     };
     let mut first = ResponseItemEnvelope::new(crate::context::ContextualUserFragment::into(
-        crate::context::McpServerUseInstructions::new("accepted".to_string(), "[]".to_string()),
+        crate::context::McpServerUseInstructions::new(
+            codex_mcp::McpServerKey::unscoped("accepted"),
+            "[]".to_string(),
+        ),
     ));
     first.metadata = Some(CodexHarnessMetadata {
         user_input_order: Some(11),

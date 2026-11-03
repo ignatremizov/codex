@@ -22,6 +22,11 @@
     "authProfile": {
       "$ref": "#/definitions/ServerAuthProfile"
     },
+    "supportsEnvironmentMcpActivation": {
+      "default": false,
+      "description": "Accepts the `environmentId` selector for explicit MCP activation.",
+      "type": "boolean"
+    },
     "supportsPromptItemBoundaries": {
       "default": false,
       "description": "Supports exact user-item boundaries for prompt rollback, revert, and fork. Older servers omit this field; clients must not send item cuts unless it is true.",

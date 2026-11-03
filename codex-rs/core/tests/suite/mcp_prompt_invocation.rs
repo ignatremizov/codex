@@ -2,6 +2,7 @@ use anyhow::Context;
 use anyhow::Result;
 use codex_config::McpServerConfig;
 use codex_features::Feature;
+use codex_mcp::McpServerKey;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use core_test_support::responses;
@@ -27,7 +28,7 @@ use super::rmcp_client::remote_aware_stdio_server_cwd;
 const SERVER: &str = "explicit_docs";
 const NAMESPACE: &str = "mcp__explicit_docs";
 
-async fn fixture(server: &MockServer, implicit: bool) -> Result<TestCodex> {
+async fn fixture(server: &MockServer, implicit: bool) -> Result<(TestCodex, McpServerKey)> {
     let mcp: McpServerConfig = serde_json::from_value(json!({
         "command": remote_aware_stdio_server_bin()?,
         "environment_id": remote_aware_environment_id(),
@@ -46,7 +47,11 @@ async fn fixture(server: &MockServer, implicit: bool) -> Result<TestCodex> {
         .build_with_auto_env(server)
         .await?;
     wait_for_mcp_server(&test.codex, SERVER).await?;
-    Ok(test)
+    let (config, _) = test.codex.current_mcp_config_and_runtime_context().await;
+    let key = config
+        .mcp_server_catalog
+        .resolve_server_key(SERVER, /*environment_id*/ None);
+    Ok((test, key))
 }
 
 async fn completion(server: &MockServer, id: &str) -> ResponseMock {
@@ -67,7 +72,7 @@ async fn explicit_hidden_inventory_is_forward_only_callable_and_does_not_start_i
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires the executor MCP test binary");
     let server = responses::start_mock_server().await;
-    let test = fixture(&server, /*implicit*/ false).await?;
+    let (test, key) = fixture(&server, /*implicit*/ false).await?;
     let first = completion(&server, "first").await;
     test.submit_turn("first turn without explicit use").await?;
     assert_eq!(first.single_request().tool_by_name(NAMESPACE, "echo"), None);
@@ -82,11 +87,12 @@ async fn explicit_hidden_inventory_is_forward_only_callable_and_does_not_start_i
     test.codex
         .submit(Op::ActivateMcpServer {
             server_name: SERVER.to_string(),
+            environment_id: key.scoped_environment_id().map(str::to_owned),
         })
         .await?;
     let text = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(text) = test.codex.latest_mcp_server_use_context_text(SERVER).await {
+            if let Some(text) = test.codex.latest_mcp_server_use_context_text(&key).await {
                 break text;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -99,6 +105,7 @@ async fn explicit_hidden_inventory_is_forward_only_callable_and_does_not_start_i
     test.codex
         .submit(Op::ActivateMcpServer {
             server_name: SERVER.to_string(),
+            environment_id: key.scoped_environment_id().map(str::to_owned),
         })
         .await?;
 
@@ -162,21 +169,23 @@ async fn before_first_turn_activation_does_not_freeze_or_duplicate_the_direct_co
     skip_if_wine_exec!(Ok(()), "requires the executor MCP test binary");
     for implicit in [false, true] {
         let server = responses::start_mock_server().await;
-        let test = fixture(&server, implicit).await?;
+        let (test, key) = fixture(&server, implicit).await?;
         assert!(
             !test
                 .codex
-                .mcp_server_would_be_direct_at_session_start(SERVER)
+                .mcp_server_would_be_direct_at_session_start(&key)
                 .await
         );
         test.codex
             .submit(Op::ActivateMcpServer {
                 server_name: SERVER.to_string(),
+                environment_id: key.scoped_environment_id().map(str::to_owned),
             })
             .await?;
         test.codex
             .submit(Op::ActivateMcpServer {
                 server_name: SERVER.to_string(),
+                environment_id: key.scoped_environment_id().map(str::to_owned),
             })
             .await?;
         let response = completion(&server, "first").await;
@@ -193,7 +202,7 @@ async fn before_first_turn_activation_does_not_freeze_or_duplicate_the_direct_co
         );
         assert_eq!(
             test.codex
-                .mcp_server_would_be_direct_at_session_start(SERVER)
+                .mcp_server_would_be_direct_at_session_start(&key)
                 .await,
             implicit
         );
@@ -339,18 +348,16 @@ async fn active_activation_survives_completion_or_interrupt_without_an_extra_req
             .await
             .context("first sampling request")?;
         // Core preserves the existing empty-inventory behavior when startup is unavailable.
+        let key = McpServerKey::unscoped("unavailable");
         test.codex
             .submit(Op::ActivateMcpServer {
-                server_name: "unavailable".to_string(),
+                server_name: key.name().to_owned(),
+                environment_id: None,
             })
             .await?;
         let text = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(text) = test
-                    .codex
-                    .latest_mcp_server_use_context_text("unavailable")
-                    .await
-                {
+                if let Some(text) = test.codex.latest_mcp_server_use_context_text(&key).await {
                     break text;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

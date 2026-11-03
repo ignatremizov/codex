@@ -55,7 +55,7 @@ async fn repeated_local_compaction_preserves_every_explicit_mcp_inventory() -> a
         ("linear", r#"["updated"]"#.to_string()),
     ] {
         items.push(ContextualUserFragment::into(McpServerUseInstructions::new(
-            server_name.to_string(),
+            codex_mcp::McpServerKey::unscoped(server_name),
             inventory,
         )));
         items.push(user_message("next prompt"));
@@ -972,9 +972,12 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
 
 #[test]
 fn build_compacted_history_preserving_mcp_context_keeps_invocation_order_in_retained_tail() {
-    let linear = McpServerUseInstructions::new("linear".to_string(), r#"["linear"]"#.to_string())
-        .render()
-        .expect_text();
+    let linear = McpServerUseInstructions::new(
+        codex_mcp::McpServerKey::unscoped("linear"),
+        r#"["linear"]"#.to_string(),
+    )
+    .render()
+    .expect_text();
     let history = vec![
         user_message("first prompt"),
         developer_message(linear.clone()),
@@ -1433,9 +1436,12 @@ fn build_local_compacted_history_preserves_whole_message_text_truncation() {
 
 #[test]
 fn local_compaction_keeps_mcp_inventory_after_prompt_and_before_summary() {
-    let linear = McpServerUseInstructions::new("linear".to_string(), r#"["linear"]"#.to_string())
-        .render()
-        .expect_text();
+    let linear = McpServerUseInstructions::new(
+        codex_mcp::McpServerKey::unscoped("linear"),
+        r#"["linear"]"#.to_string(),
+    )
+    .render()
+    .expect_text();
     let summary = format!("{SUMMARY_PREFIX}\nsummary text");
     let history = annotated(vec![
         user_message("retained prompt"),

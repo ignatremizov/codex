@@ -40,10 +40,12 @@ async fn finish_continues_only_for_input_before_mcp_boundary(earlier_user: bool)
         )
     };
     accepting.store(false, std::sync::atomic::Ordering::Release);
-    let boundary =
-        TurnInput::ResponseItem(ResponseItemEnvelope::new(ContextualUserFragment::into(
-            McpServerUseInstructions::new("docs".to_string(), "[]".to_string()),
-        )));
+    let boundary = TurnInput::ResponseItem(ResponseItemEnvelope::new(
+        ContextualUserFragment::into(McpServerUseInstructions::new(
+            codex_mcp::McpServerKey::unscoped("docs"),
+            "[]".to_string(),
+        )),
+    ));
     let passive_mail =
         TurnInput::ResponseItem(ResponseItemEnvelope::new(ResponseItem::AgentMessage {
             id: None,

@@ -317,7 +317,8 @@ async fn cancellation_resumes_the_same_append_before_or_after_store_commit() {
         );
         let session = Arc::new(session);
         let step = StepContext::for_test(Arc::new(turn));
-        session.activate_mcp_server("unavailable".to_string()).await;
+        let server = codex_mcp::McpServerKey::unscoped("unavailable");
+        session.activate_mcp_server(server.clone()).await;
         if recovery != Recovery::Retry {
             session
                 .start_task(Arc::clone(&step.turn), Vec::new(), PendingTask { recovery })
@@ -352,7 +353,7 @@ async fn cancellation_resumes_the_same_append_before_or_after_store_commit() {
         assert_eq!(unpublished, Vec::<ResponseItemEnvelope>::new());
         assert_eq!(
             *session.mcp_prompt.first_turn_servers.lock().await,
-            vec!["unavailable"]
+            vec![server]
         );
         let stored = store
             .inner
