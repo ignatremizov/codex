@@ -580,6 +580,7 @@ async fn queued_mcp_activation_revalidates_target_input_authority() -> Result<()
     app.ensure_thread_channel(second_id);
     let op = AppCommand::ActivateMcpServer {
         server_name: "missing-test-server".into(),
+        environment_id: None,
     };
 
     app.chat_widget.show_provider_error(

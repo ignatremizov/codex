@@ -1842,23 +1842,30 @@ impl CodexThread {
         self.session.mcp_status_config_and_context(config).await
     }
 
-    pub async fn mcp_server_would_be_direct_at_session_start(&self, server_name: &str) -> bool {
+    pub async fn mcp_server_would_be_direct_at_session_start(
+        &self,
+        server: &codex_mcp::McpServerKey,
+    ) -> bool {
         self.session
-            .mcp_server_would_be_direct_at_session_start(server_name)
+            .mcp_server_would_be_direct_at_session_start(server)
             .await
     }
 
-    pub async fn latest_mcp_server_use_context_text(&self, server_name: &str) -> Option<String> {
+    pub async fn latest_mcp_server_use_context_text(
+        &self,
+        server: &codex_mcp::McpServerKey,
+    ) -> Option<String> {
         self.session
-            .latest_mcp_server_use_context_text(server_name)
+            .latest_mcp_server_use_context_text(server)
             .await
     }
 
     /// Checks current explicit prompt coverage without changing tool-call authorization.
-    pub async fn mcp_server_use_context_is_current(&self, server_name: &str) -> bool {
-        self.session
-            .mcp_server_use_context_is_current(server_name)
-            .await
+    pub async fn mcp_server_use_context_is_current(
+        &self,
+        server: &codex_mcp::McpServerKey,
+    ) -> bool {
+        self.session.mcp_server_use_context_is_current(server).await
     }
 
     /// Captures the exact MCP config and environment bindings for the current thread state.

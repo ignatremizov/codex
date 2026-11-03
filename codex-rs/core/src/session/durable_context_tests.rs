@@ -17,7 +17,7 @@ mod integration_tests;
 
 fn empty_inventory(server: &str) -> ResponseItemEnvelope {
     ResponseItemEnvelope::new(ContextualUserFragment::into(McpServerUseInstructions::new(
-        server.to_owned(),
+        codex_mcp::McpServerKey::unscoped(server),
         "[]".to_string(),
     )))
 }

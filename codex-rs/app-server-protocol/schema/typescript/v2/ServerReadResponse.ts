@@ -8,4 +8,8 @@ export type ServerReadResponse = { authProfile: ServerAuthProfile,
  * Supports exact user-item boundaries for prompt rollback, revert, and fork.
  * Older servers omit this field; clients must not send item cuts unless it is true.
  */
-supportsPromptItemBoundaries: boolean, };
+supportsPromptItemBoundaries: boolean,
+/**
+ * Accepts the `environmentId` selector for explicit MCP activation.
+ */
+supportsEnvironmentMcpActivation: boolean, };

@@ -1,6 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
+    "environmentId": {
+      "description": "Registration scope for this server. Omit for legacy name-only selection.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "serverName": {
       "type": "string"
     },

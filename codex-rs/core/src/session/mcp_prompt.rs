@@ -40,7 +40,7 @@ use tokio::sync::Mutex as AsyncMutex;
 pub(crate) struct McpPromptState {
     pub(crate) startup_servers: HashMap<McpServerKey, EffectiveMcpServer>,
     direct_tools: Mutex<Option<HashMap<String, FrozenMcpTool>>>,
-    pub(super) first_turn_servers: AsyncMutex<Vec<String>>,
+    pub(super) first_turn_servers: AsyncMutex<Vec<McpServerKey>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,7 +221,7 @@ pub(crate) fn is_mcp_use_input(input: &TurnInput) -> bool {
         if McpServerUseInstructions::matches_response_item(&envelope.item))
 }
 
-fn use_text(item: &ResponseItem, server_name: &str) -> Option<String> {
+fn use_text(item: &ResponseItem, server: &McpServerKey) -> Option<String> {
     let ResponseItem::Message { role, content, .. } = item else {
         return None;
     };
@@ -230,8 +230,7 @@ fn use_text(item: &ResponseItem, server_name: &str) -> Option<String> {
     }
     content.iter().find_map(|content| match content {
         ContentItem::InputText { text }
-            if McpServerUseInstructions::parse_server_name(text).as_deref()
-                == Some(server_name) =>
+            if McpServerUseInstructions::parse_server(text).as_ref() == Some(server) =>
         {
             Some(text.clone())
         }
@@ -269,7 +268,7 @@ fn render_inventory(
         .map(|(name, tool)| serde_json::json!({"canonical_tool_name": name, "tool_info": tool}))
         .collect::<Vec<_>>();
     let fragment = McpServerUseInstructions::new(
-        server_key.name().to_owned(),
+        server_key.clone(),
         serde_json::to_string_pretty(&inventory).unwrap_or_else(|_| "[]".to_string()),
     );
     ResponseItemEnvelope::new(ContextualUserFragment::into(fragment))
@@ -278,7 +277,7 @@ fn render_inventory(
 impl Session {
     pub(crate) async fn latest_mcp_server_use_context_text(
         &self,
-        server_name: &str,
+        server: &McpServerKey,
     ) -> Option<String> {
         let queued = self.input_queue.queued_turn_inputs().await;
         let mut pending = queued;
@@ -300,7 +299,7 @@ impl Session {
             );
         }
         if let Some(text) = pending.iter().rev().find_map(|input| match input {
-            TurnInput::ResponseItem(envelope) => use_text(&envelope.item, server_name),
+            TurnInput::ResponseItem(envelope) => use_text(&envelope.item, server),
             TurnInput::UserInput { .. }
             | TurnInput::AgentInput { .. }
             | TurnInput::FunctionCallOutput(_)
@@ -313,14 +312,14 @@ impl Session {
             .await
             .raw_items()
             .rev()
-            .find_map(|item| use_text(item, server_name))
+            .find_map(|item| use_text(item, server))
     }
 
     pub(crate) async fn mcp_server_would_be_direct_at_session_start(
         self: &Arc<Self>,
-        server_name: &str,
+        server: &McpServerKey,
     ) -> bool {
-        let Some((server_key, binding)) = self.mcp_use_binding(server_name).await else {
+        let Some(binding) = self.mcp_use_binding(server).await else {
             return false;
         };
         let frozen = self
@@ -338,12 +337,12 @@ impl Session {
         let current = binding
             .tools()
             .iter()
-            .filter(|tool| tool.server_key() == &server_key)
+            .filter(|tool| tool.server_key() == server)
             .map(|tool| (tool.canonical_tool_name().to_string(), tool))
             .collect::<HashMap<_, _>>();
         let direct = direct
             .iter()
-            .filter(|(_, frozen)| frozen.tool.server_key() == &server_key)
+            .filter(|(_, frozen)| frozen.tool.server_key() == server)
             .map(|(name, frozen)| (name.clone(), &frozen.tool))
             .collect::<HashMap<_, _>>();
         !current.is_empty() && current == direct
@@ -353,65 +352,49 @@ impl Session {
     /// A prior selection must not suppress a user-requested refresh after reload.
     pub(crate) async fn mcp_server_use_context_is_current(
         self: &Arc<Self>,
-        server_name: &str,
+        server: &McpServerKey,
     ) -> bool {
-        let current = self.current_mcp_server_use_context(server_name).await;
-        self.latest_mcp_server_use_context_text(server_name).await
-            == use_text(&current.item, server_name)
+        let current = self.current_mcp_server_use_context(server).await;
+        self.latest_mcp_server_use_context_text(server).await == use_text(&current.item, server)
     }
 
     async fn current_mcp_server_use_context(
         self: &Arc<Self>,
-        server_name: &str,
+        server: &McpServerKey,
     ) -> ResponseItemEnvelope {
         let config = self.get_config().await;
-        if let Some((server_key, binding)) = self.mcp_use_binding(server_name).await {
-            render_inventory(&server_key, &config, Some(&binding))
-        } else {
-            render_inventory(
-                &McpServerKey::unscoped(server_name),
-                &config,
-                /*binding*/ None,
-            )
-        }
+        let binding = self.mcp_use_binding(server).await;
+        render_inventory(server, &config, binding.as_deref())
     }
 
-    async fn mcp_use_binding(
-        self: &Arc<Self>,
-        server_name: &str,
-    ) -> Option<(McpServerKey, Arc<McpBinding>)> {
+    async fn mcp_use_binding(self: &Arc<Self>, server: &McpServerKey) -> Option<Arc<McpBinding>> {
         self.refresh_mcp_if_dirty().await;
         let runtime = &self.services.mcp_runtime;
-        let config = runtime.current_config()?;
-        let key = config
-            .mcp_server_catalog
-            .resolve_server_key(server_name, /*environment_id*/ None);
-        let binding = runtime.current_binding_for_call(&key).await?;
-        let resolved = binding
+        let binding = runtime.current_binding_for_call(server).await?;
+        binding
             .config()
             .mcp_server_catalog
-            .resolve_server_key(server_name, /*environment_id*/ None);
-        (key == resolved).then_some((key, binding))
+            .server(server)
+            .is_some_and(|registration| registration.config().enabled)
+            .then_some(binding)
     }
 
-    pub(crate) async fn activate_mcp_server(self: &Arc<Self>, server_name: String) {
+    pub(crate) async fn activate_mcp_server(self: &Arc<Self>, server: McpServerKey) {
         if self
-            .mcp_server_would_be_direct_at_session_start(&server_name)
+            .mcp_server_would_be_direct_at_session_start(&server)
             .await
         {
             return;
         }
         if self.reference_context_item().await.is_none() {
             let mut queued = self.mcp_prompt.first_turn_servers.lock().await;
-            if !queued.contains(&server_name) {
-                queued.push(server_name);
+            if !queued.contains(&server) {
+                queued.push(server);
             }
             return;
         }
-        let item = self.current_mcp_server_use_context(&server_name).await;
-        if self.latest_mcp_server_use_context_text(&server_name).await
-            == use_text(&item.item, &server_name)
-        {
+        let item = self.current_mcp_server_use_context(&server).await;
+        if self.latest_mcp_server_use_context_text(&server).await == use_text(&item.item, &server) {
             return;
         }
         let Err(items) = self
@@ -429,22 +412,17 @@ impl Session {
     }
 
     pub(crate) async fn record_queued_mcp_use(self: &Arc<Self>, step: &StepContext) {
-        // Keep admitted names until recording completes. Cancellation at a history
+        // Keep admitted registrations until recording completes. Cancellation at a history
         // or persistence await must leave them available to the next real turn.
-        let names = self.mcp_prompt.first_turn_servers.lock().await.clone();
+        let servers = self.mcp_prompt.first_turn_servers.lock().await.clone();
         let mut items = Vec::new();
         let direct = direct_inventory(step.mcp.tools(), &step.tool_router.model_visible_specs());
-        for name in &names {
-            let key = step
-                .mcp
-                .config()
-                .mcp_server_catalog
-                .resolve_server_key(name, /*environment_id*/ None);
+        for key in &servers {
             let tools = step
                 .mcp
                 .tools()
                 .iter()
-                .filter(|tool| tool.server_key() == &key)
+                .filter(|tool| tool.server_key() == key)
                 .collect::<Vec<_>>();
             if !tools.is_empty()
                 && tools
@@ -453,8 +431,8 @@ impl Session {
             {
                 continue;
             }
-            let item = render_inventory(&key, &step.turn.config, Some(&step.mcp));
-            if self.latest_mcp_server_use_context_text(name).await != use_text(&item.item, name) {
+            let item = render_inventory(key, &step.turn.config, Some(&step.mcp));
+            if self.latest_mcp_server_use_context_text(key).await != use_text(&item.item, key) {
                 items.push(item);
             }
         }
@@ -464,7 +442,7 @@ impl Session {
             .first_turn_servers
             .lock()
             .await
-            .retain(|name| !names.contains(name));
+            .retain(|server| !servers.contains(server));
     }
 
     pub(crate) async fn record_mcp_use_items(
@@ -487,9 +465,7 @@ impl Session {
                     return true;
                 };
                 let server = content.iter().find_map(|content| match content {
-                    ContentItem::InputText { text } => {
-                        McpServerUseInstructions::parse_server_name(text)
-                    }
+                    ContentItem::InputText { text } => McpServerUseInstructions::parse_server(text),
                     ContentItem::OutputText { .. }
                     | ContentItem::InputImage { .. }
                     | ContentItem::InputAudio { .. } => None,

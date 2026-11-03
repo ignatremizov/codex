@@ -12,14 +12,15 @@ async fn mcp_use_after_reference_context_persists_for_post_start_server() {
         .await
         .expect("world state should build");
 
-    sess.activate_mcp_server("linear".to_string()).await;
+    let server = codex_mcp::McpServerKey::unscoped("linear");
+    sess.activate_mcp_server(server.clone()).await;
 
     assert_eq!(
-        sess.latest_mcp_server_use_context_text("linear")
+        sess.latest_mcp_server_use_context_text(&server)
             .await
             .as_deref()
-            .map(crate::context::McpServerUseInstructions::parse_server_name),
-        Some(Some("linear".to_string())),
+            .and_then(crate::context::McpServerUseInstructions::parse_server),
+        Some(server.clone()),
         "post-start MCP servers added by reload/plugin refresh must be persisted at the /mcp use point, not left in volatile pending state"
     );
     assert!(
@@ -29,7 +30,7 @@ async fn mcp_use_after_reference_context_persists_for_post_start_server() {
             .lock()
             .await
             .iter()
-            .any(|name| name == "linear"),
+            .any(|key| key == &server),
         "persisted /mcp use context must not also remain queued"
     );
 }

@@ -1,6 +1,7 @@
 use super::ContextualUserFragment;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use codex_mcp::McpServerKey;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
@@ -18,31 +19,35 @@ use codex_protocol::models::ResponseItem;
 // silently rewrite the user's explicit request into partial context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpServerUseInstructions {
-    server_name: String,
+    server: McpServerKey,
     tool_inventory_json: String,
 }
 
 impl McpServerUseInstructions {
-    pub(crate) fn new(server_name: String, tool_inventory_json: String) -> Self {
+    pub(crate) fn new(server: McpServerKey, tool_inventory_json: String) -> Self {
         Self {
-            server_name,
+            server,
             tool_inventory_json,
         }
     }
 
-    pub(crate) fn parse_server_name(text: &str) -> Option<String> {
+    pub(crate) fn parse_server(text: &str) -> Option<McpServerKey> {
         let text = text.trim();
         if !Self::matches_text(text) {
             return None;
         }
-        let start_tag = "<server_name_b64>";
-        let end_tag = "</server_name_b64>";
-        let start = text.find(start_tag)? + start_tag.len();
-        let rest = &text[start..];
-        let end = rest.find(end_tag)?;
-        let encoded = &rest[..end];
-        let bytes = BASE64_STANDARD.decode(encoded).ok()?;
-        String::from_utf8(bytes).ok()
+        let body = text.strip_prefix(Self::type_markers().0)?.trim_start();
+        let (encoded_name, rest) = body
+            .strip_prefix("<server_name_b64>")?
+            .split_once("</server_name_b64>")?;
+        let name = String::from_utf8(BASE64_STANDARD.decode(encoded_name).ok()?).ok()?;
+        if let Some(environment) = rest.trim_start().strip_prefix("<environment_id_b64>") {
+            let (encoded, _) = environment.split_once("</environment_id_b64>")?;
+            let environment = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
+            Some(McpServerKey::in_environment(environment, name))
+        } else {
+            Some(McpServerKey::unscoped(name))
+        }
     }
 
     pub(crate) fn matches_response_item(item: &ResponseItem) -> bool {
@@ -99,10 +104,17 @@ impl ContextualUserFragment for McpServerUseInstructions {
         // bound injected prompt fragments because this path is a direct consequence of a slash
         // command, not background/implicit context growth.
         let tools = &self.tool_inventory_json;
-        let encoded_server_name = BASE64_STANDARD.encode(self.server_name.as_bytes());
+        let server = &self.server;
+        let encoded_server_name = BASE64_STANDARD.encode(server.name().as_bytes());
+        let environment = server
+            .scoped_environment_id()
+            .map(|environment| {
+                let encoded = BASE64_STANDARD.encode(environment.as_bytes());
+                format!("<environment_id_b64>{encoded}</environment_id_b64>\n")
+            })
+            .unwrap_or_default();
         codex_protocol::models::input_text(format!(
-            "\n<server_name_b64>{encoded_server_name}</server_name_b64>\nThe user explicitly asked to use MCP server `{server_name}` in this session. This message provides the exact full discovered tool inventory as prompt context. You may use its tools directly if helpful.\nFull discovered tool inventory JSON:\n{tools}\n",
-            server_name = self.server_name,
+            "\n<server_name_b64>{encoded_server_name}</server_name_b64>\n{environment}The user explicitly asked to use MCP server `{server}` in this session. This message provides the exact full discovered tool inventory as prompt context. You may use its tools directly if helpful.\nFull discovered tool inventory JSON:\n{tools}\n",
         ))
     }
 }

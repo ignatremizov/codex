@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 fn inventory(server: &str, body: &str) -> ResponseItemEnvelope {
     ResponseItemEnvelope::new(ContextualUserFragment::into(McpServerUseInstructions::new(
-        server.to_string(),
+        codex_mcp::McpServerKey::unscoped(server),
         body.to_string(),
     )))
 }
@@ -90,12 +90,10 @@ fn explicit_inventory_preserves_full_text_and_server_identity() {
     }))
     .expect("inventory JSON");
     let item = inventory(server, &body);
-    let text = use_text(&item.item, server).expect("recognized inventory");
+    let key = McpServerKey::unscoped(server);
+    let text = use_text(&item.item, &key).expect("recognized inventory");
     assert!(text.contains(&body));
-    assert_eq!(
-        McpServerUseInstructions::parse_server_name(&text).as_deref(),
-        Some(server)
-    );
+    assert_eq!(McpServerUseInstructions::parse_server(&text), Some(key));
     assert!(McpServerUseInstructions::matches_response_item(&item.item));
 }
 
@@ -267,11 +265,14 @@ async fn abort_preserves_complete_explicit_envelopes_before_queue_clear() {
 async fn pre_first_turn_activation_is_queued_once_without_creating_a_turn() {
     let (session, _) = make_session_and_context().await;
     let session = Arc::new(session);
-    session.activate_mcp_server("unavailable".to_string()).await;
-    session.activate_mcp_server("unavailable".to_string()).await;
+    let first = McpServerKey::in_environment("first", "docs");
+    let second = McpServerKey::in_environment("second", "docs");
+    for server in [first.clone(), second.clone(), first.clone()] {
+        session.activate_mcp_server(server).await;
+    }
     assert_eq!(
         *session.mcp_prompt.first_turn_servers.lock().await,
-        vec!["unavailable"]
+        vec![first, second]
     );
     assert!(session.active_turn.lock().await.is_none());
     assert!(!session.input_queue.has_queued_turn_trigger().await);
@@ -283,7 +284,8 @@ async fn cancellation_while_recording_keeps_first_turn_activation_for_retry() {
     let (session, turn) = make_session_and_context().await;
     let session = Arc::new(session);
     let step = StepContext::for_test(Arc::new(turn));
-    session.activate_mcp_server("unavailable".to_string()).await;
+    let server = McpServerKey::unscoped("unavailable");
+    session.activate_mcp_server(server.clone()).await;
     {
         let _history_lock = session.state.lock().await;
         let mut recording = Box::pin(session.record_queued_mcp_use(&step));
@@ -293,7 +295,7 @@ async fn cancellation_while_recording_keeps_first_turn_activation_for_retry() {
     }
     assert_eq!(
         *session.mcp_prompt.first_turn_servers.lock().await,
-        vec!["unavailable"]
+        vec![server]
     );
     session.record_queued_mcp_use(&step).await;
     assert!(

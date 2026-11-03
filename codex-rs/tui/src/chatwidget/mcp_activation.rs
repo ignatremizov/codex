@@ -2,16 +2,17 @@
 //! Pre-session requests remain FIFO and are admitted before the first user turn.
 
 use super::*;
+use crate::app_server_approval_conversions::mcp_server_label;
 use codex_app_server_protocol::McpServerStatus;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
 const MCP_ARGUMENT_USAGE: &str =
-    "Usage: /mcp [verbose | use <server> | login <name> [--environment <id>]]";
+    "Usage: /mcp [verbose | use <server> [--environment <id>] | login <name> [--environment <id>]]";
 
 #[derive(Default)]
 pub(super) struct McpActivation {
-    pending: VecDeque<String>,
+    pending: VecDeque<(String, Option<String>)>,
     known_names: HashMap<Option<ThreadId>, BTreeSet<String>>,
 }
 
@@ -26,37 +27,38 @@ impl ChatWidget {
             return;
         };
         let server_name = server_name.trim();
-        if verb.eq_ignore_ascii_case("login") && !server_name.is_empty() {
-            if let Some(thread_id) = self.thread_id {
-                let (name, environment_id) = if server_name
-                    .split_whitespace()
-                    .any(|word| word == "--environment" || word.starts_with("--environment="))
-                {
-                    let args = match super::slash_command_args::parse_settings(
-                        server_name,
-                        SlashCommand::Mcp,
-                    ) {
-                        Ok(args) => args,
-                        Err(error) => {
-                            self.add_error_message(error);
-                            return;
-                        }
-                    };
-                    if args.positionals.is_empty() {
-                        self.add_error_message(
-                            "Usage: /mcp login <name> [--environment <id>]".to_string(),
-                        );
+        let login = verb.eq_ignore_ascii_case("login");
+        if !(login || verb.eq_ignore_ascii_case("use")) || server_name.is_empty() {
+            self.add_error_message(MCP_ARGUMENT_USAGE.into());
+            return;
+        }
+        let (server_name, environment_id) = if server_name
+            .split_whitespace()
+            .any(|word| word == "--environment" || word.starts_with("--environment="))
+        {
+            let args =
+                match super::slash_command_args::parse_settings(server_name, SlashCommand::Mcp) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        self.add_error_message(error);
                         return;
                     }
-                    (
-                        args.positionals.join(" "),
-                        args.value("--environment").map(str::to_owned),
-                    )
-                } else {
-                    (server_name.to_string(), None)
                 };
+            if args.positionals.is_empty() {
+                self.add_error_message(MCP_ARGUMENT_USAGE.into());
+                return;
+            }
+            (
+                args.positionals.join(" "),
+                args.value("--environment").map(str::to_owned),
+            )
+        } else {
+            (server_name.to_string(), None)
+        };
+        if login {
+            if let Some(thread_id) = self.thread_id {
                 self.app_event_tx.send(AppEvent::StartMcpLogin {
-                    name,
+                    name: server_name,
                     environment_id,
                     thread_id,
                 });
@@ -65,12 +67,9 @@ impl ChatWidget {
             }
             return;
         }
-        if !verb.eq_ignore_ascii_case("use") || server_name.is_empty() {
-            self.add_error_message(MCP_ARGUMENT_USAGE.into());
-            return;
-        }
         let op = AppCommand::ActivateMcpServer {
-            server_name: server_name.to_string(),
+            server_name: server_name.clone(),
+            environment_id: environment_id.clone(),
         };
         if self.reject_blocked_input() {
             return;
@@ -81,19 +80,18 @@ impl ChatWidget {
         if let Some(thread_id) = self.thread_id {
             self.app_event_tx
                 .send(AppEvent::SubmitThreadOp { thread_id, op });
-        } else if !self
-            .mcp_activation
-            .pending
-            .iter()
-            .any(|name| name == server_name)
-        {
-            self.mcp_activation
-                .pending
-                .push_back(server_name.to_string());
-            self.add_info_message(
-                format!("MCP server `{server_name}` activation will be requested when the session starts."),
-                /*hint*/ None,
-            );
+        } else {
+            let server = (server_name, environment_id);
+            if !self.mcp_activation.pending.contains(&server) {
+                let label = mcp_server_label(&server.0, server.1.as_deref());
+                self.mcp_activation.pending.push_back(server);
+                self.add_info_message(
+                    format!(
+                        "MCP server `{label}` activation will be requested when the session starts."
+                    ),
+                    /*hint*/ None,
+                );
+            }
         }
     }
 
@@ -102,10 +100,14 @@ impl ChatWidget {
         if let Some(thread_id) = self.thread_id
             && !self.direct_input_is_blocked()
         {
-            while let Some(server_name) = self.mcp_activation.pending.pop_front() {
+            while let Some((server_name, environment_id)) = self.mcp_activation.pending.pop_front()
+            {
                 self.app_event_tx.send(AppEvent::SubmitThreadOp {
                     thread_id,
-                    op: AppCommand::ActivateMcpServer { server_name },
+                    op: AppCommand::ActivateMcpServer {
+                        server_name,
+                        environment_id,
+                    },
                 });
             }
         }

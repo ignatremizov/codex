@@ -29,4 +29,7 @@ pub struct ServerReadResponse {
     /// Older servers omit this field; clients must not send item cuts unless it is true.
     #[serde(default)]
     pub supports_prompt_item_boundaries: bool,
+    /// Accepts the `environmentId` selector for explicit MCP activation.
+    #[serde(default)]
+    pub supports_environment_mcp_activation: bool,
 }

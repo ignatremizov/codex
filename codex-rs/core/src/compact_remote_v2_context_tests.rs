@@ -306,9 +306,12 @@ async fn rebuild_remote_history_with_test_session(
 
 #[test]
 fn remote_v2_keeps_mcp_inventory_after_prompt_and_before_terminal_compaction() {
-    let text = McpServerUseInstructions::new("linear".to_string(), r#"["linear"]"#.to_string())
-        .render()
-        .expect_text();
+    let text = McpServerUseInstructions::new(
+        codex_mcp::McpServerKey::unscoped("linear"),
+        r#"["linear"]"#.to_string(),
+    )
+    .render()
+    .expect_text();
     let linear = ResponseItem::Message {
         status: None,
         encrypted_content: None,

@@ -939,7 +939,10 @@ pub enum Op {
 
     /// Make the current effective MCP inventory for a server available to the
     /// model in subsequent context.
-    ActivateMcpServer { server_name: String },
+    ActivateMcpServer {
+        server_name: String,
+        environment_id: Option<String>,
+    },
 
     /// Reload user config layer overrides for the active session.
     ///

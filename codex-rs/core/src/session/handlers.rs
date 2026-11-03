@@ -1293,8 +1293,16 @@ pub(super) async fn submission_loop(
                     refresh_mcp_servers(&sess);
                     false
                 }
-                Op::ActivateMcpServer { server_name } => {
-                    sess.activate_mcp_server(server_name).await;
+                Op::ActivateMcpServer {
+                    server_name,
+                    environment_id,
+                } => {
+                    let server = if let Some(environment_id) = environment_id {
+                        codex_mcp::McpServerKey::in_environment(environment_id, server_name)
+                    } else {
+                        codex_mcp::McpServerKey::unscoped(server_name)
+                    };
+                    sess.activate_mcp_server(server).await;
                     false
                 }
                 Op::ReloadUserConfig => {

@@ -1,4 +1,5 @@
 use super::helpers::drain_insert_history_transcript;
+use super::helpers::drain_insert_history_with;
 use super::*;
 use crate::bottom_pane::RestrictedInputMode;
 use crate::bottom_pane::slash_commands::ServiceTierCommand;
@@ -3970,19 +3971,33 @@ async fn slash_memory_maintenance_reports_stubbed_feature() {
 async fn slash_mcp_use_preserves_spaces_and_pre_session_fifo() {
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = None;
-    for args in ["use team docs", "use second", "use team docs"] {
+    for args in [
+        "use team docs",
+        "use second",
+        "use team docs",
+        "use team docs --environment qa",
+        "use team docs --environment prod",
+        "use team docs --environment=qa",
+    ] {
         chat.dispatch_command_with_args(SlashCommand::Mcp, args.into(), Vec::new());
     }
-    let before_binding = drain_insert_history(&mut rx)
-        .iter()
-        .map(|lines| lines_to_single_string(lines))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let before_binding =
+        drain_insert_history_with(&mut rx, |cell| cell.display_lines(/*width*/ 120))
+            .iter()
+            .map(|lines| lines_to_single_string(lines))
+            .collect::<Vec<_>>()
+            .join("\n");
     insta::assert_snapshot!(before_binding, @r"
     • MCP server `team docs` activation will be requested when the session starts.
 
 
     • MCP server `second` activation will be requested when the session starts.
+
+
+    • MCP server `team docs (environment qa)` activation will be requested when the session starts.
+
+
+    • MCP server `team docs (environment prod)` activation will be requested when the session starts.
     ");
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
@@ -4015,17 +4030,23 @@ async fn slash_mcp_use_preserves_spaces_and_pre_session_fifo() {
     while let Ok(event) = rx.try_recv() {
         if let AppEvent::SubmitThreadOp {
             thread_id,
-            op: AppCommand::ActivateMcpServer { server_name },
+            op:
+                AppCommand::ActivateMcpServer {
+                    server_name,
+                    environment_id,
+                },
         } = event
         {
-            requests.push((thread_id, server_name));
+            requests.push((thread_id, server_name, environment_id));
         }
     }
     assert_eq!(
         requests,
         vec![
-            (thread_id, "team docs".into()),
-            (thread_id, "second".into())
+            (thread_id, "team docs".into(), None),
+            (thread_id, "second".into(), None),
+            (thread_id, "team docs".into(), Some("qa".into())),
+            (thread_id, "team docs".into(), Some("prod".into())),
         ]
     );
     assert!(op_rx.try_recv().is_err());
@@ -4071,7 +4092,11 @@ async fn slash_mcp_completion_tab_then_enter_submits_full_server_name() {
     while let Ok(event) = rx.try_recv() {
         if let AppEvent::SubmitThreadOp {
             thread_id,
-            op: AppCommand::ActivateMcpServer { server_name },
+            op:
+                AppCommand::ActivateMcpServer {
+                    server_name,
+                    environment_id: None,
+                },
         } = event
         {
             requests.push((thread_id, server_name));
@@ -4160,7 +4185,7 @@ async fn slash_mcp_invalid_args_show_usage() {
         .join("\n");
     assert!(
         rendered
-            .contains("Usage: /mcp [verbose | use <server> | login <name> [--environment <id>]]"),
+            .contains("Usage: /mcp [verbose | use <server> [--environment <id>] | login <name> [--environment <id>]]"),
         "expected usage message, got: {rendered:?}"
     );
     assert_eq!(recall_latest_after_clearing(&mut chat), "/mcp full");

@@ -4871,24 +4871,13 @@ impl Session {
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
             let catalogs = self.lock_cloud_catalogs().await;
-            let mut required_servers = required_servers.to_vec();
-            required_servers.extend(
-                self.mcp_prompt
-                    .first_turn_servers
-                    .lock()
-                    .await
-                    .iter()
-                    .cloned(),
-            );
-            required_servers.sort();
-            required_servers.dedup();
             let (mcp, prepared_recommendations) = tokio::join!(
                 // MCP refresh can be large; keep it off the sampling request's stack.
                 Box::pin(self.mcp_runtime_for_step(
                     turn_context.as_ref(),
                     &selected_capability_roots,
                     captured_executor_discovery_v2,
-                    &required_servers,
+                    required_servers,
                     required_plugins,
                 )),
                 async {

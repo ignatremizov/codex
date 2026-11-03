@@ -134,6 +134,9 @@ pub struct ListMcpServerStatusResponse {
 pub struct ThreadMcpServerActivateParams {
     pub thread_id: String,
     pub server_name: String,
+    /// Registration scope for this server. Omit for legacy name-only selection.
+    #[ts(optional = nullable)]
+    pub environment_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]

@@ -113,6 +113,7 @@ pub(crate) enum CloudSubmissionIntent {
 pub(crate) enum AppCommand {
     ActivateMcpServer {
         server_name: String,
+        environment_id: Option<String>,
     },
     Interrupt,
     CleanBackgroundTerminals,

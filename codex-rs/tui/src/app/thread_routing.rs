@@ -966,7 +966,10 @@ impl App {
                 app_server.thread_compact_start(thread_id).await?;
                 Ok(true)
             }
-            AppCommand::ActivateMcpServer { server_name } => {
+            AppCommand::ActivateMcpServer {
+                server_name,
+                environment_id,
+            } => {
                 // A queued activation can outlive its original input authority or selection.
                 let input_blocked = if self.chat_widget.thread_id() == Some(thread_id) {
                     self.chat_widget.direct_input_is_blocked()
@@ -990,20 +993,28 @@ impl App {
                     .is_some_and(|channel| {
                         channel.attachment() == ThreadEventAttachment::ExternalWriter
                     });
+                let server_label = crate::app_server_approval_conversions::mcp_server_label(
+                    server_name,
+                    environment_id.as_deref(),
+                );
                 let result =
                     if input_blocked || external_writer || self.thread_unavailable(thread_id) {
                         Err("This conversation is read-only or unavailable; no activation was sent."
                         .to_string())
                     } else {
                         app_server
-                            .thread_mcp_server_activate(thread_id, server_name.clone())
+                            .thread_mcp_server_activate(
+                                thread_id,
+                                server_name.clone(),
+                                environment_id.clone(),
+                            )
                             .await
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| format!("{error:#}"))
                     };
                 self.enqueue_mcp_result(
                     Some(thread_id),
                     mcp_requests::McpThreadEvent::Activation {
-                        server_name: server_name.clone(),
+                        server_name: server_label,
                         result,
                     },
                 )
