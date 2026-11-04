@@ -35,7 +35,7 @@ Scenario: The config flag starts an in-memory MCP board shared by a parent and c
     Output:
     {"author":"/root/worker","channel_name":"design","created_at":"<TIMESTAMP>","message_id":"<UUID 1>","thread_id":"<UUID 1>"}
 
-## Window 2 (after request 3: input diverged at item 02, settings changed (tools))
+## Window 2 (after request 3: input diverged at item 02)
 -- request 4 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -54,20 +54,22 @@ Scenario: The config flag starts an in-memory MCP board shared by a parent and c
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     Spawn a worker and finish your turn.
-06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Say ready.","task_name":"worker"}
+06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Say ready.","task_message":"Say ready.","task_name":"worker"}
 07:function_call_output:{"task_name":"/root/worker"}
-08:message/assistant:
+08:message/user:
+    <ENVIRONMENT_CONTEXT>
+09:message/assistant:
     Done.
-09:message/user:
+10:agent_message
+11:agent_message
+12:agent_message
+13:message/user:
     Find the board tools and read the worker's decision.
 -- request 5 (request) --
-10:tool_search_call
-11:tool_search_output
-12:agent_message
-13:agent_message
-14:agent_message
+14:tool_search_call
+15:tool_search_output
 -- request 6 (request) --
-15:function_call/mcp__codex_message_board.search_posts:{"channel_name":"design"}
-16:function_call_output:Wall time: <DURATION> seconds
+16:function_call/mcp__codex_message_board.search_posts:{"channel_name":"design"}
+17:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"has_more":false,"n_returned":1,"next_cursor":null,"results":[{"author":"/root/worker","channel_name":"...ecision.","thread_id":"<UUID 1>","truncated":false}]} [hash=0322071c1fb9baa5]

@@ -46,16 +46,26 @@ pub(super) struct CollabAgentTitle {
     pub(super) metadata: AgentMetadata,
     pub(super) recipient: Option<(ThreadId, AgentMetadata)>,
     pub(super) recipient_separator: &'static str,
+    pub(super) compact: bool,
     pub(super) suffix: Vec<Span<'static>>,
 }
 
 impl CollabAgentTitle {
     pub(super) fn render(&self) -> HyperlinkLine {
+        let append_label = |title: &mut HyperlinkLine, thread_id, metadata: &AgentMetadata| {
+            let mut label = agent_label(thread_id, metadata);
+            if self.compact {
+                label.role = None;
+                label.task_path = None;
+                label.spawn_request = None;
+            }
+            append_agent(title, label);
+        };
         let mut title: HyperlinkLine = Line::from(vec!["• ".dim()]).into();
-        append_agent(&mut title, agent_label(self.thread_id, &self.metadata));
+        append_label(&mut title, self.thread_id, &self.metadata);
         if let Some((recipient, metadata)) = &self.recipient {
             title.line.push_span(self.recipient_separator.bold());
-            append_agent(&mut title, agent_label(*recipient, metadata));
+            append_label(&mut title, *recipient, metadata);
         }
         title.line.spans.extend(self.suffix.clone());
         title
@@ -83,6 +93,7 @@ impl CollabAgentHistoryCell {
             metadata: metadata.clone(),
             recipient: None,
             recipient_separator: " sends to ",
+            compact: false,
             suffix,
         };
         Self {
