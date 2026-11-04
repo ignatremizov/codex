@@ -6,12 +6,13 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it an encryp
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=e4ca971ebcca4486):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=3e504e19d99f0481):
+        - namespace/functions; hash=0a360145ae409114
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0e6bd0ffd0c27720
           - function/list_agents
           - function/send_message
           - function/spawn_agent
@@ -32,28 +33,31 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it an encryp
 -- request 2 (turn) --
 07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
 08:function_call_output:{"task_name":"/root/worker"}
--- request 3 (turn) --
 09:message/user:
+    <ENVIRONMENT_CONTEXT>
+-- request 3 (turn) --
+10:agent_message
+11:message/user:
     Run list_agents for the API migration.
 -- request 4 (turn) --
-10:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
-11:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":{"completed":"Mira owns the API migration."}}]}
-12:agent_message
+12:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
+13:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":"completed","last_task_message":null}]}
 -- request 5 (turn) --
-13:message/user:
+14:message/user:
     Run send_message for the API migration.
 -- request 6 (turn) --
-14:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
-15:function_call_output:
+15:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
+16:function_call_output:
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=e4ca971ebcca4486):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=3e504e19d99f0481):
+        - namespace/functions; hash=0a360145ae409114
           - custom/exec
           - function/wait
+          - function/compact
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0e6bd0ffd0c27720
           - function/list_agents
           - function/send_message
           - function/spawn_agent
