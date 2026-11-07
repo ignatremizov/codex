@@ -1833,6 +1833,10 @@ fn wrap_footer_tips(width: u16, tips: Vec<Line<'static>>) -> Vec<Vec<Line<'stati
 mod consent_tests;
 
 #[cfg(test)]
+#[path = "mcp_server_elicitation_tui_tools_tests.rs"]
+mod tui_tools_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app_event::AppEvent;
