@@ -540,7 +540,7 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
         responses::mount_sse_once(&server, responses::sse_completed("recovered")).await;
 
     // TurnStarted is durable before it is published. Hold the paginated history writer
-    // so reconnect observes the registered recovery task while both statuses are idle.
+    // so reconnect observes the reserved Core turn while the public status is still idle.
     let history = codex_state::open_thread_history_db(test.config.sqlite_config()).await?;
     let writer = history.begin_with("BEGIN IMMEDIATE").await?;
     let input = ContextualUserFragment::into(InternalModelContextFragment::new(
@@ -563,7 +563,10 @@ async fn resume_preserves_recovery_turn_before_status_publication() -> Result<()
         anyhow::bail!("recovery turn did not start");
     };
     assert_ne!(recovery_id, original_id);
-    assert!(!matches!(thread.agent_status().await, AgentStatus::Running));
+    assert_eq!(
+        thread.current_turn_id().await.as_deref(),
+        Some(recovery_id.as_str())
+    );
     assert_eq!(
         processor
             .thread_watch_manager

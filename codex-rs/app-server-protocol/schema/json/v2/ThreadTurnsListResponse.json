@@ -2996,6 +2996,34 @@
       },
       "type": "object"
     },
+    "ThreadMetadataEntry": {
+      "properties": {
+        "firstSeenOrdinal": {
+          "description": "Rollout ordinal of the originating item or completion event.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "record": {
+          "$ref": "#/definitions/ThreadTurnMetadataRecord"
+        },
+        "sourceItemId": {
+          "description": "Original history item for disclosure. Null for facts captured at turn completion.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "firstSeenOrdinal",
+        "record",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "ThreadShellCommandFinalDelivery": {
       "oneOf": [
         {
@@ -3039,34 +3067,6 @@
       "required": [
         "finalDelivery",
         "queueCommand"
-      ],
-      "type": "object"
-    },
-    "ThreadMetadataEntry": {
-      "properties": {
-        "firstSeenOrdinal": {
-          "description": "Rollout ordinal of the originating item or completion event.",
-          "format": "int64",
-          "type": "integer"
-        },
-        "record": {
-          "$ref": "#/definitions/ThreadTurnMetadataRecord"
-        },
-        "sourceItemId": {
-          "description": "Original history item for disclosure. Null for facts captured at turn completion.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "turnId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "firstSeenOrdinal",
-        "record",
-        "turnId"
       ],
       "type": "object"
     },

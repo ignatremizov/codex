@@ -229,9 +229,16 @@ fn confirm_session_delete(target: &ResolvedSessionTarget) -> Result<bool> {
 
 pub(super) struct SessionCommandServer {
     pub(super) server: AppServerSession,
+    pub(super) local_resume_scope: Option<LocalResumeScope>,
     /// Startup-resolved routing hint, retained even when overrides require
     /// embedded startup. Queue commands must not shadow a matching daemon.
     pub(super) expected_local_daemon_socket: Option<AbsolutePathBuf>,
+}
+
+pub(super) struct LocalResumeScope {
+    pub(super) cwd: AbsolutePathBuf,
+    pub(super) model_provider_id: String,
+    pub(super) has_state_db: bool,
 }
 
 pub(super) async fn start_app_server_for_session_command(
@@ -293,6 +300,7 @@ pub(super) async fn start_app_server_for_session_command(
                 ThreadParamsMode::Remote,
             )
             .with_remote_cwd_override(cli.cwd.clone()),
+            local_resume_scope: None,
             expected_local_daemon_socket: None,
         });
     }
@@ -456,6 +464,8 @@ pub(super) async fn start_app_server_for_session_command(
             )
         })
         .transpose()?;
+    let launch_cwd = config.cwd.clone();
+    let model_provider_id = config.model_provider_id.clone();
     let app_server = super::start_app_server(
         &mut app_server_target,
         arg0_paths,
@@ -478,6 +488,11 @@ pub(super) async fn start_app_server_for_session_command(
             app_server_target.thread_params_mode(),
         )
         .with_remote_cwd_override(remote_cwd_override),
+        local_resume_scope: Some(LocalResumeScope {
+            cwd: launch_cwd,
+            model_provider_id,
+            has_state_db: state_db.is_some(),
+        }),
         expected_local_daemon_socket,
     })
 }

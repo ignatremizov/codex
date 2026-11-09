@@ -373,12 +373,12 @@
       "properties": {
         "end": {
           "format": "uint",
-          "minimum": 0,
+          "minimum": 0.0,
           "type": "integer"
         },
         "start": {
           "format": "uint",
-          "minimum": 0,
+          "minimum": 0.0,
           "type": "integer"
         }
       },
@@ -431,7 +431,7 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0,
+                  "minimum": 0.0,
                   "type": [
                     "integer",
                     "null"
@@ -455,7 +455,7 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0,
+                  "minimum": 0.0,
                   "type": [
                     "integer",
                     "null"
@@ -479,7 +479,7 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0,
+                  "minimum": 0.0,
                   "type": [
                     "integer",
                     "null"
@@ -503,7 +503,7 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0,
+                  "minimum": 0.0,
                   "type": [
                     "integer",
                     "null"
@@ -1215,10 +1215,10 @@
       ]
     },
     "ImageGenerationInputImage": {
-      "description": "A local image file successfully read for this exact image-generation request.",
+      "description": "An image file read for this request, with the path as it appears on the source computer.",
       "properties": {
         "path": {
-          "$ref": "#/definitions/AbsolutePathBuf"
+          "$ref": "#/definitions/LegacyAppPathString"
         },
         "sha256": {
           "description": "Lowercase SHA-256 of the file bytes read before image normalization.",
@@ -1422,12 +1422,12 @@
       "properties": {
         "lineEnd": {
           "format": "uint32",
-          "minimum": 0,
+          "minimum": 0.0,
           "type": "integer"
         },
         "lineStart": {
           "format": "uint32",
-          "minimum": 0,
+          "minimum": 0.0,
           "type": "integer"
         },
         "note": {
@@ -3136,7 +3136,7 @@
           "properties": {
             "durationMs": {
               "format": "uint64",
-              "minimum": 0,
+              "minimum": 0.0,
               "type": "integer"
             },
             "elapsedMs": {
@@ -3233,7 +3233,7 @@
               "type": "object"
             },
             "inputImages": {
-              "description": "Observed local inputs for a completed generation, absent on older items.",
+              "description": "Observed file inputs for a completed generation, absent on older items.",
               "items": {
                 "$ref": "#/definitions/ImageGenerationInputImage"
               },
@@ -3579,6 +3579,13 @@
     },
     "Turn": {
       "properties": {
+        "clientTurnId": {
+          "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "completedAt": {
           "description": "Unix timestamp (in seconds) when the turn completed.",
           "format": "int64",

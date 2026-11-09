@@ -21,11 +21,17 @@ use tokio_tungstenite::tungstenite::Message;
 
 const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
+#[path = "queue/schedule_tests.rs"]
+mod schedule_tests;
+
 enum QueueResponse {
     Success,
     ResumeRejected,
     SteerResumeRejected,
     Steer,
+    Schedule {
+        select_last: bool,
+    },
     UnsupportedSteer,
     MethodNotFound,
     #[cfg(unix)]
@@ -108,11 +114,54 @@ where
         .send(Message::Text(metadata.to_string().into()))
         .await?;
 
+    if matches!(response, QueueResponse::Schedule { select_last: true }) {
+        let lookup = websocket.next().await.context("missing last lookup")??;
+        let lookup: Value = serde_json::from_str(lookup.to_text()?)?;
+        assert_eq!(lookup["method"], "thread/list");
+        assert_eq!(
+            (
+                &lookup["params"]["currentAccountOnly"],
+                &lookup["params"]["modelProviders"],
+                &lookup["params"]["sortKey"],
+                &lookup["params"]["cwd"],
+            ),
+            (
+                &json!(true),
+                &json!(["resume-test"]),
+                &json!("updated_at"),
+                &Value::Null
+            ),
+        );
+        let thread = |id, created_at, updated_at, cwd| {
+            json!({
+                "id": id, "sessionId": id, "preview": "", "ephemeral": false,
+                "modelProvider": "resume-test", "createdAt": created_at, "updatedAt": updated_at,
+                "status": {"type": "notLoaded"}, "cwd": cwd,
+                "cliVersion": "0.177.1", "source": "cli", "turns": [],
+            })
+        };
+        let reply = json!({
+            "id": lookup["id"],
+            "result": {
+                "data": [
+                    thread("123e4567-e89b-12d3-a456-426614174001", 20, 40, codex_home.join("other")),
+                    thread(THREAD_ID, 10, 30, codex_home.join("project")),
+                    thread("123e4567-e89b-12d3-a456-426614174002", 25, 25, codex_home.join("project")),
+                ],
+            },
+        });
+        websocket
+            .send(Message::Text(reply.to_string().into()))
+            .await?;
+    }
+
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
     assert_eq!(
         request["method"],
-        if matches!(
+        if matches!(response, QueueResponse::Schedule { .. }) {
+            "thread/queue/schedule"
+        } else if matches!(
             response,
             QueueResponse::Steer
                 | QueueResponse::UnsupportedSteer
@@ -137,6 +186,19 @@ where
                     "id": "queued-submission-id",
                     "input": request["params"]["input"],
                     "clientUserMessageId": request["params"]["clientUserMessageId"],
+                },
+            },
+        }),
+        QueueResponse::Schedule { .. } => json!({
+            "id": request["id"],
+            "result": {
+                "queuedSubmission": {
+                    "id": request["params"]["clientUserMessageId"],
+                    "input": request["params"]["input"],
+                    "clientUserMessageId": request["params"]["clientUserMessageId"],
+                    "scheduledAt": request["params"]["scheduledAt"],
+                    "fallbackProfile": "test-profile",
+                    "dispatchError": null,
                 },
             },
         }),
@@ -179,6 +241,46 @@ where
                 .send(Message::Text(reply.to_string().into()))
                 .await?;
         }
+    }
+    if matches!(response, QueueResponse::Schedule { .. }) {
+        let lookup = websocket.next().await.context("missing result lookup")??;
+        let lookup: Value = serde_json::from_str(lookup.to_text()?)?;
+        assert_eq!(lookup["method"], "thread/queue/result");
+        assert_eq!(
+            lookup["params"]["queuedSubmissionId"],
+            request["params"]["clientUserMessageId"]
+        );
+        websocket
+            .send(Message::Text(
+                json!({
+                    "id": lookup["id"],
+                    "result": {
+                        "queuedSubmission": null,
+                        "threadId": THREAD_ID,
+                        "turnId": "actual-receiving-turn",
+                        "started": false,
+                        "turn": {
+                            "id": "actual-receiving-turn",
+                            "rootTurnId": null,
+                            "items": [{
+                                "type": "agentMessage",
+                                "id": "actual-final",
+                                "text": "exact receiving turn answer",
+                                "phase": "final_answer",
+                            }],
+                            "itemsView": "summary",
+                            "status": "completed",
+                            "error": null,
+                            "startedAt": null,
+                            "completedAt": null,
+                            "durationMs": null,
+                        },
+                    },
+                })
+                .to_string()
+                .into(),
+            ))
+            .await?;
     }
     Ok(request)
 }
@@ -410,6 +512,7 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     use codex_app_server_protocol::TurnStartParams;
     use codex_app_server_protocol::UserInput;
     use core_test_support::responses;
+    use std::time::Duration;
     use tokio::process::Command;
 
     let home = socket_test_home()?;
@@ -463,18 +566,48 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     };
     let human = seed_thread(User).await?;
     let auto = seed_thread(AutoReview).await?;
+
+    // An override uses native resume and cannot take over a loaded thread's writer.
+    let auto_review = r#"approvals_reviewer="auto_review""#;
+    let project = TempDir::new()?;
+    let git_dir = project.path().join(".git");
+    std::fs::create_dir(&git_dir)?;
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n")?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 10),
+        Command::new(&codex)
+            .kill_on_drop(true)
+            .env("CODEX_HOME", home.path())
+            .current_dir(project.path())
+            .args([
+                "exec",
+                "-c",
+                auto_review,
+                "resume",
+                &human,
+                "change reviewer",
+            ])
+            .output(),
+    )
+    .await??;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(&format!("thread {human} already has an active writer")),
+        "{stderr}"
+    );
     drop(seed);
 
     let deny = create_final_assistant_message_sse_response(
         r#"{"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"Test reviewer denied this action."}"#,
     )?;
-    let auto_review = r#"approvals_reviewer="auto_review""#;
     let never = r#"approval_policy="never""#;
     // Check warning counts on every turn. Only request escalation when checking the denial.
     let human_denial = (1, Some("approval request failed"));
     let auto_denial = (0, Some("test reviewer denied this action"));
     let never_denial = (0, Some("approval policy is never"));
     let human_warning = (1, None);
+    let shared = (0, None);
     let mut count = 0;
     let mut run = async |args: &[&str], expected| -> Result<(String, String)> {
         let (expected_warnings, denial): (usize, Option<&str>) = expected;
@@ -494,14 +627,19 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
         }
         bodies.push(done.clone());
         let mock = responses::mount_sse_sequence(&model, bodies).await;
-        let output = Command::new(&codex)
-            .env("CODEX_HOME", home.path())
-            .current_dir(home.path())
-            .arg("exec")
-            .args(args)
-            .args(["--skip-git-repo-check", "--json", "test approval"])
-            .output()
-            .await?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            Command::new(&codex)
+                .kill_on_drop(true)
+                .env("CODEX_HOME", home.path())
+                .current_dir(home.path())
+                .arg("exec")
+                .args(args)
+                .args(["--skip-git-repo-check", "--json", "test approval"])
+                .output(),
+        )
+        .await
+        .with_context(|| format!("exec did not finish for {args:?}"))??;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{args:?}: {stderr}");
         let header = "WARNING: This thread is configured to ask a human";
@@ -527,23 +665,20 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
             .join("\n");
         Ok((id, warning))
     };
-    let (_, warning) = run(&["resume", &human], human_denial).await?;
+    // Shared resume leaves approval handling to the receiving thread.
+    for id in [&human, &auto] {
+        let (resumed, _) = run(&["resume", id], shared).await?;
+        assert_eq!(&resumed, id);
+    }
+
+    // Fresh local exec still resolves approvals from its effective configuration.
+    let on_request = r#"approval_policy="on-request""#;
+    let (explicit_fresh, warning) = run(&["-c", on_request], human_denial).await?;
     insta::assert_snapshot!(warning, @r#"
     WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
     - To review requests yourself, run this turn from the TUI.
-    - To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
-    - To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
     "#);
-    run(&["resume", &auto], auto_denial).await?;
-
-    // An explicit change persists. Each resume inherits the field left unspecified.
-    let on_request = r#"approval_policy="on-request""#;
-    let (explicit_fresh, _) = run(&["-c", on_request], human_denial).await?;
     let (fresh, _) = run(&[], never_denial).await?;
-    run(&["-c", on_request, "resume", &fresh], human_warning).await?;
-    run(&["-c", auto_review, "resume", &fresh], auto_denial).await?;
-    std::fs::write(home.path().join("bot.config.toml"), never)?;
-    run(&["--profile", "bot", "resume", &fresh], never_denial).await?;
 
     // Forks inherit each field independently. The source threads must stay unchanged.
     let (inherited_fork, _) = run(&["fork", &auto], auto_denial).await?;
@@ -562,12 +697,16 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
     let remote = server().with_args(&["--listen", "unix://"]).build().await?;
     wait_for_socket(socket.as_path()).await?;
     let (remote_fresh, _) = run(&["--remote", &endpoint], never_denial).await?;
-    let (_, warning) = run(&["--remote", &endpoint, "resume", &human], human_denial).await?;
-    insta::assert_snapshot!(warning, @r#"
-    WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
-    - To review requests yourself, run this turn from the TUI.
-    "#);
-    run(&["--remote", &endpoint, "resume", &auto], auto_denial).await?;
+    for (id, expected) in [(&human, human_denial), (&auto, auto_denial)] {
+        let (resumed, warning) = run(&["--remote", &endpoint, "resume", id], expected).await?;
+        assert_eq!(&resumed, id);
+        if id == &human {
+            insta::assert_snapshot!(warning, @r#"
+            WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+            - To review requests yourself, run this turn from the TUI.
+            "#);
+        }
+    }
 
     // Fresh threads use the configured policy and reviewer on the first turn.
     server_config()
@@ -591,7 +730,7 @@ async fn exec_keeps_saved_approval_settings_for_local_and_remote() -> Result<()>
         (human, manual),
         (auto, automatic),
         (explicit_fresh, manual),
-        (fresh, (Never, AutoReview)),
+        (fresh, default),
         (remote_fresh, default),
         (local_human, manual),
         (remote_human, manual),
@@ -735,6 +874,12 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
     ] {
         let output = fixture
             .caller_command()
+            .env("CODEX_HOME", codex_home.path())
+            .env(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-test")
+            .env(
+                OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
+                codex_home.path().join("missing-identity-token"),
+            )
             .env_remove("CODEX_QUEUE_SERVER_API_KEY")
             .args(args)
             .output()
@@ -762,6 +907,17 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
                 .replace(&thread_id, "[thread-id]");
             insta::assert_snapshot!(header, @"thread id: [thread-id]");
         }
+    }
+    let requests = fixture.requests.received_requests().await;
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        assert_eq!(
+            request.headers["authorization"].to_str()?,
+            "Bearer server-only-test-key"
+        );
+        let metadata: Value =
+            serde_json::from_str(request.headers["x-codex-turn-metadata"].to_str()?)?;
+        assert_eq!(metadata["turn_trigger"], "exec");
     }
     let shared: ThreadReadResponse = app
         .request_typed(ClientRequest::ThreadRead {
