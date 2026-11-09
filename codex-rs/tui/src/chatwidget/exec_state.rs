@@ -12,6 +12,7 @@ pub(super) struct RunningCommand {
     pub(super) source: ExecCommandSource,
     pub(super) ends_with_turn: bool,
     pub(super) user_shell_response_handling: Option<ThreadShellCommandResponseHandling>,
+    pub(super) command_directory: Option<crate::exec_cell::CommandDirectory>,
 }
 
 pub(super) struct UnifiedExecProcessSummary {

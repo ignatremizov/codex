@@ -329,6 +329,7 @@ impl ChatWidget {
             id,
             command,
             process_id,
+            cwd,
             source,
             command_actions,
             user_shell_response_handling,
@@ -352,6 +353,7 @@ impl ChatWidget {
             self.bottom_pane.ensure_status_indicator();
         }
         let parsed_cmd = self.annotate_skill_reads_in_parsed_cmd(parsed_cmd);
+        let command_directory = self.observe_command_directory(cwd, source);
         self.running_commands.insert(
             id.clone(),
             RunningCommand {
@@ -361,6 +363,7 @@ impl ChatWidget {
                 ends_with_turn: source != ExecCommandSource::UserShell
                     && (source != ExecCommandSource::UnifiedExecStartup || process_id.is_none()),
                 user_shell_response_handling,
+                command_directory: command_directory.clone(),
             },
         );
         let command_display = command.join(" ");
@@ -384,12 +387,15 @@ impl ChatWidget {
             .as_mut()
             .and_then(|c| c.as_any_mut().downcast_mut::<ExecCell>())
             && cell.add_call(
-                id.clone(),
-                command.clone(),
-                parsed_cmd.clone(),
-                source,
-                user_shell_response_handling,
-                /*interaction_input*/ None,
+                crate::exec_cell::ActiveExecCall {
+                    call_id: id.clone(),
+                    command: command.clone(),
+                    parsed: parsed_cmd.clone(),
+                    source,
+                    user_shell_response_handling,
+                    interaction_input: None,
+                },
+                command_directory.as_ref(),
             )
         {
             self.bump_active_cell_revision();
@@ -408,6 +414,7 @@ impl ChatWidget {
                     },
                     self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
                 )
+                .with_command_directory(command_directory)
                 .with_output_preview_line_limits(OutputPreviewLineLimits {
                     command: self.local_settings.tui.command_output_preview_lines,
                     user_shell: self.local_settings.tui.user_shell_output_preview_lines,
@@ -441,6 +448,7 @@ impl ChatWidget {
         let ThreadItemPayload::CommandExecution {
             id,
             command,
+            cwd,
             process_id: _,
             source,
             user_shell_response_handling,
@@ -465,20 +473,23 @@ impl ChatWidget {
             return;
         }
         let was_running = self.transcript.pending_command_rows.remove(&id) || running.is_some();
-        let (command, parsed, source, user_shell_response_handling) = match running {
-            Some(rc) => (
-                rc.command,
-                rc.parsed_cmd,
-                rc.source,
-                rc.user_shell_response_handling,
-            ),
-            None => (
-                event_command,
-                event_parsed,
-                source,
-                user_shell_response_handling,
-            ),
-        };
+        let (command, parsed, source, user_shell_response_handling, command_directory) =
+            match running {
+                Some(rc) => (
+                    rc.command,
+                    rc.parsed_cmd,
+                    rc.source,
+                    rc.user_shell_response_handling,
+                    rc.command_directory,
+                ),
+                None => (
+                    event_command,
+                    event_parsed,
+                    source,
+                    user_shell_response_handling,
+                    self.command_directory_for(cwd, source),
+                ),
+            };
         let parsed = self.annotate_skill_reads_in_parsed_cmd(parsed);
         let is_user_shell = source == ExecCommandSource::UserShell;
         // Completion-only replay has no begin event to join adjacent exploration. Extend only
@@ -494,12 +505,15 @@ impl ChatWidget {
             && !cell.iter_calls().any(|call| call.call_id == id)
         {
             cell.add_call(
-                id.clone(),
-                command.clone(),
-                parsed.clone(),
-                source,
-                user_shell_response_handling,
-                /*interaction_input*/ None,
+                crate::exec_cell::ActiveExecCall {
+                    call_id: id.clone(),
+                    command: command.clone(),
+                    parsed: parsed.clone(),
+                    source,
+                    user_shell_response_handling,
+                    interaction_input: None,
+                },
+                command_directory.as_ref(),
             );
         }
         let end_target = match self.transcript.active_cell.as_ref() {
@@ -548,6 +562,30 @@ impl ChatWidget {
                 }
             }
             ExecEndTarget::OrphanHistoryWhileActiveExec | ExecEndTarget::NewCell => {
+                let mut command_directory = command_directory;
+                if !was_running {
+                    if matches!(end_target, ExecEndTarget::OrphanHistoryWhileActiveExec) {
+                        if let Some(directory) = &mut command_directory {
+                            directory.show_transition();
+                            if let Some(active) = self
+                                .transcript
+                                .active_cell
+                                .as_mut()
+                                .and_then(|cell| cell.as_any_mut().downcast_mut::<ExecCell>())
+                                .and_then(|cell| cell.command_directory.as_mut())
+                            {
+                                active.show_transition();
+                            } else {
+                                self.transcript.last_command_cwd = Some(directory.cwd.clone());
+                            }
+                            self.bump_active_cell_revision();
+                        }
+                    } else {
+                        command_directory = command_directory.and_then(|directory| {
+                            self.observe_command_directory(directory.cwd, source)
+                        });
+                    }
+                }
                 let mut cell = new_active_exec_command(
                     crate::exec_cell::ActiveExecCall {
                         call_id: id.clone(),
@@ -559,6 +597,7 @@ impl ChatWidget {
                     },
                     self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
                 )
+                .with_command_directory(command_directory)
                 .with_output_preview_line_limits(OutputPreviewLineLimits {
                     command: self.local_settings.tui.command_output_preview_lines,
                     user_shell: self.local_settings.tui.user_shell_output_preview_lines,
@@ -583,7 +622,7 @@ impl ChatWidget {
                         // Replayed commands have completion events without matching starts.
                         // Use the group's owner so cached rows and detail positions stay current.
                         Some(active) if !active.is_active() => active.append_completed(cell),
-                        _ => Err(cell),
+                        _ => Err(Box::new(cell)),
                     };
                     match remaining {
                         Ok(()) => {
@@ -593,9 +632,9 @@ impl ChatWidget {
                         Err(cell) => {
                             self.flush_active_cell();
                             if cell.should_flush() {
-                                self.add_to_history(cell);
+                                self.add_to_history(*cell);
                             } else {
-                                self.transcript.active_cell = Some(Box::new(cell));
+                                self.transcript.active_cell = Some(cell);
                                 self.bump_active_cell_revision();
                                 self.request_redraw();
                             }
