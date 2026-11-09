@@ -54,6 +54,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 CellPresentation {
                     bidi_layout: false,
                     summarized: false,
+                    command_directory: CommandDirectoryDisplay::Changes,
                     separated: false,
                     shares_prompt_background: false,
                     turn_tip_space: false,
@@ -127,6 +128,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
             CellPresentation {
                 bidi_layout: false,
                 summarized: false,
+                command_directory: CommandDirectoryDisplay::Changes,
                 separated: false,
                 shares_prompt_background: false,
                 turn_tip_space: false,
@@ -153,6 +155,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
             CellPresentation {
                 bidi_layout: false,
                 summarized: false,
+                command_directory: CommandDirectoryDisplay::Changes,
                 separated: false,
                 shares_prompt_background: false,
                 turn_tip_space: false,
@@ -294,6 +297,7 @@ fn cached_full_layout(
         width,
         CellPresentation {
             bidi_layout: false,
+            command_directory: CommandDirectoryDisplay::Changes,
             separated: false,
             shares_prompt_background: false,
             turn_tip_space: false,

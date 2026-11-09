@@ -6,6 +6,7 @@
 use std::sync::Weak;
 
 use super::*;
+use crate::exec_cell::CommandDirectoryDisplay;
 use crate::history_cell::ActivityDisclosure;
 
 const MIN_ENTRY_LIMIT: usize = 64;
@@ -52,14 +53,31 @@ fn cell_content_layout(
     mode: HistoryRenderMode,
     presentation: CellPresentation,
 ) -> TextLayout {
-    let mut layout = if presentation.disclosure {
+    let command_paths = |lines| {
+        if mode == HistoryRenderMode::Rich
+            && let Some(directory) = cell.command_directory()
+        {
+            directory.replace_lines(width, presentation.command_directory, lines)
+        } else {
+            lines
+        }
+    };
+    let mut layout = if mode == HistoryRenderMode::Raw && cell.command_directory().is_some() {
+        TextLayout::new(
+            bidi::session_lines(
+                cell.display_hyperlink_lines_for_mode(width, mode),
+                presentation.bidi_layout,
+            ),
+            width,
+        )
+    } else if presentation.disclosure {
         activity_layout(
             ActivityTranscriptLines {
-                activity: if presentation.expanded {
+                activity: command_paths(if presentation.expanded {
                     cell.expanded_hyperlink_lines(width)
                 } else {
                     cell.compact_hyperlink_lines(width)
-                },
+                }),
                 auxiliary: Vec::new(),
                 disclosure: cell.activity_disclosure(width),
             },
@@ -82,7 +100,10 @@ fn cell_content_layout(
         } else {
             cell.display_hyperlink_lines(width)
         };
-        TextLayout::new(bidi::session_lines(lines, presentation.bidi_layout), width)
+        TextLayout::new(
+            bidi::session_lines(command_paths(lines), presentation.bidi_layout),
+            width,
+        )
     } else {
         let lines = crate::history_cell::fullscreen_session_lines(
             cell.as_ref(),
@@ -90,7 +111,10 @@ fn cell_content_layout(
             presentation.detailed,
             mode,
         );
-        TextLayout::new(bidi::session_lines(lines, presentation.bidi_layout), width)
+        TextLayout::new(
+            bidi::session_lines(command_paths(lines), presentation.bidi_layout),
+            width,
+        )
     };
     if let Some(protocol) = presentation.image_protocol
         && let Some(path) = cell.image_path()
@@ -148,6 +172,7 @@ struct CachedLayout {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct CellPresentation {
     summarized: bool,
+    command_directory: CommandDirectoryDisplay,
     separated: bool,
     shares_prompt_background: bool,
     turn_tip_space: bool,
@@ -184,6 +209,7 @@ impl TranscriptView {
         CellPresentation {
             bidi_layout: self.bidi_layout,
             summarized: false,
+            command_directory: self.command_directory_presentation(cell, cells, index),
             separated: false,
             shares_prompt_background: false,
             turn_tip_space: false,
