@@ -199,16 +199,18 @@ impl RemoteAppServerClient {
         Self::connect_with_policy(args, SocketPeerPolicy::ExplicitEndpoint).await
     }
 
-    /// Connects to an implicitly discovered Windows daemon, verifying its peer
-    /// token before the WebSocket handshake or any session requests.
+    /// Validates a Windows daemon's socket directory and peer before the
+    /// WebSocket handshake or any session requests.
     #[cfg(windows)]
-    pub async fn connect_local_daemon(args: RemoteAppServerConnectArgs) -> IoResult<Self> {
-        if !matches!(args.endpoint, RemoteAppServerEndpoint::UnixSocket { .. }) {
+    pub async fn connect_local_daemon(mut args: RemoteAppServerConnectArgs) -> IoResult<Self> {
+        let RemoteAppServerEndpoint::UnixSocket { socket_path } = &mut args.endpoint else {
             return Err(IoError::new(
                 ErrorKind::InvalidInput,
                 "local daemon requires a Unix socket",
             ));
-        }
+        };
+        let (path, _directory) = codex_uds::validate_private_socket_path(socket_path.as_path())?;
+        *socket_path = AbsolutePathBuf::from_absolute_path_checked(path)?;
         Self::connect_with_policy(args, SocketPeerPolicy::NonElevatedCurrentUser).await
     }
 

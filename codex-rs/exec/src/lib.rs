@@ -14,7 +14,11 @@ pub(crate) mod event_processor_with_jsonl_output;
 pub(crate) mod exec_events;
 mod mcp_log_filter;
 mod remote;
+mod resume_lookup;
+mod shared_resume;
 mod worktree;
+pub use resume_lookup::resolve_last_resume_thread_id;
+pub use shared_resume::write_shared_turn_result;
 
 pub use cli::Cli;
 pub use cli::Command;
@@ -93,7 +97,6 @@ use codex_core::config::resolve_profile_v2_config_path;
 use codex_core::find_thread_meta_by_name_str;
 use codex_core::format_exec_policy_error_with_source;
 use codex_core::path_utils;
-use codex_core::read_session_meta_line;
 use codex_features::Feature;
 use codex_feedback::CodexFeedback;
 use codex_git_utils::get_git_repo_root;
@@ -241,6 +244,7 @@ struct ExecRunArgs {
     in_process_start_args: InProcessClientStartArgs,
     state_db: Option<StateDbHandle>,
     command: Option<ExecCommand>,
+    resume_target_policy: ResumeTargetPolicy,
     config: Config,
     overrides: ConfigOverrides,
     daybreak_override: Option<bool>,
@@ -258,6 +262,12 @@ struct ExecRunArgs {
     stderr_with_ansi: bool,
     thread_source: ThreadSource,
     cyber_access_program: Option<codex_app_server_protocol::CyberAccessProgram>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResumeTargetPolicy {
+    AllowNewThread,
+    RequireExisting,
 }
 
 struct ManagedExecWorktree {
@@ -288,6 +298,30 @@ fn exec_stderr_env_filter() -> (EnvFilter, Option<mcp_log_filter::McpWorkerFilte
 }
 
 pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    run_with_resume_policy(cli, arg0_paths, ResumeTargetPolicy::AllowNewThread).await
+}
+
+/// Run a local exec resume with native options, without falling back to a new thread.
+pub async fn run_local_resume_existing(
+    cli: Cli,
+    arg0_paths: Arg0DispatchPaths,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(&cli.command, Some(ExecCommand::Resume(_)))
+            && cli.remote.is_none()
+            && cli.remote_auth_token_env.is_none()
+            && !cli.cloud.enabled
+            && cli.cloud.environment.is_none(),
+        "existing-thread resume requires a local exec resume command"
+    );
+    run_with_resume_policy(cli, arg0_paths, ResumeTargetPolicy::RequireExisting).await
+}
+
+async fn run_with_resume_policy(
+    cli: Cli,
+    arg0_paths: Arg0DispatchPaths,
+    resume_target_policy: ResumeTargetPolicy,
+) -> anyhow::Result<()> {
     remote::validate_cloud(&cli)?;
     if let Some(endpoint) = codex_app_server_client::resolve_remote_endpoint(
         cli.remote.clone(),
@@ -907,6 +941,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         in_process_start_args,
         state_db,
         command,
+        resume_target_policy,
         config,
         overrides,
         daybreak_override,
@@ -974,6 +1009,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         in_process_start_args,
         state_db,
         command,
+        resume_target_policy,
         config,
         overrides,
         daybreak_override,
@@ -1242,6 +1278,15 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 .unwrap_or(false);
             (response.thread.history_mode, session_configured)
         } else {
+            if resume_target_policy == ResumeTargetPolicy::RequireExisting {
+                if args.last {
+                    anyhow::bail!("No saved session found.");
+                }
+                if let Some(target) = args.session_id.as_deref() {
+                    anyhow::bail!("No active session found matching '{target}'.");
+                }
+                anyhow::bail!("resume requires a session UUID/name or --last");
+            }
             let response = start_thread(&client, &mut request_ids, &config, &thread_source)
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -1358,7 +1403,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         approval_warning::warn_if_human_approval(
             session_configured.approval_policy.into(),
             session_configured.approvals_reviewer.into(),
-            /*flags_supported*/ true,
         );
     }
 
@@ -2361,70 +2405,15 @@ async fn resolve_resume_thread_id(
     state_db: Option<&StateDbHandle>,
     args: &crate::cli::ResumeArgs,
 ) -> anyhow::Result<Option<String>> {
-    let model_providers = resume_lookup_model_providers(config, args);
-
     if args.last {
-        let mut use_state_db_only = state_db.is_some();
-        let mut cursor = None;
-        loop {
-            let response: ThreadListResponse = send_request_with_response(
-                client,
-                ClientRequest::ThreadList {
-                    request_id: RequestId::Integer(0),
-                    params: ThreadListParams {
-                        include_attached_threads: false,
-                        current_account_only: true,
-                        included_thread_ids: None,
-                        excluded_thread_ids: None,
-                        attached_to_thread_id: None,
-                        originators: None,
-                        cursor,
-                        limit: Some(100),
-                        sort_key: Some(ThreadSortKey::UpdatedAt),
-                        sort_direction: None,
-                        model_providers: model_providers.clone(),
-                        source_kinds: Some(all_thread_source_kinds()),
-                        archived: Some(false),
-                        section_id: None,
-                        project_id: None,
-                        parent_thread_id: None,
-                        ancestor_thread_id: None,
-                        cwd: None,
-                        use_state_db_only,
-                        search_term: None,
-                    },
-                },
-                "thread/list",
-            )
-            .await
-            .map_err(anyhow::Error::msg)?;
-            for thread in response.data {
-                if use_state_db_only && let Some(path) = thread.path.as_deref() {
-                    let Ok(session_meta) = read_session_meta_line(path).await else {
-                        continue;
-                    };
-                    if session_meta.meta.id.to_string() != thread.id {
-                        continue;
-                    }
-                }
-                let latest_cwd = latest_thread_cwd(&thread).await;
-                if args.all || cwds_match(config.cwd.as_path(), latest_cwd.as_path()) {
-                    // A usable SQLite candidate is authoritative. Scanning is reserved for a
-                    // complete miss so successful `--last` lookups avoid auditing every rollout.
-                    return Ok(Some(thread.id));
-                }
-            }
-            let Some(next_cursor) = response.next_cursor else {
-                if use_state_db_only {
-                    // Repair from rollouts before giving up on a missing SQLite match.
-                    use_state_db_only = false;
-                    cursor = None;
-                    continue;
-                }
-                return Ok(None);
-            };
-            cursor = Some(next_cursor);
-        }
+        return resolve_last_resume_thread_id(
+            &client.request_handle(),
+            RequestId::Integer(0),
+            &config.model_provider_id,
+            (!args.all).then_some(config.cwd.as_path()),
+            state_db.is_some(),
+        )
+        .await;
     }
 
     let Some(session_id) = args.session_id.as_deref() else {
@@ -2473,7 +2462,7 @@ async fn resolve_resume_thread_id(
                     limit: Some(100),
                     sort_key: Some(ThreadSortKey::UpdatedAt),
                     sort_direction: None,
-                    model_providers: model_providers.clone(),
+                    model_providers: None,
                     source_kinds: Some(all_thread_source_kinds()),
                     archived: Some(false),
                     section_id: None,
@@ -2502,17 +2491,6 @@ async fn resolve_resume_thread_id(
             return Ok(None);
         };
         cursor = Some(next_cursor);
-    }
-}
-
-fn resume_lookup_model_providers(
-    config: &Config,
-    args: &crate::cli::ResumeArgs,
-) -> Option<Vec<String>> {
-    if args.last {
-        Some(vec![config.model_provider_id.clone()])
-    } else {
-        None
     }
 }
 
@@ -2879,7 +2857,8 @@ fn prompt_with_stdin_context(prompt: &str, stdin_text: &str) -> String {
     combined
 }
 
-fn resolve_prompt(prompt_arg: Option<String>) -> String {
+/// Resolve a positional exec prompt, reading stdin for an absent prompt or `-`.
+pub fn resolve_prompt(prompt_arg: Option<String>) -> String {
     match prompt_arg {
         Some(p) if p != "-" => p,
         maybe_dash => {

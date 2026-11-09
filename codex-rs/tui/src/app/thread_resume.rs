@@ -182,6 +182,9 @@ impl App {
         if is_active && self.chat_widget.thread_id() == Some(thread_id) {
             let input = self.chat_widget.capture_thread_input_state();
             self.chat_widget.handle_thread_session_quiet(session);
+            self.app_event_tx.send(AppEvent::RefreshScheduledInput(
+                self.thread_view_key(thread_id),
+            ));
             self.chat_widget.restore_thread_input_state(
                 input,
                 ThreadInputStateRestoreMode {

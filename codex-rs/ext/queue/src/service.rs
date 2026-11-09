@@ -29,6 +29,7 @@ use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::MAX_QUEUE_ITEMS;
 use codex_thread_store::QueueStore;
+use codex_thread_store::QueuedSubmissionSchedule;
 use codex_thread_store::QueuedUserSubmissionRecord;
 use codex_thread_store::ThreadStoreError;
 use codex_user_input::snapshot_local_user_input;
@@ -42,8 +43,11 @@ use self::steering::QueueDelivery;
 use self::steering::decode_input;
 use self::steering::encode_input;
 
+#[path = "scheduling.rs"]
+mod scheduling;
 #[path = "steering.rs"]
 mod steering;
+use scheduling::unix_now;
 
 /// Input and caller options for adding a user message to the queue.
 #[derive(Debug)]
@@ -88,6 +92,8 @@ pub struct QueuedItem {
     pub responsesapi_client_metadata: Option<HashMap<String, String>>,
     /// Opaque client ID for the turn this item starts.
     pub client_turn_id: Option<String>,
+    pub schedule: Option<QueuedSubmissionSchedule>,
+    pub dispatch_error: Option<String>,
     delivery: QueueDelivery,
 }
 
@@ -189,11 +195,22 @@ impl QueuedItemService {
                 }
             };
             let version_changed = last_version != Some(version);
-            if !version_changed && newly_loaded_threads.is_empty() {
+            let thread_ids = manager.list_thread_ids().await;
+            let due_threads = match service
+                .queue
+                .due_loaded_threads(thread_ids.clone(), unix_now())
+                .await
+            {
+                Ok(ids) => ids,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to check due queued input");
+                    Vec::new()
+                }
+            };
+            if !version_changed && newly_loaded_threads.is_empty() && due_threads.is_empty() {
                 continue;
             }
 
-            let thread_ids = manager.list_thread_ids().await;
             let mut changes = Vec::new();
             let mut observed_revision = last_revision;
             if version_changed {
@@ -244,6 +261,7 @@ impl QueuedItemService {
                 }
             }
             changed_threads.extend(loaded_threads.iter().copied());
+            changed_threads.extend(due_threads);
             for thread_id in changed_threads {
                 if dispatches
                     .get(&thread_id)
@@ -265,12 +283,17 @@ impl QueuedItemService {
                             let Ok(thread) = manager.get_thread(thread_id).await else {
                                 return;
                             };
-                            if matches!(
-                                thread.agent_status().await,
-                                AgentStatus::Interrupted
-                                    | AgentStatus::Shutdown
-                                    | AgentStatus::NotFound
-                            ) {
+                            let agent_status = thread.agent_status().await;
+                            if matches!(agent_status, AgentStatus::Shutdown | AgentStatus::NotFound)
+                            {
+                                return;
+                            }
+                            if matches!(agent_status, AgentStatus::Interrupted) {
+                                if let Err(error) =
+                                    service.dispatch_scheduled(thread.as_ref()).await
+                                {
+                                    tracing::warn!(%thread_id, %error, "failed to resume scheduled input");
+                                }
                                 return;
                             }
                             if matches!(thread.agent_status().await, AgentStatus::Running) {
@@ -284,10 +307,16 @@ impl QueuedItemService {
                             } else {
                                 match service
                                     .queue
-                                    .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
+                                    .list_page(thread_id, /*offset*/ 0, MAX_QUEUE_ITEMS)
                                     .await
                                 {
-                                    Ok(items) if items.is_empty() => {
+                                    Ok(items)
+                                        if !items.iter().any(|item| {
+                                            item.schedule.as_ref().is_none_or(|schedule| {
+                                                schedule.scheduled_at <= unix_now()
+                                            })
+                                        }) =>
+                                    {
                                         if reevaluate_loaded_idle {
                                             service.wake_if_loaded(thread_id).await;
                                         }
@@ -446,6 +475,12 @@ impl QueuedItemService {
             .await?
             .into_iter()
             .find(|item| item.id == queued_item_id);
+        if previous
+            .as_ref()
+            .is_some_and(|item| item.schedule.is_some())
+        {
+            scheduling::validate_scheduled_text(&input)?;
+        }
         let (previous_client_id, previous_metadata, client_turn_id, delivery) = previous
             .map(|item| {
                 let client_id = if let TurnInput::UserInput { client_id, .. } = item.input {
@@ -531,7 +566,16 @@ impl QueuedItemService {
             .list(thread_id)
             .await?
             .into_iter()
-            .find(|item| queued_item_id.as_ref().is_none_or(|id| item.id == *id))
+            .find(|item| {
+                queued_item_id.as_ref().map_or_else(
+                    || {
+                        item.schedule
+                            .as_ref()
+                            .is_none_or(|schedule| schedule.scheduled_at <= unix_now())
+                    },
+                    |id| item.id == *id,
+                )
+            })
             .ok_or_else(|| ThreadStoreError::InvalidRequest {
                 message: queued_item_id.as_ref().map_or_else(
                     || "queue is empty".to_string(),
@@ -539,6 +583,17 @@ impl QueuedItemService {
                 ),
             })?;
         let queued_item_id = item.id.clone();
+        if item
+            .schedule
+            .as_ref()
+            .is_some_and(|schedule| schedule.scheduled_at > unix_now())
+        {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: "queued input is not due yet".to_string(),
+            }
+            .into());
+        }
+        let scheduled = item.schedule.is_some();
         let input @ TurnInput::UserInput { .. } = item.input else {
             return Err(QueueServiceError::InvalidInput);
         };
@@ -554,8 +609,15 @@ impl QueuedItemService {
                     }),
             )
             .await?;
-        if matches!(submission, StartIfIdleSubmission::Started { .. }) {
-            self.delete_locked(thread_id, queued_item_id).await?;
+        if let StartIfIdleSubmission::Started { turn_id, .. } = &submission {
+            self.finish_dispatch(
+                thread_id,
+                queued_item_id,
+                turn_id.clone(),
+                scheduled,
+                /*started*/ true,
+            )
+            .await?;
         }
         Ok(submission)
     }
@@ -571,14 +633,20 @@ impl QueuedItemService {
         loop {
             let Some(record) = self
                 .queue
-                .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
+                .list_page(thread_id, /*offset*/ 0, MAX_QUEUE_ITEMS)
                 .await?
                 .into_iter()
-                .next()
+                .find(|record| {
+                    record
+                        .schedule
+                        .as_ref()
+                        .is_none_or(|schedule| schedule.scheduled_at <= unix_now())
+                })
             else {
                 return Ok(());
             };
             let queued_item_id = record.id.clone();
+            let scheduled = record.schedule.is_some();
 
             let item = match QueuedItem::try_from(record) {
                 Ok(item) => item,
@@ -606,8 +674,15 @@ impl QueuedItemService {
                 )
                 .await
             {
-                Ok(StartIfIdleSubmission::Started { .. }) => {
-                    self.delete_locked(thread_id, queued_item_id).await?;
+                Ok(StartIfIdleSubmission::Started { turn_id, .. }) => {
+                    self.finish_dispatch(
+                        thread_id,
+                        queued_item_id,
+                        turn_id,
+                        scheduled,
+                        /*started*/ true,
+                    )
+                    .await?;
                     return Ok(());
                 }
                 Ok(StartIfIdleSubmission::NotSubmitted { reason }) => {
@@ -638,11 +713,16 @@ impl QueuedItemService {
     ) -> Result<(), QueueServiceError> {
         loop {
             let guard = self.dispatch_guard(thread_id).await;
-            if !self
+            if self
                 .queue
-                .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
+                .list_page(thread_id, /*offset*/ 0, MAX_QUEUE_ITEMS)
                 .await?
-                .is_empty()
+                .iter()
+                .any(|item| {
+                    item.schedule
+                        .as_ref()
+                        .is_none_or(|schedule| schedule.scheduled_at <= unix_now())
+                })
             {
                 return Ok(());
             }
@@ -791,6 +871,8 @@ impl TryFrom<QueuedUserSubmissionRecord> for QueuedItem {
             delivery,
             responsesapi_client_metadata: metadata.map(serde_json::from_value).transpose()?,
             client_turn_id: client_turn_id.map(serde_json::from_value).transpose()?,
+            schedule: record.schedule,
+            dispatch_error: record.dispatch_error,
         })
     }
 }

@@ -341,40 +341,6 @@ fn cloud_exec_emits_only_the_first_start_for_the_admitted_turn() {
     assert_eq!(emitted, [false, true, false]);
 }
 
-#[tokio::test]
-async fn resume_lookup_model_providers_filters_only_last_lookup() {
-    let codex_home = tempdir().expect("create temp codex home");
-    let cwd = tempdir().expect("create temp cwd");
-    let mut config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(cwd.path().to_path_buf()))
-        .build()
-        .await
-        .expect("build default config");
-    config.model_provider_id = "test-provider".to_string();
-
-    let last_args = crate::cli::ResumeArgs {
-        session_id: None,
-        last: true,
-        all: false,
-        images: vec![],
-        prompt: None,
-    };
-    let named_args = crate::cli::ResumeArgs {
-        session_id: Some("named-session".to_string()),
-        last: false,
-        all: false,
-        images: vec![],
-        prompt: None,
-    };
-
-    assert_eq!(
-        resume_lookup_model_providers(&config, &last_args),
-        Some(vec!["test-provider".to_string()])
-    );
-    assert_eq!(resume_lookup_model_providers(&config, &named_args), None);
-}
-
 #[test]
 fn turn_items_for_thread_returns_matching_turn_items() {
     let thread = AppServerThread {
