@@ -14,7 +14,9 @@ pub(crate) mod event_processor_with_jsonl_output;
 pub(crate) mod exec_events;
 mod mcp_log_filter;
 mod remote;
+mod shared_resume;
 mod worktree;
+pub use shared_resume::write_shared_turn_result;
 
 pub use cli::Cli;
 pub use cli::Command;
@@ -1259,7 +1261,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         approval_warning::warn_if_human_approval(
             session_configured.approval_policy.into(),
             session_configured.approvals_reviewer.into(),
-            /*flags_supported*/ true,
         );
     }
 
@@ -2706,7 +2707,8 @@ fn prompt_with_stdin_context(prompt: &str, stdin_text: &str) -> String {
     combined
 }
 
-fn resolve_prompt(prompt_arg: Option<String>) -> String {
+/// Resolve a positional exec prompt, reading stdin for an absent prompt or `-`.
+pub fn resolve_prompt(prompt_arg: Option<String>) -> String {
     match prompt_arg {
         Some(p) if p != "-" => p,
         maybe_dash => {

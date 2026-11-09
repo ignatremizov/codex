@@ -113,6 +113,9 @@ impl ChatWidget {
         self.thread_settings_confirmed = session.thread_settings_confirmed;
         self.confirmed_permissions = session.confirmed_permissions.clone();
         self.sync_context_window_visibility();
+        if previous_thread_id != self.thread_id {
+            self.bottom_pane.set_scheduled_input_preview(Vec::new());
+        }
         self.daybreak_enabled = self.config.features.enabled(Feature::CliDaybreak)
             && session.daybreak_enabled
             && !matches!(display, SessionConfiguredDisplay::SideConversation);

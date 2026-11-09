@@ -64,14 +64,42 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
                 .with_root_config(&catalog_config)
                 .with_root_config("model_reasoning_effort = 'low'")
         },
-        &[],
+        &[("CODEX_AUTH_FILE", None)],
     )
     .await?;
-    // Client config must not replace the server's credentials or thread settings.
-    std::fs::write(
-        fixture.caller_home.path().join("config.toml"),
-        "model = 'client-model'\nmodel_reasoning_effort = 'minimal'\n",
-    )?;
+    // Both checks must finish before the command touches the saved thread.
+    for (caller_home, selector, expected_error) in [
+        (
+            fixture.caller_home.path(),
+            None,
+            "local app server uses a different CODEX_HOME",
+        ),
+        (
+            server_home.path(),
+            Some("auth-other.json"),
+            "local app server uses a different auth profile",
+        ),
+    ] {
+        let mut command = fixture.caller_command();
+        command
+            .env("CODEX_HOME", caller_home)
+            .env_remove("CODEX_AUTH_FILE");
+        if let Some(selector) = selector {
+            command.env("CODEX_AUTH_FILE", selector);
+        }
+        let output = timeout(
+            Duration::from_secs(30),
+            command
+                .args(["exec", "resume", &thread_id, "--remote", &fixture.endpoint])
+                .arg("reject unmatched connection")
+                .output(),
+        )
+        .await??;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains(expected_error), "{stderr}");
+        assert!(fixture.requests.received_requests().await.is_empty());
+    }
     // A new thread's rollout is persisted lazily on its first turn. Seed a
     // completed interactive turn before another client resumes the shared thread.
     let _: TurnStartResponse = app
@@ -130,16 +158,24 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
     ];
     for (index, &(overrides, expected_model, expected_effort)) in cases.iter().enumerate() {
         let mut command = fixture.caller_command();
-        command.arg("exec");
+        command.env_remove("CODEX_AUTH_FILE").arg("exec");
         // Also cover creating a fresh thread, not just resuming a loaded one.
         let resume = index + 1 < cases.len();
         if resume {
-            command.args(["resume", &thread_id]);
+            command
+                .env("CODEX_HOME", server_home.path())
+                .args(["resume", &thread_id]);
         }
+        let endpoint = if index == 0 {
+            // The profile alias must reach the same server as its concrete path.
+            "unix://"
+        } else {
+            &fixture.endpoint
+        };
         let output = timeout(
             Duration::from_secs(30),
             command
-                .args(["--remote", &fixture.endpoint, "--json"])
+                .args(["--remote", endpoint, "--json"])
                 .args(overrides)
                 .arg(format!("remote override case {index}"))
                 .output(),

@@ -5,8 +5,11 @@ use anyhow::Context;
 use codex_app_server_client::RemoteAppServerClient;
 use codex_app_server_client::RemoteAppServerConnectArgs;
 use codex_app_server_client::RemoteAppServerEndpoint;
+use codex_app_server_protocol::ServerAuthProfile;
+use codex_login::AuthCredentialsStoreMode;
+use codex_login::AuthFileSelection;
 
-pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::Result<()> {
+pub(super) async fn run(cli: Cli, mut endpoint: RemoteAppServerEndpoint) -> anyhow::Result<()> {
     anyhow::ensure!(
         !cli.trust
             && !cli.ignore_user_config
@@ -92,19 +95,92 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             cli.last_message_file,
         ))
     };
-    let client = AppServerClient::Remote(
-        RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
-            required_human_approval: false,
-            endpoint,
-            client_name: "codex_exec".into(),
-            client_version: env!("CARGO_PKG_VERSION").into(),
-            experimental_api: true,
-            mcp_server_openai_form_elicitation: false,
-            opt_out_notification_methods: Vec::new(),
-            channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
-        })
-        .await?,
-    );
+    // Keep the profile proof previously required by the shared resume path.
+    let use_profile_socket = cli.remote.as_deref() == Some("unix://");
+    #[cfg(windows)]
+    let mut require_local_peer = false;
+    let local_identity = match &mut endpoint {
+        RemoteAppServerEndpoint::UnixSocket { socket_path }
+            if session_id.is_some() || use_profile_socket =>
+        {
+            let codex_home = find_codex_home()?;
+            let selection = AuthFileSelection::from_env(&codex_home)?;
+            let config = ConfigBuilder::default()
+                .codex_home(codex_home.to_path_buf())
+                .auth_file_selection(selection)
+                .loader_overrides(LoaderOverrides {
+                    ignore_login_requirements: true,
+                    ..Default::default()
+                })
+                .build()
+                .await?;
+            let store = config.cli_auth_credentials_store_mode;
+            anyhow::ensure!(
+                store != AuthCredentialsStoreMode::Ephemeral,
+                "ephemeral credentials are process-local; use an embedded runtime instead of a local app-server connection"
+            );
+            let profile = config
+                .auth_file_selection
+                .profile_identity(&config.codex_home, store);
+            let expected_socket = codex_app_server_client::app_server_profile_socket_path(
+                &config.codex_home,
+                &profile.profile_opaque_id,
+            )?;
+            if use_profile_socket {
+                *socket_path = expected_socket.clone();
+            }
+            if *socket_path == expected_socket
+                && let Some(verified) = codex_app_server_client::verified_local_daemon_socket(
+                    expected_socket.as_path(),
+                )?
+            {
+                *socket_path = verified;
+                #[cfg(windows)]
+                {
+                    require_local_peer = true;
+                }
+            }
+            Some((
+                config.codex_home,
+                ServerAuthProfile {
+                    profile_opaque_id: profile.profile_opaque_id,
+                    display_label: profile.display_label,
+                },
+            ))
+        }
+        RemoteAppServerEndpoint::WebSocket { .. } if session_id.is_some() => {
+            anyhow::ensure!(
+                std::env::var_os("CODEX_AUTH_FILE").is_none(),
+                "CODEX_AUTH_FILE cannot select credentials on a remote app server; configure the auth file on the server and reconnect without the local selector"
+            );
+            None
+        }
+        RemoteAppServerEndpoint::UnixSocket { .. } | RemoteAppServerEndpoint::WebSocket { .. } => {
+            None
+        }
+    };
+    let connect_args = RemoteAppServerConnectArgs {
+        required_human_approval: false,
+        endpoint,
+        client_name: "codex_exec".into(),
+        client_version: env!("CARGO_PKG_VERSION").into(),
+        experimental_api: true,
+        mcp_server_openai_form_elicitation: false,
+        opt_out_notification_methods: Vec::new(),
+        channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
+    };
+    #[cfg(windows)]
+    let mut remote = if require_local_peer {
+        RemoteAppServerClient::connect_local_daemon(connect_args).await?
+    } else {
+        RemoteAppServerClient::connect(connect_args).await?
+    };
+    #[cfg(not(windows))]
+    let mut remote = RemoteAppServerClient::connect(connect_args).await?;
+    if let Some((home, profile)) = local_identity {
+        remote.verify_local_auth_profile(&home, &profile).await?;
+    }
+    let client = AppServerClient::Remote(remote);
     let mut ids = RequestIdSequencer::new();
     let (thread, policy, reviewer) = if let Some(thread_id) = session_id {
         let response = client
@@ -146,7 +222,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         "remote thread already has an active turn"
     );
     processor.print_thread_started(&thread.id);
-    approval_warning::warn_if_human_approval(policy, reviewer, /*flags_supported*/ false);
+    approval_warning::warn_if_human_approval(policy, reviewer);
     let (interrupt_tx, interrupt_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {

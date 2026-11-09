@@ -2,6 +2,7 @@
 
 //! Checks interrupt replies against the order in which the client sees terminal events.
 
+use super::super::thread_lifecycle::listener_shutdown_tests::test_processor;
 use super::*;
 use crate::bespoke_event_handling::apply_bespoke_event_handling;
 use crate::outgoing_message::OutgoingEnvelope;
@@ -90,24 +91,22 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
     gates.parent.set(thread_id.to_string()).unwrap();
     let connection_id = ConnectionId(1);
     let analytics = AnalyticsEventsClient::disabled();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(crate::CHANNEL_CAPACITY);
-    let outgoing = Arc::new(OutgoingMessageSender::new(tx, analytics.clone()));
-    let watcher = SkillsWatcher::new(
-        test.thread_manager.skills_service(),
-        &test.config.codex_home,
-        outgoing.clone(),
-    );
+    let (mut thread_processor, mut rx) = test_processor(&test).await?;
+    thread_processor.thread_watch_manager = ThreadWatchManager::new();
+    let thread_processor = Arc::new(thread_processor);
+    let outgoing = thread_processor.outgoing.clone();
     let processor = TurnRequestProcessor::new(
         test.thread_manager.clone(),
         test.thread_store.clone(),
         outgoing.clone(),
         analytics,
-        Arc::new(test.config.clone()),
-        ConfigManager::without_managed_config_for_tests(test.config.codex_home.to_path_buf()),
-        Default::default(),
-        ThreadStateManager::new(),
-        ThreadWatchManager::new(),
-        watcher.clone(),
+        thread_processor.config.clone(),
+        thread_processor.config_manager.clone(),
+        thread_processor.pending_thread_unloads.clone(),
+        thread_processor.thread_state_manager.clone(),
+        thread_processor.thread_watch_manager.clone(),
+        thread_processor.thread_list_state_permit.clone(),
+        thread_processor.skills_watcher.clone(),
         /*turn_cost_worker*/ None,
     );
     let request_id = |id| ConnectionRequestId {
@@ -146,6 +145,7 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
             outgoing.clone(),
             processor.config_manager.clone(),
             Some(Arc::new(service)),
+            thread_processor,
         );
         let add = ThreadQueueAddParams {
             thread_id: turn.thread_id.clone(),
@@ -209,10 +209,10 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
         interrupt(5, &first).await.unwrap_err(),
         invalid_request("no active turn to interrupt")
     );
-    // The review owns the slot, but Core has not announced its delegate yet.
+    // Core has reserved the exact review ID before the delegate announces it.
     assert_eq!(
-        interrupt(6, &second).await,
-        Err(invalid_request("no active turn to interrupt"))
+        test.codex.current_turn_id().await.as_deref(),
+        Some(second.as_str())
     );
     gates.run_delegate.notify_one();
     wait_for_event(&test.codex, |msg| matches!(msg, EventMsg::TurnStarted(_))).await;
@@ -274,6 +274,6 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
     );
     assert!(state.lock().await.pending_interrupts.is_empty());
     test.codex.shutdown_and_wait().await?;
-    watcher.shutdown();
+    processor.skills_watcher.shutdown();
     Ok(())
 }
