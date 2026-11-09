@@ -717,10 +717,29 @@ impl App {
             .len();
         let mut history_was_truncated = false;
 
+        let mode = self.chat_widget.history_render_mode();
+        let render_cell = |index: usize| {
+            let cell = &self.transcript_cells[index];
+            let lines = cell.scrollback_lines(width, mode);
+            if mode == history_cell::HistoryRenderMode::Rich
+                && let Some(directory) = cell.command_directory()
+            {
+                directory.replace_lines(
+                    width,
+                    crate::exec_cell::command_directory_display_after(
+                        cell.as_ref(),
+                        &self.transcript_cells[..index],
+                    ),
+                    lines,
+                )
+            } else {
+                lines
+            }
+        };
         while start > 0 {
             start -= 1;
-            let cell = self.transcript_cells[start].clone();
-            let lines = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
+            let cell = &self.transcript_cells[start];
+            let lines = render_cell(start);
             rendered_rows += lines.len();
             cell_displays.push_front(ReflowCellDisplay {
                 lines,
@@ -742,9 +761,9 @@ impl App {
                 .is_some_and(|display| display.is_stream_continuation)
         {
             start -= 1;
-            let cell = self.transcript_cells[start].clone();
+            let cell = &self.transcript_cells[start];
             cell_displays.push_front(ReflowCellDisplay {
-                lines: cell.scrollback_lines(width, self.chat_widget.history_render_mode()),
+                lines: render_cell(start),
                 is_stream_continuation: cell.is_stream_continuation(),
             });
         }
