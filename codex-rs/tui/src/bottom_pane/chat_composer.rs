@@ -8,6 +8,8 @@
 //! bursts, especially on Windows. Paste timing uses Tokio's clock so asynchronous flush deadlines
 //! and input classification share a clock, including in paused-time tests. Copy shortcuts and right
 //! clicks preserve selected draft text.
+//! Owned-screen completion rows register as read-only text so users can select and copy agent UUIDs
+//! and other suggestions without completing the command or changing the draft.
 //! Local recall retains full draft metadata for composer submissions and accepted command-line
 //! initial prompts; transcript replay seeds earlier prompts separately.
 //! When enabled, fullscreen right-click paste requires an editable composer without a selection,
@@ -4229,11 +4231,13 @@ impl ChatComposer {
 
         let disconnected =
             self.popups.restricted_input_mode == Some(RestrictedInputMode::Disconnected);
-        let is_editing_mcp_args = !disconnected
+        let allows_thread_arguments = self.popups.restricted_input_mode.is_none();
+        let is_editing_mcp_args = allows_thread_arguments
             && cursor == text.len()
             && caret_on_first_line
-            && super::mcp_completion::candidates(first_line, &self.mcp_server_names).is_some();
-        let is_editing_stop_args = !disconnected
+            && super::mcp_completion::candidates(first_line, &self.mcp_server_names)
+                .is_some_and(|candidates| !candidates.is_empty());
+        let is_editing_stop_args = allows_thread_arguments
             && caret_on_first_line
             && self.slash_input().is_editing_stop_args(first_line, cursor);
         let is_editing_command_args = is_editing_mcp_args || is_editing_stop_args;
@@ -4251,7 +4255,7 @@ impl ChatComposer {
                 && self
                     .slash_input()
                     .is_editing_command_name(first_line, cursor));
-        let agent_target = (!disconnected && caret_on_first_line)
+        let agent_target = (allows_thread_arguments && caret_on_first_line)
             .then(|| agent_target_completion(first_line, cursor, &self.agent_prompt_targets))
             .flatten();
 
@@ -4921,6 +4925,11 @@ impl ChatComposer {
                 ActivePopup::None => {
                     unreachable!("only suggestion menus use above-composer placement")
                 }
+            }
+            if let Some(selection) = options.rendered_selection {
+                selection
+                    .borrow_mut()
+                    .register(popup_rect.intersection(buf.area), /*invalidate*/ false);
             }
         }
         let transcript_hint_area = inset_footer_hint_area(footer_rect);
