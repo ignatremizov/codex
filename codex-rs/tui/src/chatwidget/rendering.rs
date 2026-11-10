@@ -426,7 +426,9 @@ impl ChatWidget {
             } else {
                 self.ambient_pet_wrap_reserved_cols()
             };
-            options.rendered_selection = Some(&self.rendered_selection);
+            options.rendered_selection = self
+                .can_select_rendered_text()
+                .then_some(&self.rendered_selection);
             options.image_previews = self.composer_images.as_ref();
             if self.turn_lifecycle.agent_turn_running
                 && !self.statusline_disconnected
