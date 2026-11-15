@@ -894,22 +894,20 @@ async fn overview_delete_removes_only_verified_saved_side_chats() -> Result<()> 
             .await?;
         let other = ThreadId::from_string(&other.thread.id)?;
         Box::pin(app.handle_event(&mut tui, &mut server, delete())).await?;
-        // An unknown attachment blocks the cascade. An ordinary fork is independent.
-        server.thread_read(other, /*include_turns*/ false).await?;
-        if attach_to_source {
-            for id in [parent, saved] {
-                server.thread_read(id, /*include_turns*/ false).await?;
-            }
-            server.thread_delete(other).await?;
-        } else {
-            for id in [parent, saved] {
-                let error = server
-                    .thread_read(id, /*include_turns*/ false)
-                    .await
-                    .expect_err("deleted thread");
-                assert!(format!("{error:#}").contains(&format!("thread not loaded: {id}")));
-            }
+        // Both unknown attachments and independent forks that reference the original
+        // history prevent the cascade. Neither may leave a partially deleted sidebar.
+        for id in [parent, saved, other] {
+            server.thread_read(id, /*include_turns*/ false).await?;
         }
+        server.thread_delete(other).await?;
+    }
+    Box::pin(app.handle_event(&mut tui, &mut server, delete())).await?;
+    for id in [parent, saved] {
+        let error = server
+            .thread_read(id, /*include_turns*/ false)
+            .await
+            .expect_err("deleted thread");
+        assert!(format!("{error:#}").contains(&format!("thread not loaded: {id}")));
     }
     server.shutdown().await?;
     Ok(())
