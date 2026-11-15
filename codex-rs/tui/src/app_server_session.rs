@@ -23,6 +23,7 @@ mod realtime;
 mod rollback;
 mod rollout_history;
 pub(crate) use read_state::unread_revision;
+mod side_chat_delete;
 mod side_chat_history;
 use side_chat_history::side_context_checkpoint;
 mod launch_overrides;
@@ -1987,31 +1988,27 @@ impl AppServerSession {
     }
 
     pub(crate) async fn thread_delete(&mut self, thread_id: ThreadId) -> Result<()> {
-        self.delete_thread(thread_id, Vec::new()).await
+        self.thread_delete_request(thread_id, /*saved_side_chat_ids*/ None)
+            .await
     }
 
-    async fn delete_thread(&mut self, thread_id: ThreadId, side_chats: Vec<String>) -> Result<()> {
-        let includes_side_chats = !side_chats.is_empty();
+    async fn thread_delete_request(
+        &mut self,
+        thread_id: ThreadId,
+        saved_side_chat_ids: Option<Vec<String>>,
+    ) -> Result<()> {
         let request_id = self.next_request_id();
-        let result = self
+        let _: ThreadDeleteResponse = self
             .request_handle
-            .request_typed::<ThreadDeleteResponse>(ClientRequest::ThreadDelete {
+            .request_typed(ClientRequest::ThreadDelete {
                 request_id,
                 params: ThreadDeleteParams {
                     thread_id: thread_id.to_string(),
-                    saved_side_chat_ids: includes_side_chats.then_some(side_chats),
+                    saved_side_chat_ids,
                 },
             })
-            .await;
-        let compatibility_error = includes_side_chats
-            && !self.uses_embedded_app_server()
-            && matches!(&result, Err(TypedRequestError::Server { source, .. })
-                if source.message.ends_with("delete the attached thread first"));
-        result.wrap_err(if compatibility_error {
-            crate::daemon_startup::FAILURE_HINT
-        } else {
-            "failed to delete session"
-        })?;
+            .await
+            .wrap_err("failed to delete session")?;
         Ok(())
     }
 

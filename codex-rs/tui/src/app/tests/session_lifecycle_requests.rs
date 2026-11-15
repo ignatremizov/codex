@@ -5949,7 +5949,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         assert_eq!(app.active_thread_id, Some(thread_id));
         assert!(app.side_threads.contains_key(&side_id));
         assert!(!app.agents_overview_has_focus());
-        assert_eq!(recorded_params(&requests, "thread/delete").len(), 1);
+        assert!(recorded_params(&requests, "thread/delete").is_empty());
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         app.app_event_tx = AppEventSender::new(tx);
         let control =
@@ -5992,10 +5992,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         assert!(app.agents_overview_has_focus());
         assert_eq!(
             recorded_params(&requests, "thread/delete"),
-            vec![
-                serde_json::json!({"threadId": missing_id.to_string(), "savedSideChatIds": null}),
-                serde_json::json!({"threadId": thread_id.to_string(), "savedSideChatIds": null}),
-            ]
+            vec![serde_json::json!({"threadId": thread_id.to_string(), "savedSideChatIds": null})]
         );
         server.shutdown().await?;
         proxy.await??;
