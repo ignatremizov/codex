@@ -18,6 +18,10 @@ Use exact semantic commit subjects as ownership anchors rather than commit hashe
 
 Direct CLI/TUI use, including over a remote terminal or SSH, is the supported client workflow. This fork does not promise app-server wire compatibility with ChatGPT web or mobile clients targeting a different upstream schema.
 
+## V2 parity workstream
+
+The selected 0.169 workstream ports the compact fork input contract into V2 without removing V1 before full feature parity. [The parity inventory](docs/multi-agent-v2-fork-parity.md) separates shared implementation, remaining gaps, and required evidence. The first migration owner, `refactor(agents): share input policy and compact receipts across tool versions`, extracts the existing flag parser and compact direct/Code Mode result projection for reuse; it does not yet replace V2's public messaging tools, weaken encrypted/audited delivery, or change runtime defaults.
+
 ## Qualification checkpoint
 
 Remote generation and executable qualification are pending for 0.174. Regenerate configuration and stable/experimental app-server JSON, TypeScript, compressed/precomputed outputs, paired SDK outputs, affected snapshots and any required locks. Fold accepted generation changes into the owning commits, then run unfiltered Manual Verify for the resulting exact SHA with both envelope producers and all four Linux shards. Qualify runtime behavior on V1, V2, and V3 independently of the serializer evidence. Existing schema merges and compressed bundles are provisional until that regeneration. Historical receipts apply to their recorded source.
