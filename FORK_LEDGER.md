@@ -20,6 +20,10 @@ Use exact semantic commit subjects as ownership anchors rather than commit hashe
 
 Direct CLI/TUI use, including over a remote terminal or SSH, is the supported client workflow. This fork does not promise app-server wire compatibility with ChatGPT web or mobile clients targeting a different upstream schema.
 
+## V2 parity workstream
+
+The selected 0.169 workstream ports the compact fork input contract into V2 without removing V1 before full feature parity. [The parity inventory](docs/multi-agent-v2-fork-parity.md) separates shared implementation, remaining gaps, and required evidence. The first migration owner, `refactor(agents): share input policy and compact receipts across tool versions`, extracts the existing flag parser and compact direct/Code Mode result projection for reuse; it does not yet replace V2's public messaging tools, weaken encrypted/audited delivery, or change runtime defaults.
+
 ## Qualification checkpoint
 
 Remote generation and executable qualification are pending for 0.177.1. The schema merges, compressed bundles and affected snapshots are provisional until regeneration. Final qualification requires unfiltered Manual Verify for the exact post-generation SHA with both envelope producers, static checks, the archive and all four Linux shards, plus the SDK, package and manual runtime gates. The 0.174 source `1f35e5fad059ce5eb9ff0b66f6cd36cc12903e11` already includes the [schema and SDK generation](https://github.com/ignatremizov/codex/actions/runs/47944408609), [config schema generation](https://github.com/ignatremizov/codex/actions/runs/47995348847) and [stable bundle correction](https://github.com/ignatremizov/codex/actions/runs/48094725985). The exact 0.174 tip passed [full Verify](https://github.com/ignatremizov/codex/actions/runs/48603103117) and [Linux and Intel macOS package Build](https://github.com/ignatremizov/codex/actions/runs/48626616545).
