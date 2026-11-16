@@ -92,6 +92,7 @@ pub(crate) use close_response::ClosedAgent;
 pub(crate) use input::AgentControlInput;
 pub(crate) use input::AgentInputTarget;
 pub(crate) use turn_queue::QueuedInputObservationParams;
+mod unified_input;
 mod user_dispatch;
 mod user_observation;
 mod user_resume;
