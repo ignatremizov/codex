@@ -6,18 +6,25 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=66de4d661c291ded):
-        - namespace/functions; hash=e1109351cbf127d1
+00:additional_tools/developer (2; hash=7cdcb54be4718d69):
+        - namespace/functions; hash=f9922eabff44ca34
           - custom/exec
           - function/wait
+          - function/compact
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+02:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -129,18 +136,25 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
 
 ## Window 2 (after request 10: settings changed (model))
 -- request 11 (turn) --
-00:additional_tools/developer (1; hash=66de4d661c291ded):
-        - namespace/functions; hash=e1109351cbf127d1
+00:additional_tools/developer (2; hash=7cdcb54be4718d69):
+        - namespace/functions; hash=f9922eabff44ca34
           - custom/exec
           - function/wait
+          - function/compact
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+02:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -242,8 +256,8 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Re-enable echo service entries: echo and cwd.
 24:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-25:additional_tools/developer (1; hash=0e77620c9acddc34):
-        - namespace/functions; hash=d7f6d9fcc4e56c56
+25:additional_tools/developer (1; hash=cd65c357adcc13ba):
+        - namespace/functions; hash=420c67241e81805e
           - custom/exec
 26:message/developer:
     <model_instructions>
@@ -254,18 +268,25 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
 
 ## Window 3 (after request 11: settings changed (model))
 -- request 12 (turn) --
-00:additional_tools/developer (1; hash=66de4d661c291ded):
-        - namespace/functions; hash=e1109351cbf127d1
+00:additional_tools/developer (2; hash=7cdcb54be4718d69):
+        - namespace/functions; hash=f9922eabff44ca34
           - custom/exec
           - function/wait
+          - function/compact
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+02:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -367,8 +388,8 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Re-enable echo service entries: echo and cwd.
 24:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-25:additional_tools/developer (1; hash=0e77620c9acddc34):
-        - namespace/functions; hash=d7f6d9fcc4e56c56
+25:additional_tools/developer (1; hash=cd65c357adcc13ba):
+        - namespace/functions; hash=420c67241e81805e
           - custom/exec
 26:message/developer:
     <model_instructions>
@@ -387,10 +408,13 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
 
 ## Window 4 (after request 13: input diverged at item 00)
 -- request 14 (turn) --
-00:additional_tools/developer (1; hash=061f132033a4ccbe):
-        - namespace/functions; hash=8163a0046dbaf232
+00:additional_tools/developer (2; hash=27f217c0b664cca1):
+        - namespace/functions; hash=d651053f8fed7e76
           - custom/exec
           - function/wait
+          - function/compact
+        - namespace/multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, nickname (Ma...; hash=7588b1d61090050c
+          - function/check_mail
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/user:
@@ -415,12 +439,16 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Re-enable echo service entries: echo and cwd.
 12:message/user:
     Combined redefinition: resource revision, common instructions, and shared types.
-13:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
+13:message/developer[3]:
+    [01] <agent_self>
+        This is your identity for the current thread and replaces earlier self identities. Identity fields in agent messages identify their senders.
+        {"agent_id":"<UUID 1>","self_ref":"1"}
+        </agent_self>
+    [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        - multi_agent_v1: Tools for communicating with, spawning, and managing sub-agents. Targets accept ref, n...insensitive), or full UUID; prefer spawn_agent's ref. [hash=6cd3c538277771e3]
         </tools>
 14:message/user:
     <ENVIRONMENT_CONTEXT>

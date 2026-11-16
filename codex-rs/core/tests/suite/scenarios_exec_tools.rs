@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use super::super::rmcp_client::remote_aware_environment_id;
 use super::super::rmcp_client::remote_aware_stdio_server_bin;
+use super::super::rmcp_client::remote_aware_stdio_server_cwd;
 
 #[test_case::test_case(false; "bundled")]
 #[test_case::test_case(true; "catalog_messages")]
@@ -32,10 +33,16 @@ async fn changed_sections_and_entries_append_without_repeating_the_catalog(
     let server = responses::start_mock_server().await;
     let command = remote_aware_stdio_server_bin()?;
     let environment_id = remote_aware_environment_id();
+    // Executor-backed stdio needs a cwd in its own environment.
+    let cwd = remote_aware_stdio_server_cwd().or_else(|| {
+        std::path::Path::new(&command)
+            .parent()
+            .map(|path| path.to_string_lossy().into_owned())
+    });
     let server_config = |tools: &[&str], instructions: &str, omitted: &[&str]| {
         serde_json::from_value(json!({
             "command": command,
-            "cwd": std::path::Path::new(&command).parent(),
+            "cwd": cwd,
             "environment_id": environment_id,
             "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
             "enabled_tools": tools,
