@@ -443,6 +443,9 @@ pub(super) async fn admit(
         // It supplies no other data, so consuming it must not clear host defaults.
         request.turn_extension_init = None;
     }
+    if let SubmittedTurnInput::PreparedAgentInput(input) = &request.request.input {
+        session.validate_prepared_agent_input(input)?;
+    }
     if request.request.start.service_tier.is_some()
         && let Some(reason) = crate::agent::host::service_tier_override_rejection(session)
     {
@@ -482,6 +485,7 @@ pub(super) async fn admit(
         }
         TurnInputMode::StartIfIdle => {
             let kind = match &request.request.input {
+                SubmittedTurnInput::PreparedAgentInput(_) => TurnStartKind::User,
                 SubmittedTurnInput::UserInput { content, .. }
                 | SubmittedTurnInput::AgentInput { content, .. }
                     if !content.is_empty() =>
@@ -519,6 +523,7 @@ pub(super) async fn admit(
                 }
                 SubmittedTurnInput::UserInput { .. }
                 | SubmittedTurnInput::AgentInput { .. }
+                | SubmittedTurnInput::PreparedAgentInput(_)
                 | SubmittedTurnInput::InterAgentCommunication(_) => {
                     let message = "continuation requires internal response input or an empty wake";
                     session.reject_input_turn_admission(
@@ -719,6 +724,7 @@ async fn start_or_steer(
         ..
     } = request;
     let has_explicit_input = match &input {
+        SubmittedTurnInput::PreparedAgentInput(_) => true,
         SubmittedTurnInput::UserInput { content, .. }
         | SubmittedTurnInput::AgentInput { content, .. } => !content.is_empty(),
         SubmittedTurnInput::ResponseItem(ResponseItem::FunctionCallOutput {
@@ -867,7 +873,11 @@ impl Session {
         lease: impl Send,
         on_admitted: impl FnOnce(&str) + Send,
     ) -> CodexResult<TurnInputSubmission> {
+        if let SubmittedTurnInput::PreparedAgentInput(input) = &request.input {
+            self.validate_prepared_agent_input(input)?;
+        }
         let kind = match &request.input {
+            SubmittedTurnInput::PreparedAgentInput(_) => TurnStartKind::User,
             SubmittedTurnInput::UserInput { content, .. }
             | SubmittedTurnInput::AgentInput { content, .. } => {
                 if content.is_empty() {
@@ -1232,7 +1242,9 @@ async fn steer(
     } = request;
     if !matches!(
         &input,
-        SubmittedTurnInput::UserInput { .. } | SubmittedTurnInput::AgentInput { .. }
+        SubmittedTurnInput::UserInput { .. }
+            | SubmittedTurnInput::AgentInput { .. }
+            | SubmittedTurnInput::PreparedAgentInput(_)
     ) {
         return Err(CodexErr::InvalidRequest(
             "only user or agent input can steer a turn".to_string(),
@@ -1660,6 +1672,13 @@ async fn pending_turn_input(
             content,
             presentation,
             context,
+            metadata: super::UserInputMetadata {
+                acceptance_order: Some(session.reserve_user_input_order().await),
+                ..input_metadata
+            },
+        },
+        SubmittedTurnInput::PreparedAgentInput(input) => TurnInput::PreparedAgentInput {
+            input,
             metadata: super::UserInputMetadata {
                 acceptance_order: Some(session.reserve_user_input_order().await),
                 ..input_metadata
