@@ -1,8 +1,8 @@
 # Compact V2 input and fork-feature parity
 
-The 0.169 integration includes migration of the fork's V1 capabilities into V2. V1 remains supported until every applicable fork-feature obligation has executable evidence on the exact final candidate. A renamed tool, matching schema, or passing default-V1 run is not full parity.
+The 0.177.1 candidate retains V1 and the compact V2 work started on 0.169. Every applicable fork-feature obligation requires executable evidence before a V1 retirement decision.
 
-The preservation baseline is `4ec3c37b36b68480c915e744be578840d33ff25b`, containing all 174 frozen source owners above stable code parent `fa266e73c414c1798f6ada3f85a151044e07f7c4`, plus 23 not-yet-folded preservation fixups. Subsequent migration changes have their own semantic owners. The original qualified source remains `175fecff94216709eedf654bb5f4f10daf62147d`.
+`rebase/01771` replays 185 source owners from `1f35e5fad059ce5eb9ff0b66f6cd36cc12903e11` onto `f824c5e2117acacd73ffe0f9535605f2b974272f`. The 0.174 source passed both envelope producers and the full Linux suite. Remote qualification is pending for 0.177.1. [0.174 Manual Verify](https://github.com/ignatremizov/codex/actions/runs/48603103117)
 
 ## Shared contract foundation
 
@@ -30,45 +30,61 @@ The advertised output schema describes those exact lifecycle labels. Source test
 
 Semantic owner: `feat(agents): share compact roster status across V1 and V2`. This implements part of V11/V12 without changing roster visibility, host authority, wait semantics, messaging tools, or runtime defaults. Remote execution and final schema/snapshot checks remain pending.
 
-## Native selected-controller structured input groundwork
+## Selected-controller structured and prepared input
 
-The integration now adds `AgentControl::submit_unified_input` with typed policy,
-original source incarnation/turn/tool-call identity, typed structured or
-prepared-message payload, and separate admitted/queued/uncertain receipts.
-The host default fails closed **before target resolution or any side effect**;
-no adapter is authorized to bypass a host rejection by switching to the local
-runtime. Native structured input reuses the existing attributed-input owner,
-observer/admission transaction, distinct-turn FIFO, descendant-only interrupt,
-and receiver-specific omitted-policy default. The original typed items and
-attachments remain in canonical presentation, and unknown acceptance is not
-reported as proved admission or a retryable clean failure.
+`AgentControl::submit_unified_input` carries typed policy, original source
+incarnation/turn/tool-call identity, and separate admitted/queued/uncertain
+receipts. Its host default rejects **before target resolution or other effects**;
+no adapter may bypass a host rejection by switching to the local runtime.
+Native structured input reuses trusted attribution, the observation/admission
+transaction, distinct-turn FIFO, descendant-only interruption, and the
+receiver-specific omitted-policy default. CI21's targeted run at
+`c290c0d5016acacb62139368e70f385a8950d336` passed five native structured-input
+cases and the host fail-closed integration case. This is not full V2 parity.
 
-This is an **internal, unadvertised implementation slice**, not a public V2
-`send_input` migration and not complete parity. Native `Prepared` messages,
-including `EncryptedWithAudit`, are explicitly unsupported until an exact
-receiving-turn representation preserves both ciphertext and readable audit;
-relabeling them as human `UserInput` is prohibited. Versioned durable `z`/`zf`
-mailbox storage and claims are likewise unsupported here. The old V2 delivery
-path is left intact while the new representation and runtime tests are prepared.
-The existing V1 contract and selection defaults remain unchanged.
+A new internal `PreparedAgentInput` turn-input variant now carries native V2
+plaintext or opaque ciphertext, separate complete readable audit, captured
+sender/receiver incarnations, attribution, and the original invocation ID.
+It uses the existing exact start/steer admission transaction, not the legacy
+mailbox path returning `Accepted`. Prepared input is never converted to human
+`UserInput`, never sent through human prompt hooks, and never interpreted as
+human authorization. A mismatched receiver or runtime incarnation is rejected
+before admission. Native non-V2 senders and receivers are unsupported.
 
-Source tests cover host rejection without resolution, early encrypted/audit
-and mailbox rejection, and stale sender-turn validation. Ordinary/queue
-successful admissions, persisted source/turn binding, live/cold resume, actual
-Code Mode and configured namespace dispatch, and full q/z semantics still
-require explicit remote V2 coverage. No passing test is claimed until that
-remote verification executes.
+Canonical publication records the `ResponseItem::AgentMessage` model payload
+and its attributed presentation together. A host-only, defaulted optional
+history field retains the complete original prepared input, including both
+ciphertext and readable audit. Audit is not substituted for ciphertext in model
+context, and encrypted-only input does not acquire invented readable text.
+Old serialized inputs, ordinary V1 messages, and the existing V2 acceptance-only
+mail path keep their existing shapes and behavior.
+
+This new prepared-input slice has authored protocol, canonical-publication,
+selected-controller runtime, and public rejection tests, but **has not yet been
+remotely qualified**. Its tests cover payload/audit round trips, idle-start receipts, exact steering,
+queued acceptance without steering, canonical history and presentation,
+publication receipt settlement, and stale/foreign receiver rejection. Queued
+consumption after an idle transition, cold resume, cancellation races,
+Code Mode/hooks, and complete history/Guardian behavior remain separate gates.
+A queued receipt is not a read receipt, and an admitted turn is not proof of
+model consumption.
+
+Versioned durable V2 `z`/`zf` storage, inventory, claims, consumption, and
+conditional final handling remain explicitly unsupported before effects. The
+new prepared-input representation is not a shortcut around those requirements.
+The public V2 `send_message`/`followup_task` tools and the V1 contract/defaults
+remain unchanged; public unified `send_input` consolidation is still pending.
 
 ## Parity inventory
 
-The table records source-inspection status, not test results. An implementation can be present without being proven. During each port, add the actual owner and executed V1/V2 test receipts; any unproved applicable obligation continues to block V1 retirement.
+The table records the source-inspection status for V01–V14. Attach executable receipts for the applicable modes before deciding that a parity obligation is complete.
 
 | Area | Fork obligation | Current V2 status and next boundary | Evidence required |
 | --- | --- | --- | --- |
 | V01 — unified input | One `send_input` with scalar/batch targets, message or structured items, interruption, and `w`; exact native identity | Shared policy/receipt foundation extracted. Separate V2 `send_message` and `followup_task` still need a unified adapter over real admission. | Actual advertised schemas and direct/Code Mode dispatch; invalid calls reject before admission. |
 | V02 — compact addressing | Root-scoped refs, nicknames, Main, UUID fallback, canonical task paths, and ambiguity rejection | Explicit native selectors share the existing alias owner through V2 controller APIs. Bare paths and host resolution stay distinct. Compact spawn/roster presentation and remaining parity require further work. | Native V1/V2 root-isolation, nonloading, encrypted delivery, and host no-fallback integration cases authored; remote results pending. |
-| V03 — observations | Commentary/final subscriptions, explicit passive versus omission, and exact receiving-turn identity | Shared parser is available; V2 encrypted-message delivery still needs the same observation admission/commit boundary. | Started, steered, queued, unknown, cancellation, and persisted source-to-turn correlation in both modes. |
-| V04 — queues | `q` target FIFO is distinct from ordinary, steer, and scheduled CLI input | Existing queue owner must accept the correct V2 message representation, not map `QueueOnly` to a distinct-turn queue. | FIFO, no implicit steer, source-next-turn final, and exact receipts. |
+| V03 — observations | Commentary/final subscriptions, explicit passive versus omission, and exact receiving-turn identity | Shared parser is available; a new internal prepared-agent type now uses the exact observation admission/commit boundary, pending remote qualification and public routing. | Started, steered, queued, unknown, cancellation, and persisted source-to-turn correlation in both modes. |
+| V04 — queues | `q` target FIFO is distinct from ordinary, steer, and scheduled CLI input | Existing queue owner now retains typed prepared content; targeted drain, replay, and publication proof remain pending. `QueueOnly` is not a distinct-turn queue. | FIFO, no implicit steer, source-next-turn final, and exact receipts. |
 | V05 — mailbox | `z` receiver-owned durable admission, consumption, inventory-bound conditional final, and no invented read receipt | Native V1 tool currently guards this surface. V2 needs an explicit supported representation/backend path; unsupported backends must fail before mutation. | Cold/loaded, claim epochs, crash recovery, consumption, and `zf` final tests. |
 | V06 — batch | Canonical recipient deduplication, per-recipient policy, partial outcomes, and safe cancellation | Shared target syntax and compact receipt are reusable; V2 batch dispatch remains to be ported. | Mixed recipients, independent default resolution, uncertain admission, and no blind retries. |
 | V07 — lifecycle | Spawn/resume/close, owning-parent restoration, detach/reattach, provisional cleanup, and durable subtree unload | Existing V2 spawn/resume/interruption and shared runtime owners are retained. Additional fork behavior needs real V2-path coverage. | Loaded/cold authority, accepted-child ownership, duplicate IDs, drain, and writer release. |
@@ -79,6 +95,12 @@ The table records source-inspection status, not test results. An implementation 
 | V12 — questions/roster | Requester-bound answers, qN identities, opt-in read-only discovery | V1/V2 now share compact lifecycle-only roster status; V2 full audit and task text retained. Visibility and question capabilities remain separately scoped. | Status/audit/size and actual handler tests authored; requester and side-effect runtime checks still require remote receipts. |
 | V13 — backend ownership | Native versus host control, host admission/accounting/outcomes, service tiers, and exact ownership epochs | `AgentControl` remains the backend boundary. A missing host capability cannot fall back to local V1 runtime or claim acceptance. | Explicit capability failures and supported local/host/mixed-tree/executor paths. |
 | V14 — exposure/continuity | Configured namespaces, discovery, Code Mode, hooks, prompts, schemas, and inert historical compatibility | V1 stays selectable. V2 public tool consolidation and guidance propagation must be coordinated rather than deleting names alone. | Both actual modes, old-record replay without execution, generated contracts, and no duplicate public variants. |
+
+### Native V3 on stable 0.177.1
+
+- **V01–V06.** Native workers report through `send_message` when direct messages are enabled. Disabling them selects the trusted task board `post` route before `stop_agent`. Direct worker wake and root wake retain separate policies. The compact public input, batch settlement and durable fork `q`/`z`/`zf` semantics still need evidence or an implementation on those routes. Unified structured and prepared input declines V3 before admission. Prepared V2 is a native V2 operation with exact sender and receiver context.
+- **V07–V09.** V3 registers `stop_agent` and retains wake/slot ownership and optional `wait_agent`. The fork's added V2 `resume_agent` settings surface remains V2-specific. Test the selected runtime, including cold restoration and one-slot stop and replacement, on an actual V3 model catalog entry.
+- **V10–V14.** V3 retains native review and shares the compact read-only roster projection. Its publicly sent payloads, permissions, observations, runtime selection and continuity need executed evidence. Envelopes record the stable V3 factories and worker and root serialization. Verify the advertised live namespace, hooks and Code Mode exposure separately.
 
 ## Envelope measurement
 
@@ -100,12 +122,13 @@ full-test and runtime evidence gates.
 
 An opt-in `capture_upstream_agent_envelopes` Manual Verify job prepares the
 corresponding baseline against immutable upstream code parent
-`854e7238828cf732069befb2d16c47b8aae97521`. It checks both checkout identities,
+`f824c5e2117acacd73ffe0f9535605f2b974272f`. It checks both checkout identities,
 keeps the production implementation intact, and records the exact test-only
 overlay. Its fixtures distinguish upstream direct encrypted messages from
 trusted plaintext and Code Mode messages, preserve full payloads, and capture
-unsupported fork-field parsing through the actual upstream parser. The 0.174
-fixture also measures V3 tool factories and worker and root send forms, and records
+unsupported fork-field parsing through the actual upstream parser. The 0.177.1
+fixture also measures V3 tool factories and worker and root send forms, V2
+environment selection, and V3 model override guidance variants. It records
 the production registry blob. Live registry selection and configured V3 root wake
 policy still require runtime evidence. The initial
 fork and upstream producers both retain explicit runtime-delivery gaps; neither

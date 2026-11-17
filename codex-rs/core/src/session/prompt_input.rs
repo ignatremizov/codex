@@ -182,8 +182,7 @@ impl Session {
             .record_prepared_items(
                 turn_context,
                 model_info,
-                prepared,
-                images,
+                (prepared, images),
                 realtime.as_ref().map(RealtimeRecord::Handoff),
                 (user_input_extension_data.is_some() && !input.is_empty())
                     .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),

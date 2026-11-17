@@ -814,6 +814,7 @@ pub(crate) async fn inspect_pending_input(
             .await
         }
         TurnInput::AgentInput { .. }
+        | TurnInput::PreparedAgentInput { .. }
         | TurnInput::ResponseItem(_)
         | TurnInput::UserShellContextReady
         | TurnInput::FunctionCallOutput(_) => HookRuntimeOutcome {
@@ -881,6 +882,16 @@ pub(crate) async fn record_pending_input(
                         .collect(),
                 )
                 .await;
+        }
+        TurnInput::PreparedAgentInput { input, metadata } => {
+            sess.record_prepared_agent_input(
+                turn_context,
+                model_info,
+                input,
+                metadata,
+                persist_context,
+            )
+            .await?;
         }
         // Raw steers can imitate any context wrapper and have no verified source.
         TurnInput::ResponseItem(item) => {

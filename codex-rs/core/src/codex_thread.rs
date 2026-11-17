@@ -321,7 +321,7 @@ pub(crate) async fn resolve_client_turn_input(
             content: resolve_client_inputs(content).await?,
             client_id,
         },
-        TurnInput::AgentInput { .. } => {
+        TurnInput::AgentInput { .. } | TurnInput::PreparedAgentInput(_) => {
             return Err(CodexErr::InvalidRequest(
                 "agent input requires an internal route".into(),
             ));

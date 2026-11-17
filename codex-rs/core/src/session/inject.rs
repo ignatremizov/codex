@@ -406,14 +406,13 @@ impl Session {
             self.try_ensure_rollout_materialized(PersistContext::Standard)
                 .await?;
         }
-        let (items, images) = self
+        let prepared = self
             .prepare_input_items(turn, model_info, vec![item])
             .await?;
         self.record_prepared_items(
             turn,
             model_info,
-            items,
-            images,
+            prepared,
             sealed_chunk.then_some(RealtimeRecord::Chunk),
             Some(origin),
             /*acknowledgement*/ None,

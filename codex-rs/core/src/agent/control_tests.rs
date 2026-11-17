@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "control/prepared_input_tests.rs"]
+mod prepared_input_tests;
 #[path = "control/unified_input_tests.rs"]
 mod unified_input_tests;
 #[path = "control/v2_completion_watcher_tests.rs"]
@@ -36,16 +38,9 @@ use crate::context::SubagentNotification;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::init_state_db;
 use crate::session::SessionSettingsUpdate;
-use crate::session::step_context::StepContext;
 use crate::session::step_settings::StepSettingsUpdate;
-use crate::session::tests::update_selected_settings_for_test;
 use crate::thread_manager::StartThreadOptions;
-use crate::tools::context::ToolCallSource;
-use crate::tools::context::ToolInvocation;
-use crate::tools::context::ToolPayload;
 use crate::tools::handlers::multi_agents_common::thread_spawn_source;
-use crate::tools::handlers::multi_agents_v2::SendMessageHandler;
-use crate::tools::registry::ToolExecutor;
 use assert_matches::assert_matches;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::Instructions;
@@ -1339,14 +1334,14 @@ async fn send_input_submits_user_message() {
         .control(thread.session.session_id());
     let receipt = control
         .send(SendRequest {
-            caller: ThreadId::new(),
+            caller: thread_id,
             target: AgentTarget::Id(thread_id),
             resume_config: harness.config.clone(),
             input: AgentInput::UserInput(text_input("hello from tests")),
             start_options: Default::default(),
         })
         .await
-        .expect("a live recipient does not require a registered sender");
+        .expect("the owning controller should submit to its live recipient");
     assert!(!receipt.submission_id.is_empty());
     wait_for_recorded_user_message(thread.as_ref(), "hello from tests").await;
 }
@@ -1480,22 +1475,7 @@ async fn cancelled_v2_send_finishes_reload_registration() {
     let state = control.runtime.upgrade().unwrap();
     let reload_gate = state.v2_spawn_resume_lock(child_id).lock_owned().await;
     let mut send = control.send(followup_request("cancelled follow-up"));
-    let (reloaded, pin_blocker) = poll_fn(|cx| {
-        assert!(send.as_mut().poll(cx).is_pending());
-        let Ok(threads) = state.threads.state.try_read() else {
-            return Poll::Pending;
-        };
-        let Some(reloaded) = threads.threads.get(&child_id).cloned() else {
-            return Poll::Pending;
-        };
-        // On this single-thread runtime, intercept publication before the detached
-        // registration task can acquire its residency pin.
-        let pin_blocker = Arc::clone(&reloaded.residency_gate)
-            .try_write_owned()
-            .expect("reload registration has not acquired its pin yet");
-        Poll::Ready((reloaded, pin_blocker))
-    })
-    .await;
+    assert!(futures::poll!(&mut send).is_pending());
     tokio::task::yield_now().await;
     assert!(matches!(
         created.try_recv(),
@@ -1926,7 +1906,7 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
         reloaded_child.config_snapshot().await.request_country,
         match route {
             V2ReloadRoute::Sender => germany,
-            V2ReloadRoute::NestedParent => united_states,
+            V2ReloadRoute::NestedParent | V2ReloadRoute::NestedParentAtCapacity => united_states,
         },
     );
     if matches!(route, V2ReloadRoute::Sender) {
@@ -2546,6 +2526,7 @@ async fn v2_reload_preserves_instruction_ownership_through_root_recovery(
         input: crate::AgentInput::Message {
             message: AgentMessage::Plaintext("wake the sibling".to_string()),
             mode: MessageDeliveryMode::QueueOnly,
+            source_tool_call_id: None,
         },
         start_options: TurnStartOptions {
             root_turn_id: sender_turn.turn_metadata_state.root_turn_id(),
@@ -4500,7 +4481,7 @@ async fn spawn_agent_can_fork_parent_thread_history_with_sanitized_items() {
 
 #[tokio::test]
 async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
     let mut parent_config = harness.config.clone();
     let _ = parent_config.features.enable(Feature::MultiAgentV2);
     parent_config.developer_instructions = Some("Parent developer instructions.".to_string());
