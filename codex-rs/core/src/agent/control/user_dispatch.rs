@@ -274,8 +274,7 @@ impl LocalAgentControl {
             return Err(CodexErr::ThreadNotFound(request.observer.thread_id));
         }
         observer.session.submission_admission.check_ready()?;
-        let last_task_message =
-            non_empty_task_message(render_client_input_preview(request.input.presentation()));
+        let last_task_message = non_empty_task_message(request.input.preview());
         thread
             .ensure_execution_capacity_for_turn_start(
                 thread.session.services.agent_control.as_ref(),
@@ -306,7 +305,23 @@ impl LocalAgentControl {
             .submission_admission
             .try_accept_completion_delivery()
             .ok_or_else(|| CodexErr::InvalidRequest("observer is closing".into()))?;
-        if let AgentControlInput::AttributedAgentInput { attribution, .. } = &request.input {
+        let attribution = match &request.input {
+            AgentControlInput::User(_) | AgentControlInput::ResolvedUser { .. } => None,
+            AgentControlInput::AttributedAgentInput { attribution, .. } => {
+                Some(attribution.as_ref())
+            }
+            AgentControlInput::PreparedAgentInput(input) => {
+                if input.sender_instance_id != request.observer.instance_id
+                    || input.recipient_instance_id != child.instance_id
+                {
+                    return Ok(ObservedInputResult::OriginRejected(
+                        "prepared agent input runtime incarnation is no longer current".to_string(),
+                    ));
+                }
+                Some(input.attribution.as_ref())
+            }
+        };
+        if let Some(attribution) = attribution {
             if attribution.sender.thread_id != request.observer.thread_id
                 || attribution.recipient.thread_id != agent_id
             {

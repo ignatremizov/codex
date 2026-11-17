@@ -339,6 +339,7 @@ pub(crate) mod multi_agents;
 mod ownership_handoff;
 mod passive_final_activity;
 mod plugin_selection;
+mod prepared_agent_input;
 mod prompt_input;
 mod realtime_handoff;
 mod realtime_history;
@@ -4200,8 +4201,7 @@ impl Session {
         self.record_prepared_items(
             turn_context,
             model_info,
-            items,
-            image_preparations,
+            (items, image_preparations),
             /*realtime*/ None,
             acknowledgement,
             boundary,
@@ -4217,12 +4217,12 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        mut items: Vec<ResponseItemEnvelope>,
-        image_preparations: Vec<ImagePreparationMetadata>,
+        prepared_items: (Vec<ResponseItemEnvelope>, Vec<ImagePreparationMetadata>),
         realtime: Option<RealtimeRecord<'_>>,
         acknowledgement: Option<codex_extension_api::TurnInputContributionAcknowledgement>,
         boundary: transcript_publication::ConversationBoundary,
     ) -> CodexResult<u64> {
+        let (mut items, image_preparations) = prepared_items;
         let permit = thread_settings::acquire_persistence_lock(self).await;
         self.check_history_publication()?;
         // Save the originating history budget for replay.

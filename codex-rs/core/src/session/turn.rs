@@ -1385,7 +1385,8 @@ async fn run_hooks_and_record_accepted_inputs(
             } else {
                 persist_context
             };
-            let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. } if !content.is_empty());
+            let is_user_input = matches!(input_item.as_ref(), TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. } if !content.is_empty())
+                || matches!(input_item.as_ref(), TurnInput::PreparedAgentInput { .. });
             let accepted_input = input_for_extensions(std::iter::once(input_item.as_ref()));
             if let Err(error) = record_pending_input(
                 sess,
@@ -1526,7 +1527,8 @@ fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> V
             TurnInput::UserInput { content, .. } | TurnInput::AgentInput { content, .. } => {
                 Some(content.as_slice())
             }
-            TurnInput::ResponseItem(_)
+            TurnInput::PreparedAgentInput { .. }
+            | TurnInput::ResponseItem(_)
             | TurnInput::FunctionCallOutput(_)
             | TurnInput::UserShellContextReady
             | TurnInput::InterAgentCommunication(_) => None,
@@ -1909,7 +1911,8 @@ async fn track_turn_resolved_config_analytics(
                 .filter_map(|item| match item {
                     TurnInput::UserInput { content, .. }
                     | TurnInput::AgentInput { content, .. } => Some(content.as_slice()),
-                    TurnInput::ResponseItem(_)
+                    TurnInput::PreparedAgentInput { .. }
+                    | TurnInput::ResponseItem(_)
                     | TurnInput::FunctionCallOutput(_)
                     | TurnInput::UserShellContextReady
                     | TurnInput::InterAgentCommunication(_) => None,

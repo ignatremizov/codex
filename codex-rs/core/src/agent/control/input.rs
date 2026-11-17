@@ -3,6 +3,7 @@
 use super::*;
 use codex_protocol::protocol::AgentInputPresentation;
 use codex_protocol::turn_input::TurnInput;
+use codex_protocol::user_input::UserInput;
 
 #[derive(Clone)]
 pub(crate) enum AgentControlInput {
@@ -11,6 +12,7 @@ pub(crate) enum AgentControlInput {
         content: Vec<ResolvedUserInput>,
         presentation: Vec<UserInput>,
     },
+    PreparedAgentInput(Box<codex_protocol::PreparedAgentInput>),
     AttributedAgentInput {
         content: Vec<ResolvedUserInput>,
         attribution: Box<codex_protocol::AgentInputAttribution>,
@@ -39,6 +41,18 @@ impl AgentControlInput {
             Self::User(input) => input,
             Self::ResolvedUser { presentation, .. }
             | Self::AttributedAgentInput { presentation, .. } => presentation,
+            Self::PreparedAgentInput(_) => &[],
+        }
+    }
+
+    pub(crate) fn preview(&self) -> String {
+        match self {
+            Self::PreparedAgentInput(input) => {
+                input.readable_content().unwrap_or_default().to_owned()
+            }
+            Self::User(_) | Self::ResolvedUser { .. } | Self::AttributedAgentInput { .. } => {
+                render_client_input_preview(self.presentation())
+            }
         }
     }
 
@@ -49,6 +63,9 @@ impl AgentControlInput {
                 resolve_client_inputs(content).await?,
             )),
             Self::ResolvedUser { content, .. } => Ok(TurnInputRequest::user_input(content)),
+            Self::PreparedAgentInput(input) => {
+                Ok(TurnInputRequest::new(TurnInput::PreparedAgentInput(input)))
+            }
             Self::AttributedAgentInput {
                 content,
                 attribution,

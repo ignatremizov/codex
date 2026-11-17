@@ -172,8 +172,7 @@ impl Session {
             .record_prepared_items(
                 turn_context,
                 model_info,
-                prepared,
-                images,
+                (prepared, images),
                 realtime.as_ref().map(RealtimeRecord::Handoff),
                 /*acknowledgement*/ None,
                 ConversationBoundary::Prompt {

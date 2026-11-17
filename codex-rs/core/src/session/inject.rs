@@ -356,14 +356,13 @@ impl Session {
     ) -> std::io::Result<()> {
         self.try_ensure_rollout_materialized(PersistContext::Standard)
             .await?;
-        let (items, images) = self
+        let prepared = self
             .prepare_conversation_items_for_history(turn, turn.model_info(), vec![item])
             .await;
         self.record_prepared_items(
             turn,
             turn.model_info(),
-            items,
-            images,
+            prepared,
             Some(RealtimeRecord::Chunk),
             /*acknowledgement*/ None,
             ConversationBoundary::Existing,
