@@ -633,8 +633,8 @@ async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
     let turn = root.thread.session.new_default_turn().await;
 
     let mut invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
+        session,
+        turn,
         "spawn_agent",
         function_payload(json!({
             "message": "inspect this repo",
@@ -3187,8 +3187,10 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
         initial_turn.config.codex_home.to_path_buf(),
         Arc::clone(&environment_manager),
     );
-    set_agent_control(&mut session, manager.agent_control());
-    let expected_profile = turn.config.permissions.effective_permission_profile();
+    let expected_profile = initial_turn
+        .config
+        .permissions
+        .effective_permission_profile();
     let (mut expected_file_system_sandbox_policy, expected_network_sandbox_policy) =
         expected_profile.to_runtime_permissions();
     expected_file_system_sandbox_policy
@@ -3619,7 +3621,6 @@ async fn send_input_interrupts_before_prompt() {
     .await;
 
     let _ = thread
-        .thread
         .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
@@ -3726,7 +3727,6 @@ async fn send_input_accepts_structured_items() {
     .await;
 
     let _ = thread
-        .thread
         .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
@@ -3814,6 +3814,26 @@ async fn send_input_mailbox_hints_when_receiver_is_unloaded() {
     assert!(
         parent_session.begin_agent_response_turn(&parent_turn.sub_id),
         "parent turn should become active"
+    );
+    let Err(err) = SendInputHandler
+        .handle(invocation(
+            Arc::clone(&parent_session),
+            Arc::clone(&parent_turn),
+            "send_input",
+            function_payload(json!({
+                "target": agent_id.to_string(),
+                "message": "receiver must be loaded for direct delivery",
+            })),
+        ))
+        .await
+    else {
+        panic!("direct input should reject the unloaded receiver");
+    };
+    assert_eq!(
+        err,
+        FunctionCallError::RespondToModel(format!(
+            "agent with id {agent_id} is unloaded; use resume_agent to load it"
+        ))
     );
     let output = SendInputHandler
         .handle(invocation(
@@ -3964,7 +3984,6 @@ async fn resume_agent_only_reuses_agents_owned_by_current_root(owned: bool) {
     assert_eq!(thread_ids, expected_thread_ids);
 
     let _ = thread
-        .thread
         .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
@@ -3998,7 +4017,7 @@ async fn resume_agent_observes_owned_live_v1_thread_without_losing_terminal_tran
                 "resume_agent",
                 function_payload(json!({"id": child_thread_id.to_string()})),
             );
-            resume_invocation.call_id = "resume-1".to_string();
+            resume_invocation.call_id = "resume-1".into();
             ResumeAgentHandler.handle(resume_invocation).await
         }
     });
@@ -4052,7 +4071,7 @@ async fn resume_agent_observes_owned_live_v1_thread_without_losing_terminal_tran
         "resume_agent",
         function_payload(json!({"id": child_thread_id.to_string()})),
     );
-    second_resume_invocation.call_id = "resume-2".to_string();
+    second_resume_invocation.call_id = "resume-2".into();
     ResumeAgentHandler
         .handle(second_resume_invocation)
         .await
@@ -5525,7 +5544,6 @@ async fn wait_agent_returns_final_status_without_timeout() {
     let mut status_rx = thread.subscribe_status();
 
     let _ = thread
-        .thread
         .submit(Op::Shutdown)
         .await
         .expect("shutdown should submit");
