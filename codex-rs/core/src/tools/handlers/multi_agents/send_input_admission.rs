@@ -5,6 +5,7 @@ use crate::agent::agent_resolver::resolve_controlled_v1_agent_target;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::AgentInputTarget;
 use crate::agent::control::AgentModelInputOrigin;
+use crate::agent::control::LocalAgentControl;
 use crate::agent::control::QueuedInputObservationParams;
 use crate::agent::control::ResponseObservationSubmission;
 use crate::agent::input_policy::SendInputMode;
@@ -14,6 +15,7 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::handlers::multi_agents_input::SendInputAdmissionStatus;
 use crate::tools::handlers::multi_agents_input::SendInputResult;
+use codex_agent_graph_store::AgentAliasState;
 use codex_protocol::WakeEventMailboxSubscription;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -62,11 +64,8 @@ pub(super) async fn prepare_receiver(
         .local_agent_runtime
         .control(session.session_id());
     let mailbox = matches!(mode, SendInputMode::Mailbox(_));
-    if !mailbox {
-        control
-            .ensure_agent_in_session(receiver)
-            .await
-            .map_err(|err| collab_agent_error(receiver, err))?;
+    if !mailbox && let Err(err) = control.ensure_agent_in_session(receiver).await {
+        return Err(send_input_receiver_error(&control, receiver, err).await);
     }
     let residency_pin = if !mailbox
         && control.get_agent_metadata(receiver).is_some()
@@ -84,12 +83,10 @@ pub(super) async fn prepare_receiver(
     let thread = if mailbox {
         None
     } else {
-        Some(
-            control
-                .owned_live_thread(receiver)
-                .await
-                .map_err(|err| collab_agent_error(receiver, err))?,
-        )
+        match control.owned_live_thread(receiver).await {
+            Ok(thread) => Some(thread),
+            Err(err) => return Err(send_input_receiver_error(&control, receiver, err).await),
+        }
     };
     let agent = control
         .get_agent_presentation_ref(receiver)
@@ -120,19 +117,21 @@ pub(super) async fn prepare_receiver(
                     .to_string(),
             ));
         };
-        if !control
+        let is_descendant = match control
             .is_live_agent_descendant(session.thread_id, receiver)
             .await
-            .map_err(|err| collab_agent_error(receiver, err))?
         {
+            Ok(is_descendant) => is_descendant,
+            Err(err) => return Err(send_input_receiver_error(&control, receiver, err).await),
+        };
+        if !is_descendant {
             return Err(FunctionCallError::RespondToModel(
                 "an agent can interrupt only its descendants, not its parent or peers".to_string(),
             ));
         }
-        control
-            .interrupt_thread(thread, Op::Interrupt)
-            .await
-            .map_err(|err| collab_agent_error(receiver, err))?;
+        if let Err(err) = control.interrupt_thread(thread, Op::Interrupt).await {
+            return Err(send_input_receiver_error(&control, receiver, err).await);
+        }
     }
     Ok(PreparedReceiver {
         agent,
@@ -273,14 +272,46 @@ pub(super) async fn admit_input(
         }
         None
     };
-    let result = result.map_err(|err| {
-        if matches!(mode, SendInputMode::Mailbox(_))
-            && let CodexErrorDetails::UnsupportedOperation(message) = err.details()
-        {
-            FunctionCallError::RespondToModel(message.clone())
-        } else {
-            collab_agent_error(receiver_id, err)
-        }
-    });
+    let result = match result {
+        Ok(receipt) => Ok(receipt),
+        Err(err) if matches!(mode, SendInputMode::Mailbox(_)) => Err(
+            if let CodexErrorDetails::UnsupportedOperation(message) = err.details() {
+                FunctionCallError::RespondToModel(message.clone())
+            } else {
+                collab_agent_error(receiver_id, err)
+            },
+        ),
+        Err(err) => Err(send_input_receiver_error(&control, receiver_id, err).await),
+    };
     (result, status)
+}
+
+async fn send_input_receiver_error(
+    control: &LocalAgentControl,
+    receiver: ThreadId,
+    err: CodexErr,
+) -> FunctionCallError {
+    if (matches!(err.details(), CodexErrorDetails::ThreadNotFound(id) if *id == receiver)
+        || matches!(err.details(), CodexErrorDetails::InternalAgentDied))
+        && let Ok(Some(alias)) = control.find_session_agent_alias(receiver).await
+    {
+        let state = match alias.state {
+            AgentAliasState::Closed => "closed",
+            AgentAliasState::Active
+                if matches!(err.details(), CodexErrorDetails::InternalAgentDied) =>
+            {
+                "closed"
+            }
+            AgentAliasState::Active => "unloaded",
+            AgentAliasState::Transferred => {
+                return FunctionCallError::RespondToModel(format!(
+                    "agent with id {receiver} was transferred out of this root"
+                ));
+            }
+        };
+        return FunctionCallError::RespondToModel(format!(
+            "agent with id {receiver} is {state}; use resume_agent to load it"
+        ));
+    }
+    collab_agent_error(receiver, err)
 }

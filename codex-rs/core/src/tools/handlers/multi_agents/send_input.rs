@@ -160,13 +160,7 @@ impl Handler {
                 }),
             )
             .await;
-        Ok(boxed_tool_output(result.map_err(|err| {
-            if mailbox && let CodexErrorDetails::UnsupportedOperation(message) = err.details() {
-                FunctionCallError::RespondToModel(message.clone())
-            } else {
-                collab_agent_error(receiver_thread_id, err)
-            }
-        })?))
+        Ok(boxed_tool_output(result?))
     }
 }
 
