@@ -331,32 +331,21 @@ async fn spawned_child_accepts_direct_steering_and_queued_input(
         .with_codex_home(codex_home.path())
         .build_initialized()
         .await?;
-    for (method, params) in [
-        (
-            "thread/queue/add",
-            serde_json::to_value(submission(&child_id, "unloaded"))?,
-        ),
-        (
-            "thread/queue/update",
-            json!({
-                "threadId": child_id, "queuedSubmissionId": queued.id,
-                "input": [text("unloaded")],
-            }),
-        ),
-        ("thread/queue/start", json!({"threadId": child_id})),
-    ] {
-        let id = app.send_raw_request(method, Some(params)).await?;
-        let error = timeout(
-            READ_TIMEOUT,
-            app.read_stream_until_error_message(RequestId::Integer(id)),
-        )
-        .await??;
-        assert_eq!(error.error.code, -32600);
-        assert_eq!(
-            error.error.message,
-            "direct app-server input is not allowed for unloaded spawned sub-agents"
-        );
-    }
+    let id = app
+        .send_raw_request("thread/queue/start", Some(json!({"threadId": child_id})))
+        .await?;
+    let error = timeout(
+        READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    assert_eq!(error.error.code, -32600);
+    assert_eq!(
+        error.error.message,
+        "resume the thread before starting a queued message"
+    );
+    let offline = queue_item(&mut app, submission(&child_id, "offline child input")).await?;
+    assert_eq!(list_queue(&mut app, &child_id).await?.data, vec![offline]);
     server.shutdown().await;
     Ok(())
 }

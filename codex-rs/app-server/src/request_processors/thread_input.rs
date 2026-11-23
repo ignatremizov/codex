@@ -13,8 +13,7 @@ pub(super) fn can_accept_direct_input(
     multi_agent_version: Option<MultiAgentVersion>,
     session_source: &SessionSource,
 ) -> bool {
-    multi_agent_version != Some(MultiAgentVersion::V3)
-        || !is_runtime_spawned_child(multi_agent_version, session_source)
+    session_source.allows_direct_user_input(multi_agent_version)
 }
 
 /// Native spawned workers have a separate, narrowly typed history-injection path.
@@ -32,14 +31,8 @@ pub(super) fn is_runtime_spawned_child(
 pub(super) async fn ensure_direct_input_allowed(
     thread: &CodexThread,
 ) -> Result<(), JSONRPCErrorError> {
-    let config_snapshot = thread.configured_snapshot().await;
-    if !can_accept_direct_input(
-        thread.multi_agent_version(),
-        &config_snapshot.session_source,
-    ) {
-        return Err(invalid_request(
-            DIRECT_INPUT_TO_V3_SUBAGENT_ERROR,
-        ));
+    if !thread.allows_direct_user_input().await {
+        return Err(invalid_request(DIRECT_INPUT_TO_V3_SUBAGENT_ERROR));
     }
 
     Ok(())

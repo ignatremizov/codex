@@ -109,6 +109,8 @@ pub enum QueueServiceError {
     CoreSubmissionError(#[from] CodexErr),
     #[error("only user input can be added to the user-message queue")]
     InvalidInput,
+    #[error("direct queued user input is forbidden for this runtime")]
+    DirectInputForbidden,
     #[error(
         "queued user input exceeds the maximum length of {MAX_USER_INPUT_TEXT_CHARS} characters ({actual_chars} provided)"
     )]
@@ -283,6 +285,9 @@ impl QueuedItemService {
                             let Ok(thread) = manager.get_thread(thread_id).await else {
                                 return;
                             };
+                            if !thread.allows_direct_user_input().await {
+                                return;
+                            }
                             let agent_status = thread.agent_status().await;
                             if matches!(agent_status, AgentStatus::Shutdown | AgentStatus::NotFound)
                             {
@@ -562,6 +567,9 @@ impl QueuedItemService {
     ) -> Result<StartIfIdleSubmission, QueueServiceError> {
         let thread_id = thread.startup_metadata().thread_id;
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
+        if !thread.allows_direct_user_input().await {
+            return Err(QueueServiceError::DirectInputForbidden);
+        }
         let item = self
             .list(thread_id)
             .await?
@@ -629,6 +637,9 @@ impl QueuedItemService {
         let Ok(thread) = manager.get_thread(thread_id).await else {
             return Ok(());
         };
+        if !thread.allows_direct_user_input().await {
+            return Ok(());
+        }
 
         loop {
             let Some(record) = self
@@ -713,25 +724,26 @@ impl QueuedItemService {
     ) -> Result<(), QueueServiceError> {
         loop {
             let guard = self.dispatch_guard(thread_id).await;
-            if self
-                .queue
-                .list_page(thread_id, /*offset*/ 0, MAX_QUEUE_ITEMS)
-                .await?
-                .iter()
-                .any(|item| {
-                    item.schedule
-                        .as_ref()
-                        .is_none_or(|schedule| schedule.scheduled_at <= unix_now())
-                })
-            {
-                return Ok(());
-            }
             let Some(manager) = self.thread_manager.upgrade() else {
                 return Ok(());
             };
             let Ok(thread) = manager.get_thread(thread_id).await else {
                 return Ok(());
             };
+            if thread.allows_direct_user_input().await
+                && self
+                    .queue
+                    .list_page(thread_id, /*offset*/ 0, MAX_QUEUE_ITEMS)
+                    .await?
+                    .iter()
+                    .any(|item| {
+                        item.schedule
+                            .as_ref()
+                            .is_none_or(|schedule| schedule.scheduled_at <= unix_now())
+                    })
+            {
+                return Ok(());
+            }
             match thread
                 .try_start_mailbox_inventory_if_idle_with_lease(guard)
                 .await?
@@ -751,6 +763,7 @@ impl QueuedItemService {
             return;
         };
         if let Ok(thread) = manager.get_thread(thread_id).await
+            && thread.allows_direct_user_input().await
             && !matches!(thread.agent_status().await, AgentStatus::Interrupted)
         {
             if matches!(thread.agent_status().await, AgentStatus::Running)
