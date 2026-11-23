@@ -1868,6 +1868,13 @@ impl CodexThread {
         })
     }
 
+    /// Whether this live runtime can consume user input from outside its agent tree.
+    pub async fn allows_direct_user_input(&self) -> bool {
+        self.session
+            .allows_direct_user_input(self.multi_agent_version())
+            .await
+    }
+
     /// Shares an immutable view of the live parent model context and retained host facts.
     pub async fn conversation_history_snapshot(&self) -> Arc<dyn ConversationHistorySnapshot> {
         self.session.conversation_history_snapshot().await

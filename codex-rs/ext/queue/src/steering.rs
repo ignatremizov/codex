@@ -92,6 +92,9 @@ impl QueuedItemService {
     ) -> Result<bool, QueueServiceError> {
         let thread_id = thread.startup_metadata().thread_id;
         let _guard = self.dispatch_guard(thread_id).await;
+        if !thread.allows_direct_user_input().await {
+            return Ok(false);
+        }
         let mut pending = false;
         // Explicit steers can pass ordinary next-turn work without consuming it.
         for record in self

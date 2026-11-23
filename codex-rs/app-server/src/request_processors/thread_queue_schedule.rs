@@ -4,6 +4,7 @@ use super::*;
 use codex_app_server_protocol::ThreadQueueResultParams;
 use codex_app_server_protocol::ThreadQueueResultResponse;
 use codex_app_server_protocol::ThreadQueueScheduleParams;
+use codex_protocol::protocol::SubAgentSource;
 use codex_thread_store::QueuedSubmissionSchedule;
 
 impl ThreadQueueRequestProcessor {
@@ -20,7 +21,16 @@ impl ThreadQueueRequestProcessor {
             return Err(invalid_request("scheduled input must contain text only"));
         }
         let (thread_id, loaded, source, cwd) = self.require_thread(&params.thread_id).await?;
-        ensure_direct_input_allowed(loaded.as_deref(), &source)?;
+        if let Some(thread) = loaded {
+            ensure_direct_input_allowed(&thread).await?;
+        } else if matches!(
+            source,
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+        ) {
+            return Err(invalid_request(
+                "direct app-server input is not allowed for unloaded spawned sub-agents",
+            ));
+        }
         let config = self.thread_processor.config.as_ref();
         let profile = config
             .auth_file_selection

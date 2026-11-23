@@ -3542,6 +3542,12 @@ impl SessionSource {
         )
     }
 
+    /// Native V3 spawned workers accept input through their parent route.
+    pub fn allows_direct_user_input(&self, version: Option<MultiAgentVersion>) -> bool {
+        version != Some(MultiAgentVersion::V3)
+            || !matches!(self, Self::SubAgent(SubAgentSource::ThreadSpawn { .. }))
+    }
+
     pub fn get_nickname(&self) -> Option<String> {
         match self {
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { agent_nickname, .. }) => {

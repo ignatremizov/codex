@@ -2498,6 +2498,20 @@ impl Session {
         configuration.thread_config_snapshot(configuration.environments.clone())
     }
 
+    pub(crate) async fn allows_direct_user_input(
+        &self,
+        version: Option<MultiAgentVersion>,
+    ) -> bool {
+        version != Some(MultiAgentVersion::V3)
+            || self
+                .state
+                .lock()
+                .await
+                .session_configuration
+                .session_source
+                .allows_direct_user_input(version)
+    }
+
     pub(crate) async fn thread_view_settings(&self) -> crate::ThreadViewSettings {
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
