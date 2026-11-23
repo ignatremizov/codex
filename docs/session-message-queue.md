@@ -21,12 +21,15 @@ codex queue --steer --thread <thread-id-or-name> --message 'The review is ready.
 A steer can pass messages waiting for the next turn without consuming them.
 If the target is idle, the message starts a new turn. Unsupported active tasks
 retain the steer for a later attempt. An explicitly interrupted or unloaded thread
-keeps the message until normal resume; sending alone does not resume or adopt agents.
+keeps the message and its steer intent until normal resume. Queueing and editing
+input work even when the receiving app server does not have the target loaded,
+including for spawned agents and detached roots.
+Native V3 workers still require input through their parent. A saved entry stays
+queued if the hosting runtime disallows direct user input.
 Use `--resume` to request a best-effort resume of an unloaded thread after durable
 acceptance, through the same local daemon or selected remote server. If that
 resume fails, the command reports a warning and the accepted message remains
-queued. The existing restriction on direct input to unloaded spawned subagents
-applies.
+queued.
 
 The receipt confirms acceptance into durable storage. It does not confirm that
 the model has read the message. Do not automatically retry after an uncertain

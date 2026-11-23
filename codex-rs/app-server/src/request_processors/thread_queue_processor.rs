@@ -32,7 +32,6 @@ use codex_core::ThreadManager;
 use codex_core::TurnInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::SubAgentSource;
 use codex_queue_extension::EnqueueRequest;
 use codex_queue_extension::QueueServiceError;
 use codex_queue_extension::QueuedItem;
@@ -44,13 +43,10 @@ use codex_thread_store::ThreadStoreError;
 use super::TurnRequestProcessor;
 use super::config_load_error;
 use super::thread_input::DIRECT_INPUT_TO_V3_SUBAGENT_ERROR;
-use super::thread_input::can_accept_direct_input;
+use super::thread_input::ensure_direct_input_allowed;
 use super::thread_processor::THREAD_LIST_DEFAULT_LIMIT;
 use super::thread_processor::THREAD_LIST_MAX_LIMIT;
 use super::turn_processor::validate_user_input_image_urls;
-
-const DIRECT_INPUT_TO_UNLOADED_SUBAGENT_ERROR: &str =
-    "direct app-server input is not allowed for unloaded spawned sub-agents";
 
 pub(crate) struct ThreadQueueRequestProcessor {
     thread_manager: Arc<ThreadManager>,
@@ -85,9 +81,10 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueAddParams,
     ) -> Result<ThreadQueueAddResponse, JSONRPCErrorError> {
         validate_user_input_image_urls(&params.input)?;
-        let (thread_id, loaded_thread, source, cwd) =
-            self.require_thread(&params.thread_id).await?;
-        ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
+        let (thread_id, loaded_thread, _, cwd) = self.require_thread(&params.thread_id).await?;
+        if let Some(thread) = loaded_thread {
+            ensure_direct_input_allowed(&thread).await?;
+        }
         let queued_item = self
             .service()?
             .enqueue_item(
@@ -113,9 +110,10 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueAddParams,
     ) -> Result<ThreadQueueAddResponse, JSONRPCErrorError> {
         validate_user_input_image_urls(&params.input)?;
-        let (thread_id, loaded_thread, source, cwd) =
-            self.require_thread(&params.thread_id).await?;
-        ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
+        let (thread_id, loaded_thread, _, cwd) = self.require_thread(&params.thread_id).await?;
+        if let Some(thread) = loaded_thread {
+            ensure_direct_input_allowed(&thread).await?;
+        }
         let queued_item = self
             .service()?
             .enqueue_steer(
@@ -178,9 +176,10 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueUpdateParams,
     ) -> Result<ThreadQueueUpdateResponse, JSONRPCErrorError> {
         validate_user_input_image_urls(&params.input)?;
-        let (thread_id, loaded_thread, source, cwd) =
-            self.require_thread(&params.thread_id).await?;
-        ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
+        let (thread_id, loaded_thread, _, cwd) = self.require_thread(&params.thread_id).await?;
+        if let Some(thread) = loaded_thread {
+            ensure_direct_input_allowed(&thread).await?;
+        }
         let queued_item = self
             .service()?
             .update_with_metadata(
@@ -239,8 +238,7 @@ impl ThreadQueueRequestProcessor {
         request_id: &ConnectionRequestId,
         params: ThreadQueueStartParams,
     ) -> Result<ThreadQueueStartResponse, JSONRPCErrorError> {
-        let (_, loaded_thread, source, _) = self.require_thread(&params.thread_id).await?;
-        ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
+        let (_, loaded_thread, _, _) = self.require_thread(&params.thread_id).await?;
         let thread = loaded_thread
             .ok_or_else(|| invalid_request("resume the thread before starting a queued message"))?;
         self.config_manager
@@ -330,7 +328,7 @@ impl ThreadQueueRequestProcessor {
                 })
                 .await
                 .map_err(|error| match error {
-                    ThreadStoreError::ThreadNotFound { .. } => {
+                    error if error.is_missing_for_read(thread_id) => {
                         invalid_request(format!("thread not found: {thread_id}"))
                     }
                     error => internal_error(format!("failed to read thread: {error}")),
@@ -344,25 +342,6 @@ impl ThreadQueueRequestProcessor {
         };
 
         Ok((thread_id, loaded_thread, source, cwd))
-    }
-}
-
-fn ensure_direct_input_allowed(
-    loaded_thread: Option<&CodexThread>,
-    source: &SessionSource,
-) -> Result<(), JSONRPCErrorError> {
-    match loaded_thread {
-        Some(thread) if !can_accept_direct_input(thread.multi_agent_version(), source) => {
-            Err(invalid_request(DIRECT_INPUT_TO_V3_SUBAGENT_ERROR))
-        }
-        None if matches!(
-            source,
-            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-        ) =>
-        {
-            Err(invalid_request(DIRECT_INPUT_TO_UNLOADED_SUBAGENT_ERROR))
-        }
-        _ => Ok(()),
     }
 }
 
@@ -397,6 +376,9 @@ pub(super) fn queue_error(error: QueueServiceError) -> JSONRPCErrorError {
         }
         error @ (QueueServiceError::InvalidInput | QueueServiceError::InvalidAttachment(_)) => {
             invalid_request(error.to_string())
+        }
+        QueueServiceError::DirectInputForbidden => {
+            invalid_request(DIRECT_INPUT_TO_V3_SUBAGENT_ERROR)
         }
         QueueServiceError::Storage(ThreadStoreError::InvalidRequest { message }) => {
             invalid_request(message)

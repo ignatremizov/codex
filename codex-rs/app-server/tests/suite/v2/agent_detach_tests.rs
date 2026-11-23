@@ -4,12 +4,21 @@ use super::*;
 use codex_app_server_protocol::AgentAliasListParams;
 use codex_app_server_protocol::AgentAliasListResponse;
 use codex_app_server_protocol::AgentAliasState;
+use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::ThreadDetachParams;
 use codex_app_server_protocol::ThreadDetachResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadLoadedListParams;
 use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::ThreadQueueAddParams;
+use codex_app_server_protocol::ThreadQueueAddResponse;
+use codex_app_server_protocol::ThreadQueueListParams;
+use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueUpdateParams;
+use codex_app_server_protocol::ThreadQueueUpdateResponse;
+use codex_app_server_protocol::TurnStartResponse;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use test_case::test_case;
 
 async fn spawn_idle(app: &mut TestAppServer, parent: &str, task: &str) -> Result<String> {
@@ -50,6 +59,173 @@ async fn aliases(app: &mut TestAppServer, root: &str) -> Result<AgentAliasListRe
         },
     })
     .await
+}
+
+#[tokio::test]
+async fn detached_thread_accepts_offline_and_cross_server_steers() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse_completed("seed"),
+            responses::sse(vec![
+                responses::ev_response_created("sleeping"),
+                responses::ev_function_call_with_namespace(
+                    "sleep-call",
+                    "clock",
+                    "sleep",
+                    &json!({"duration_ms": 60_000}).to_string(),
+                ),
+                responses::ev_completed("sleeping"),
+            ]),
+            responses::sse_completed("awake"),
+        ],
+    )
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .disable_feature(Feature::MultiAgentV2)
+        .with_root_config("include_environment_context = false")
+        .with_provider_config("supports_websockets = false")
+        .with_extra_config("[features.sleep_tool]\nenabled = true\nmode = \"always_on\"")
+        .write(home.path())?;
+    write_models_cache(home.path()).await?;
+    let mut sender = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let root = sender.start_thread(ThreadStartParams::default()).await?;
+    let child = spawn_idle(&mut sender, &root.thread.id, "work").await?;
+    let text = |value: &str| UserInput::Text {
+        text: value.into(),
+        text_elements: Vec::new(),
+    };
+    let _: TurnStartResponse = sender
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: child.clone(),
+                input: vec![text("seed the child")],
+                ..Default::default()
+            },
+        })
+        .await?;
+    wait_for_thread_turn_completed(&mut sender, &child).await?;
+    let detached: ThreadDetachResponse = sender
+        .request(|request_id| ClientRequest::ThreadDetach {
+            request_id,
+            params: ThreadDetachParams {
+                thread_id: child.clone(),
+            },
+        })
+        .await?;
+    assert_eq!(detached.unloaded_thread_ids, vec![child.clone()]);
+    let queued: ThreadQueueAddResponse = sender
+        .request(|request_id| ClientRequest::ThreadQueueSteer {
+            request_id,
+            params: ThreadQueueAddParams {
+                thread_id: child.clone(),
+                input: vec![text("original offline input")],
+                client_user_message_id: "offline-input".into(),
+                responsesapi_client_metadata: None,
+            },
+        })
+        .await?;
+    let updated: ThreadQueueUpdateResponse = sender
+        .request(|request_id| ClientRequest::ThreadQueueUpdate {
+            request_id,
+            params: ThreadQueueUpdateParams {
+                thread_id: child.clone(),
+                queued_submission_id: queued.queued_submission.id,
+                input: vec![text("edited offline input")],
+                responsesapi_client_metadata: None,
+            },
+        })
+        .await?;
+    let pending: ThreadQueueListResponse = sender
+        .request(|request_id| ClientRequest::ThreadQueueList {
+            request_id,
+            params: ThreadQueueListParams {
+                thread_id: child.clone(),
+                cursor: None,
+                limit: None,
+            },
+        })
+        .await?;
+    assert_eq!(
+        updated.queued_submission.input,
+        vec![text("edited offline input")]
+    );
+    assert_eq!(pending.data, vec![updated.queued_submission]);
+
+    let mut host = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let resumed: ThreadResumeResponse = host
+        .request(|request_id| ClientRequest::ThreadResume {
+            request_id,
+            params: ThreadResumeParams {
+                thread_id: child.clone(),
+                ..Default::default()
+            },
+        })
+        .await?;
+    assert_eq!(resumed.thread.id, child);
+    let sleeping = timeout(Duration::from_secs(/*secs*/ 25), async {
+        loop {
+            let item: ItemStartedNotification = host.read_notification("item/started").await?;
+            if matches!(&item.item.payload, ThreadItemPayload::Sleep(_)) {
+                break anyhow::Ok(item);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(sleeping.thread_id, child);
+    let accepted: ThreadQueueAddResponse = sender
+        .request(|request_id| ClientRequest::ThreadQueueSteer {
+            request_id,
+            params: ThreadQueueAddParams {
+                thread_id: child.clone(),
+                input: vec![text("cross-server steer")],
+                client_user_message_id: "steer-input".into(),
+                responsesapi_client_metadata: None,
+            },
+        })
+        .await?;
+    assert_eq!(
+        accepted.queued_submission.input,
+        vec![text("cross-server steer")]
+    );
+    let completed: TurnCompletedNotification = timeout(
+        Duration::from_secs(/*secs*/ 25),
+        host.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(
+        (completed.thread_id, completed.turn.id),
+        (child.clone(), sleeping.turn_id)
+    );
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[1]
+            .message_input_texts("user")
+            .last()
+            .map(String::as_str),
+        Some("edited offline input")
+    );
+    assert_eq!(
+        requests[2]
+            .message_input_texts("user")
+            .iter()
+            .filter(|text| text.as_str() == "cross-server steer")
+            .count(),
+        1
+    );
+    Ok(())
 }
 
 #[test_case(false, ThreadHistoryMode::Legacy; "v1_legacy")]
