@@ -4,6 +4,7 @@
 use super::ThreadEventStore;
 use crate::app_event::CapturedSideDisplay;
 use crate::app_event::CapturedSideWork;
+use crate::chatwidget::ChatWidget;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::FinalMessageSeparator;
@@ -84,7 +85,7 @@ impl SideCompanion {
         &mut self,
         notification: &ServerNotification,
         store: &ThreadEventStore,
-        new_status: impl FnOnce() -> crate::status_indicator_widget::StatusIndicatorWidget,
+        chat_widget: &ChatWidget,
     ) -> bool {
         match notification {
             ServerNotification::TurnStarted(event)
@@ -96,7 +97,7 @@ impl SideCompanion {
             {
                 self.display.work = Some(CapturedSideWork::new(
                     event.turn.id.clone(),
-                    new_status(),
+                    chat_widget.new_status_indicator(),
                     Duration::ZERO,
                 ));
             }
@@ -125,6 +126,11 @@ impl SideCompanion {
                     && crate::chatwidget::is_private_realtime_agent_item(item)
                 {
                     return false;
+                }
+                if let Some(cell) = chat_widget.collab_agent_message_history_cell(item) {
+                    self.flush_answer();
+                    self.cells.push(Arc::new(cell));
+                    return true;
                 }
                 return self.finish_item(&event.turn_id, item);
             }

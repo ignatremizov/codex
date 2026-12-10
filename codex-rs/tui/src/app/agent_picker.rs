@@ -8,6 +8,7 @@ use super::*;
 use crate::app_event::AgentPickerRefresh;
 use crate::app_server_session::load_agent_aliases;
 use crate::app_server_session::load_agent_queued_turns;
+use crate::multi_agents::CollabAgentHistoryCell;
 use crate::multi_agents::CollabHistoryCell;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SortDirection;
@@ -54,16 +55,21 @@ impl App {
             .map(|pane| (&mut pane.cells, &mut pane.view, false));
         for (cells, view, is_focused) in std::iter::once(focused).chain(parked) {
             for index in 0..cells.len() {
-                let Some(updated) = cells[index]
-                    .as_any()
-                    .downcast_ref::<CollabHistoryCell>()
-                    .and_then(|cell| {
-                        cell.refreshed(|id| self.chat_widget.collab_agent_metadata(id))
-                    })
-                else {
+                let cell = cells[index].as_any();
+                let metadata = |id| self.chat_widget.collab_agent_metadata(id);
+                let replacement: Option<Arc<dyn HistoryCell>> =
+                    if let Some(cell) = cell.downcast_ref::<CollabHistoryCell>() {
+                        cell.refreshed(metadata)
+                            .map(|cell| Arc::new(cell) as Arc<dyn HistoryCell>)
+                    } else if let Some(cell) = cell.downcast_ref::<CollabAgentHistoryCell>() {
+                        cell.with_refreshed_agent_metadata(|id| Some(metadata(id)))
+                            .map(|cell| Arc::new(cell) as Arc<dyn HistoryCell>)
+                    } else {
+                        None
+                    };
+                let Some(replacement) = replacement else {
                     continue;
                 };
-                let replacement: Arc<dyn HistoryCell> = Arc::new(updated);
                 let range = index..index + 1;
                 view.replace_range(cells, range.clone(), &replacement);
                 if is_focused {

@@ -1491,9 +1491,7 @@ impl App {
                     self.retain_inactive_realtime_transcript(thread_id, &notification);
                 }
                 if let Some(companion) = self.side_companions.get_mut(&thread_id)
-                    && companion.apply_notification(&notification, &guard, || {
-                        self.chat_widget.new_status_indicator()
-                    })
+                    && companion.apply_notification(&notification, &guard, &self.chat_widget)
                 {
                     self.chat_widget.request_redraw();
                 }

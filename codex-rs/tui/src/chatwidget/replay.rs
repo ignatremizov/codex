@@ -402,6 +402,14 @@ impl ChatWidget {
             self.on_inter_agent_message(item, from_replay);
             return;
         }
+        if let Some(cell) = self.collab_agent_message_history_cell(&item) {
+            if from_replay {
+                self.on_collab_event(cell);
+            } else {
+                self.on_async_agent_notice(cell);
+            }
+            return;
+        }
         let replay_kind = render_source.replay_kind();
         match item {
             ThreadItemPayload::UserMessage {
@@ -453,22 +461,6 @@ impl ChatWidget {
                 questions,
                 ..
             } => {
-                let cell = multi_agents::background_completion_history_cell_from_agent_message(
-                    &id,
-                    &text,
-                    phase.as_ref(),
-                    attribution.as_ref(),
-                    self.local_settings.tui.agent_response_preview_lines,
-                    |thread_id| self.collab_agent_metadata(thread_id),
-                );
-                if let Some(cell) = cell {
-                    if from_replay {
-                        self.on_collab_event(cell);
-                    } else {
-                        self.on_async_agent_notice(cell);
-                    }
-                    return;
-                }
                 if let Some(attribution) = attribution {
                     let cell = history_cell::AgentInputHistoryCell::new(
                         attribution,
