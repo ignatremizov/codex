@@ -87,7 +87,6 @@ async fn direct_wait_selects_foreign_mail_without_observing_status_or_consuming_
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(output["output"].as_str().expect("wait result"),)?,
         json!({
-            "status": {},
             "timed_out": false,
             "return_reason": "mail",
             "mail_only_targets": [sender.to_string()],
