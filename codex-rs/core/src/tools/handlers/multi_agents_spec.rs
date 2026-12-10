@@ -728,7 +728,7 @@ fn wait_output_schema_v1() -> Value {
         "properties": {
             "status": {
                 "type": "object",
-                "description": "Final statuses keyed by the original controlled target selector.",
+                "description": "Final statuses keyed by the original controlled target selector. Omitted when no final status is returned.",
                 "additionalProperties": agent_status_output_schema()
             },
             "timed_out": {
@@ -746,7 +746,7 @@ fn wait_output_schema_v1() -> Value {
                 "description": "Canonical UUIDs selected for mail without status authority; omitted when empty. No status is observed for these targets."
             }
         },
-        "required": ["status", "timed_out", "return_reason"],
+        "required": ["timed_out", "return_reason"],
         "additionalProperties": false
     })
 }

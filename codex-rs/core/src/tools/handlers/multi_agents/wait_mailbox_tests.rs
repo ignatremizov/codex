@@ -318,7 +318,6 @@ async fn direct_result_carries_operation_but_nested_retains_completion_only_reso
         ),
         (
             serde_json::json!({
-                "status": {},
                 "timed_out": false,
                 "return_reason": "mail",
                 "mail_only_targets": [sender.to_string()],
@@ -425,7 +424,6 @@ async fn same_invocation_recovers_immediately_without_expanding_fixed_membership
     .await??;
     let operation = operation.expect("recovery carries the same ordered operation");
     let expected_output = serde_json::json!({
-        "status": {},
         "timed_out": false,
         "return_reason": "recovery",
         "mail_only_targets": [sender.to_string()],

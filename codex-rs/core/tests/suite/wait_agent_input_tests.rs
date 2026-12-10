@@ -157,7 +157,7 @@ async fn child_send_input_releases_parent_waiting_on_another_child(
         .context("parent continuation with wait output")?;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&wait_output.1)?,
-        json!({"status": {}, "timed_out": false, "return_reason": "input"}),
+        json!({"timed_out": false, "return_reason": "input"}),
     );
     assert_eq!(
         wait_output
