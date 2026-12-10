@@ -1139,6 +1139,91 @@ async fn local_history_reads_keep_their_address_after_switching_backends() -> Re
 }
 
 #[tokio::test]
+async fn parked_main_renders_completion_with_current_agent_metadata() -> Result<()> {
+    use codex_protocol::items::TurnItem;
+    use codex_protocol::protocol::AgentStatus;
+    use codex_protocol::protocol::SubAgentCompletionModelVisibility;
+    use codex_protocol::protocol::sub_agent_completion_item_with_visibility;
+
+    let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
+    let main = server.backend_id().thread(ThreadId::new());
+    let worker = server.backend_id().thread(ThreadId::new());
+    app.app_server_backend_id = Some(server.backend_id());
+    app.primary_thread_id = Some(main.thread_id);
+    for key in [main, worker] {
+        app.ensure_thread_channel(key.thread_id);
+        let mut chat = widget(&app, &mut tui);
+        chat.handle_thread_session(test_thread_session(
+            key.thread_id,
+            app.config.cwd.to_path_buf(),
+        ));
+        app.insert_attached_widget(key, chat);
+    }
+    app.select_loaded_view(worker);
+    app.upsert_agent_picker_thread(
+        worker.thread_id,
+        Some("Kepler".into()),
+        Some("explorer".into()),
+        /*is_closed*/ false,
+    );
+    app.refresh_collab_history();
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let main_before_completion = rows(app.thread_views.get(main).expect("retained Main"));
+    let worker_before_completion = rows(app.thread_views.current());
+
+    let completion = sub_agent_completion_item_with_visibility(
+        &worker.thread_id.to_string(),
+        &AgentStatus::Completed(Some("Found the issue.".into())),
+        SubAgentCompletionModelVisibility::NotVisible,
+    )
+    .expect("terminal status should create a completion item");
+    app.enqueue_thread_notification(
+        main.thread_id,
+        ServerNotification::ItemCompleted(
+            codex_app_server_protocol::ItemCompletedNotification::new(
+                main.thread_id.to_string(),
+                "main-turn".into(),
+                ThreadItemPayload::from(TurnItem::AgentMessage(completion)),
+                /*started_at_ms*/ None,
+                /*completed_at_ms*/ 0,
+            ),
+        ),
+    )
+    .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let with_completion = rows(app.thread_views.get(main).expect("retained Main"));
+    let completion_rows = with_completion
+        .strip_prefix(main_before_completion.as_slice())
+        .expect("completion preserves existing transcript rows");
+    insta::assert_snapshot!(completion_rows.join("\n"), @r"
+    • Kepler [explorer] completed: (○ not visible)
+      └ Found the issue.
+    ");
+
+    app.upsert_agent_picker_thread(
+        worker.thread_id,
+        Some("Herschel".into()),
+        Some("explorer".into()),
+        /*is_closed*/ false,
+    );
+    app.refresh_collab_history();
+    let renamed = rows(app.thread_views.get(main).expect("retained Main"));
+    assert_eq!(
+        renamed
+            .strip_prefix(main_before_completion.as_slice())
+            .expect("renaming preserves existing transcript rows"),
+        [
+            "• Herschel [explorer] completed: (○ not visible)",
+            "  └ Found the issue.",
+        ],
+    );
+    assert_eq!(app.active_thread_id(), Some(worker.thread_id));
+    assert_eq!(rows(app.thread_views.current()), worker_before_completion);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn parked_command_requires_full_history_when_its_completion_is_missing() -> Result<()> {
     use crate::chatwidget::tests::helpers;
     use codex_app_server_protocol::CommandExecutionStatus;
