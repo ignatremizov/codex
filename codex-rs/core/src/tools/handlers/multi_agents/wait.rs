@@ -451,6 +451,7 @@ struct WaitArgs {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct WaitAgentResult {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(crate) status: HashMap<String, AgentStatus>,
     pub(crate) timed_out: bool,
     pub(crate) return_reason: WaitReturnReason,
