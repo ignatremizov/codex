@@ -63,7 +63,7 @@ def rust_formatter_group(*, check: bool) -> FormatterGroup:
         "--config-path",
         str(rust_workspace / "rustfmt.toml"),
         "--config",
-        "imports_granularity=Item,skip_children=true",
+        "skip_children=true",
     ]
     if check:
         args.append("--check")

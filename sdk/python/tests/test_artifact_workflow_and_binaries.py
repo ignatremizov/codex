@@ -178,14 +178,13 @@ def test_root_format_driver_covers_all_formatter_groups(
     checks = script.formatter_groups(check=True)
 
     assert [group.name for group in formatters] == [
-        "Just",
         "Rust",
         "Bazel/Starlark",
         "Python SDK",
         "Python scripts",
     ]
     assert [group.name for group in checks] == [group.name for group in formatters]
-    assert [len(group.commands) for group in formatters] == [1, 1, 1, 2, 1]
+    assert [len(group.commands) for group in formatters] == [1, 1, 2, 1]
     assert [len(group.commands) for group in checks] == [
         len(group.commands) for group in formatters
     ]
@@ -205,29 +204,27 @@ def test_root_format_driver_covers_all_formatter_groups(
     )
     assert all(
         command.args[: len(sdk_uv_run_args)] == sdk_uv_run_args
-        for group in (formatters[3], checks[3])
+        for group in (formatters[2], checks[2])
         for command in group.commands
     )
     assert all(
         command.args[: len(scripts_uv_run_args)] == scripts_uv_run_args
-        for group in (formatters[4], checks[4])
+        for group in (formatters[3], checks[3])
         for command in group.commands
     )
-    assert formatters[3].commands[0].args[-5:] == (
+    assert formatters[2].commands[0].args[-5:] == (
         "ruff",
         "check",
         "--fix",
         "--fix-only",
         "sdk/python",
     )
-    assert checks[3].commands[0].args[-4:] == (
+    assert checks[2].commands[0].args[-4:] == (
         "ruff",
         "check",
         "--diff",
         "sdk/python",
     )
-    assert formatters[0].commands[-1].args == ("just", "--unstable", "--fmt")
-    assert checks[0].commands[-1].args == ("just", "--unstable", "--fmt", "--check")
     rustfmt_args = (
         "rustfmt",
         "--edition",
@@ -235,21 +232,21 @@ def test_root_format_driver_covers_all_formatter_groups(
         "--config-path",
         str(tmp_path / "codex-rs/rustfmt.toml"),
         "--config",
-        "imports_granularity=Item,skip_children=true",
+        "skip_children=true",
     )
     rust_files = (
         os.path.join("..", "bazel", "rules", "example.rs"),
         "new file.rs",
         os.path.join("src", "lib.rs"),
     )
-    assert formatters[1].commands == (
+    assert formatters[0].commands == (
         script.Command(rustfmt_args + rust_files, tmp_path / "codex-rs"),
     )
-    assert checks[1].commands == (
+    assert checks[0].commands == (
         script.Command(rustfmt_args + ("--check",) + rust_files, tmp_path / "codex-rs"),
     )
-    format_buildifier_args = formatters[2].commands[-1].args
-    check_buildifier_args = checks[2].commands[-1].args
+    format_buildifier_args = formatters[1].commands[-1].args
+    check_buildifier_args = checks[1].commands[-1].args
     assert format_buildifier_args[:4] == (
         "dotslash",
         str(script.REPO_ROOT / "tools" / "buildifier"),
@@ -267,11 +264,11 @@ def test_root_format_driver_covers_all_formatter_groups(
         "MODULE.bazel",
         "third_party/v8/libcxx.BUILD.bazel",
     )
-    assert [group.commands[-1].args[-3:] for group in formatters[3:]] == [
+    assert [group.commands[-1].args[-3:] for group in formatters[2:]] == [
         ("ruff", "format", "sdk/python"),
         ("ruff", "format", "."),
     ]
-    assert [group.commands[-1].args[-4:] for group in checks[3:]] == [
+    assert [group.commands[-1].args[-4:] for group in checks[2:]] == [
         ("ruff", "format", "--check", "sdk/python"),
         ("ruff", "format", "--check", "."),
     ]
