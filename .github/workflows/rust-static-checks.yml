@@ -118,7 +118,7 @@ jobs:
 
       - name: cargo fmt --check
         if: steps.static_marker.outputs.cache-hit != 'true'
-        run: cargo fmt -- --config imports_granularity=Item --check
+        run: cargo fmt --check
 
       - name: Prepare pinned voice SDK and runtime
         if: steps.static_marker.outputs.cache-hit != 'true' && inputs.run_clippy

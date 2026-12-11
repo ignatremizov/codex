@@ -199,7 +199,7 @@ jobs:
           target: x86_64-unknown-linux-gnu
 
       - name: cargo fmt --check
-        run: cargo fmt -- --config imports_granularity=Item --check
+        run: cargo fmt --check
 
       - name: cargo clippy --workspace --tests
         if: inputs.nextest_packages == ''
