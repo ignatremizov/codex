@@ -487,6 +487,8 @@ generation and full unfiltered verification at its final rewritten commit.
 
 ### CI package installation and retention
 
+`fix(package): expose the bundled apply_patch command` ships a launcher in each package's `codex-path`. Both the CLI and app-server packages route arguments and stdin to their existing patch implementation. Preserve the launcher when adapting a package for WinGet. The restricted-read fixture invokes the packaged command with a readable installation and a denied `CODEX_HOME`.
+
 Policy anchor: `docs: keep only active debug and release CI packages`. `AGENTS.md` requires atomic replacement of the debug target from qualified CI and explicit release promotion after user testing. Keep the current debug/release runtime packages and their required helpers/resources; rebuild historical revisions in CI when needed. Archives, extracted duplicates and installation staging are temporary, while compact provenance receipts may live separately. Pruning requires inspection of exact targets, active selectors and live process references. An older package needed by a running process remains until that process exits or is explicitly migrated; cleanup never authorizes restarting a user session.
 
 ## Integration boundaries and deferred work

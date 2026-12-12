@@ -1,18 +1,21 @@
+use std::ffi::OsString;
 use std::io::Read;
 use std::io::Write;
 
 pub fn main() -> ! {
-    let exit_code = run_main();
-    std::process::exit(exit_code);
+    main_with_args(std::env::args_os().skip(1))
+}
+
+/// Run the patch command with arguments after the executable and any dispatch flag.
+/// With no arguments, read the patch from standard input.
+pub fn main_with_args(args: impl Iterator<Item = OsString>) -> ! {
+    std::process::exit(run_main(args));
 }
 
 /// We would prefer to return `std::process::ExitCode`, but its `exit_process()`
 /// method is still a nightly API and we want main() to return !.
-pub fn run_main() -> i32 {
+fn run_main(mut args: impl Iterator<Item = OsString>) -> i32 {
     // Expect either one argument (the full apply_patch payload) or read it from stdin.
-    let mut args = std::env::args_os();
-    let _argv0 = args.next();
-
     let patch_arg = match args.next() {
         Some(arg) => match arg.into_string() {
             Ok(s) => s,

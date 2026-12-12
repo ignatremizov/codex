@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -107,6 +108,10 @@ int main(void) {
                     "codex-resources/voice/bin/codex-voice-host.exe": b"signed voice host",
                     "codex-resources/voice/bin/gstreamer-1.0-0.dll": b"signed audio DLL",
                     "codex-resources/voice/NOTICE.md": b"license notices",
+                    "codex-path/apply_patch.bat": (
+                        b'@echo off\r\n"%~dp0..\\bin\\codex.exe" '
+                        b"--codex-run-as-apply-patch %*\r\n"
+                    ),
                     "codex-path/rg.exe": b"ripgrep",
                 }
                 for name, contents in files.items():
@@ -133,6 +138,10 @@ int main(void) {
                 prepare_winget_package(package)
                 entrypoint = f"codex-{target}.exe"
                 files[entrypoint] = files.pop("bin/codex.exe")
+                files["codex-path/apply_patch.bat"] = (
+                    f'@echo off\r\n"%~dp0..\\{entrypoint}" '
+                    "--codex-run-as-apply-patch %*\r\n"
+                ).encode("ascii")
                 files["codex-code-mode-host.exe"] = files.pop(
                     "bin/codex-code-mode-host.exe"
                 )
@@ -186,6 +195,7 @@ int main(void) {
 
                         build_package_dir(package_dir, "1.2.3", variant, spec, inputs)
                         validate_package_dir(package_dir, variant, spec)
+                        launcher = Path(__file__).with_name("apply_patch").read_bytes()
                         for suffix in (".tar.gz", ".tar.zst"):
                             archive_path = root / f"package{suffix}"
                             write_archive(package_dir, archive_path, force=False)
@@ -209,6 +219,14 @@ int main(void) {
                                 self.assertEqual(
                                     archive.extractfile(member).read(),
                                     rg_bin.read_bytes(),
+                                )
+                                patch_launcher = archive.getmember(
+                                    "codex-path/apply_patch"
+                                )
+                                self.assertTrue(patch_launcher.isfile())
+                                self.assertTrue(patch_launcher.mode & 0o111)
+                                self.assertEqual(
+                                    archive.extractfile(patch_launcher).read(), launcher
                                 )
 
                         self.assertEqual(
@@ -253,6 +271,41 @@ int main(void) {
             )
 
             self.assertTrue((package_dir / "bin" / "codex-code-mode-host").is_file())
+
+    def test_windows_package_archives_relative_apply_patch_wrapper(self) -> None:
+        spec = TARGET_SPECS["aarch64-pc-windows-msvc"]
+        for variant in PACKAGE_VARIANTS.values():
+            with (
+                self.subTest(variant=variant.name),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                root = Path(temp)
+                package_dir = root / "package"
+                package_dir.mkdir()
+                binary = touch_executable(root / "prebuilt.exe")
+                inputs = PackageInputs(
+                    entrypoint_bin=binary,
+                    code_mode_host_bin=binary,
+                    exec_server_bin=binary,
+                    rg_bin=binary,
+                    bwrap_bin=None,
+                    codex_command_runner_bin=binary,
+                    codex_windows_sandbox_setup_bin=binary,
+                )
+                build_package_dir(package_dir, "1.2.3", variant, spec, inputs)
+                validate_package_dir(package_dir, variant, spec)
+
+                archive_path = root / "package.zip"
+                write_archive(package_dir, archive_path, force=False)
+                with zipfile.ZipFile(archive_path) as archive:
+                    self.assertEqual(
+                        archive.read("codex-path/apply_patch.bat"),
+                        (
+                            "@echo off\r\n"
+                            f'"%~dp0..\\bin\\{variant.entrypoint_name(spec)}" '
+                            "--codex-run-as-apply-patch %*\r\n"
+                        ).encode("ascii"),
+                    )
 
 
 def touch_executable(path: Path) -> Path:

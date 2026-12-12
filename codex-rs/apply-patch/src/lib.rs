@@ -42,11 +42,12 @@ pub use invocation::maybe_parse_apply_patch;
 pub use invocation::maybe_parse_apply_patch_verified;
 pub use invocation::verify_apply_patch_args;
 pub use standalone_executable::main;
+pub use standalone_executable::main_with_args;
 
 use crate::invocation::ExtractHeredocError;
 
-/// Special argv[1] flag used when the Codex executable self-invokes to run the
-/// internal `apply_patch` path.
+/// Special argv[1] flag that dispatches the Codex executable to `apply_patch`.
+/// The patch can follow as one argument or be supplied on stdin.
 ///
 /// Although this constant lives in `codex-apply-patch` (to avoid forcing
 /// `codex-arg0` to depend on `codex-core`), it remains part of the "codex core"

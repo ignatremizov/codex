@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# Only use the entrypoint next to this launcher. A package ships one variant.
+case $0 in
+    */*) bin_dir=${0%/*}/../bin ;;
+    *) echo 'Cannot locate the Codex package from the apply_patch launcher path.' >&2; exit 1 ;;
+esac
+entrypoint=$bin_dir/codex
+if [ ! -x "$entrypoint" ]; then
+    entrypoint=$bin_dir/codex-app-server
+fi
+
+exec "$entrypoint" --codex-run-as-apply-patch "$@"

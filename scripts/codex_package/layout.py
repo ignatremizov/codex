@@ -62,6 +62,21 @@ def build_package_dir(
     )
     copy_executable(inputs.rg_bin, path_dir / spec.rg_name, is_windows=spec.is_windows)
 
+    if spec.is_windows:
+        # Match the runtime's Windows apply_patch.bat alias convention.
+        (path_dir / "apply_patch.bat").write_bytes(
+            (
+                "@echo off\r\n"
+                f'"%~dp0..\\bin\\{entrypoint_name}" --codex-run-as-apply-patch %*\r\n'
+            ).encode("ascii")
+        )
+    else:
+        copy_executable(
+            Path(__file__).with_name("apply_patch"),
+            path_dir / "apply_patch",
+            is_windows=False,
+        )
+
     if inputs.bwrap_bin is not None:
         copy_executable(inputs.bwrap_bin, resources_dir / "bwrap", is_windows=False)
 
@@ -134,6 +149,7 @@ def validate_package_dir(
         Path("bin") / variant.entrypoint_name(spec),
         Path("bin") / f"codex-code-mode-host{spec.exe_suffix}",
         Path("bin") / f"codex-exec-server{spec.exe_suffix}",
+        Path("codex-path") / ("apply_patch.bat" if spec.is_windows else "apply_patch"),
         Path("codex-path") / spec.rg_name,
     ]
     executable_files = list(required_files)

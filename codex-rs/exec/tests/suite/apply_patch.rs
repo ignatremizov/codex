@@ -11,7 +11,11 @@ use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use pretty_assertions::assert_eq;
+#[cfg(unix)]
+use std::fmt::Write as _;
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 use std::process::Command;
 use tempfile::tempdir;
 
@@ -21,29 +25,32 @@ use tempfile::tempdir;
 #[test]
 fn test_standalone_exec_cli_can_use_apply_patch() -> anyhow::Result<()> {
     let tmp = tempdir()?;
-    let relative_path = "source.txt";
-    let absolute_path = tmp.path().join(relative_path);
-    fs::write(&absolute_path, "original content\n")?;
-
-    Command::new(codex_utils_cargo_bin::cargo_bin("codex-exec")?)
-        .arg(CODEX_CORE_APPLY_PATCH_ARG1)
-        .arg(
-            r#"*** Begin Patch
+    let absolute_path = tmp.path().join("source.txt");
+    let patch = r#"*** Begin Patch
 *** Update File: source.txt
 @@
 -original content
 +modified by apply_patch
-*** End Patch"#,
-        )
-        .current_dir(tmp.path())
-        .assert()
-        .success()
-        .stdout("Success. Updated the following files:\nM source.txt\n")
-        .stderr(predicates::str::is_empty());
-    assert_eq!(
-        fs::read_to_string(absolute_path)?,
-        "modified by apply_patch\n"
-    );
+*** End Patch"#;
+    let binary = codex_utils_cargo_bin::cargo_bin("codex-exec")?;
+    let mut via_argument = assert_cmd::Command::new(&binary);
+    via_argument.args([CODEX_CORE_APPLY_PATCH_ARG1, patch]);
+    let mut via_stdin = assert_cmd::Command::new(binary);
+    via_stdin
+        .arg(CODEX_CORE_APPLY_PATCH_ARG1)
+        .write_stdin(patch);
+    for mut cmd in [via_argument, via_stdin] {
+        fs::write(&absolute_path, "original content\n")?;
+        cmd.current_dir(tmp.path())
+            .assert()
+            .success()
+            .stdout("Success. Updated the following files:\nM source.txt\n")
+            .stderr(predicates::str::is_empty());
+        assert_eq!(
+            fs::read_to_string(&absolute_path)?,
+            "modified by apply_patch\n"
+        );
+    }
     Ok(())
 }
 
@@ -214,10 +221,86 @@ async fn nested_apply_patch_alias_works_with_restricted_reads() -> anyhow::Resul
     if super::sandbox::linux_sandbox_test_env().await.is_none() {
         return Ok(());
     }
+
+    // InstallContext follows the real Codex binary. Place it at the package
+    // entrypoint and stage the same launcher that ships in a normal package.
+    let package = tempdir()?;
+    let package_dir = package.path().canonicalize()?;
+    let bin_dir = package_dir.join("bin");
+    let path_dir = package_dir.join("codex-path");
+    let resources_dir = package_dir.join("codex-resources");
+    for dir in [&bin_dir, &path_dir, &resources_dir] {
+        fs::create_dir(dir)?;
+    }
+    let source_codex = codex_utils_cargo_bin::cargo_bin("codex")?.canonicalize()?;
+    let codex = bin_dir.join("codex");
+    let apply_patch = path_dir.join("apply_patch");
+    if fs::hard_link(&source_codex, &codex).is_err() {
+        codex_utils_cargo_bin::copy_executable(&source_codex, &codex)?;
+    }
+    codex_utils_cargo_bin::write_executable(
+        &apply_patch,
+        include_str!("../../../../scripts/codex_package/apply_patch"),
+    )?;
+    #[cfg(target_os = "linux")]
+    if let Some(bwrap) = codex_utils_cargo_bin::cargo_bin("bwrap").ok().or_else(|| {
+        let bwrap = source_codex.parent()?.join("codex-resources/bwrap");
+        bwrap.is_file().then_some(bwrap)
+    }) {
+        codex_utils_cargo_bin::copy_executable(&bwrap, &resources_dir.join("bwrap"))?;
+    }
+    fs::write(
+        package_dir.join("codex-package.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "layoutVersion": 1,
+            "version": env!("CARGO_PKG_VERSION"),
+            "entrypoint": "bin/codex",
+            "resourcesDir": "codex-resources",
+            "pathDir": "codex-path",
+        }))?,
+    )?;
+
+    let test = test_codex_exec();
+    let mut cmd = assert_cmd::Command::new(codex);
+    cmd.arg("exec");
+    run_nested_apply_patch(&test, cmd, &[&bin_dir, &path_dir], Some(&apply_patch)).await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nested_unbundled_apply_patch_alias_works_with_restricted_reads() -> anyhow::Result<()> {
+    use core_test_support::skip_if_no_network;
+    use core_test_support::skip_if_sandbox;
+    use core_test_support::test_codex_exec::test_codex_exec;
+
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
     let test = test_codex_exec();
     let binary = codex_utils_cargo_bin::cargo_bin("codex-exec")?.canonicalize()?;
-    let binary_dir = serde_json::to_string(binary.parent().expect("binary directory"))?;
-    let codex_home = serde_json::to_string(test.home_path())?;
+    let binary_dir = binary.parent().context("codex-exec binary directory")?;
+    run_nested_apply_patch(
+        &test,
+        test.cmd(),
+        &[binary_dir],
+        /*packaged_apply_patch*/ None,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn run_nested_apply_patch(
+    test: &core_test_support::test_codex_exec::TestCodexExecBuilder,
+    mut cmd: assert_cmd::Command,
+    readable_dirs: &[&Path],
+    packaged_apply_patch: Option<&Path>,
+) -> anyhow::Result<()> {
+    let mut readable_dirs_toml = String::new();
+    for dir in readable_dirs {
+        let dir = serde_json::to_string(dir)?;
+        writeln!(readable_dirs_toml, "{dir} = \"read\"")?;
+    }
+    let home = test.home_path().canonicalize()?;
+    let codex_home = serde_json::to_string(&home)?;
     fs::write(
         test.home_path().join("config.toml"),
         format!(
@@ -229,8 +312,7 @@ shell_snapshot_v2 = false
 [permissions.aliases.filesystem]
 ":minimal" = "read"
 ":project_roots" = "write"
-{binary_dir} = "read"
-{codex_home} = "none"
+{readable_dirs_toml}{codex_home} = "none"
 "#
         ),
     )?;
@@ -240,7 +322,27 @@ shell_snapshot_v2 = false
     )?;
     fs::write(
         test.cwd_path().join("patch.sh"),
-        "if cat \"$HOME/outside-workspace.txt\" >/dev/null 2>&1; then exit 99; fi\napply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: patched.txt\n+through the nested alias\n*** End Patch\nPATCH\n",
+        r#"set -e
+test -x /bin/cat
+if /bin/cat "$HOME/outside-workspace.txt" >/dev/null 2>&1; then exit 99; fi
+resolved=$(command -v apply_patch) || { printf 'apply_patch was not found on PATH\n' >&2; exit 98; }
+expected=${TEST_EXPECTED_APPLY_PATCH:?Expected fixture path is unavailable}
+if [ "$expected" = unbundled ]; then
+    case "$resolved" in
+        "$HOME"/tmp/arg0-*/codex-arg0*/apply_patch) ;;
+        *) printf 'Expected session apply_patch alias, resolved %s\n' "$resolved" >&2; exit 98 ;;
+    esac
+elif [ "$resolved" != "$expected" ]; then
+    printf 'Expected packaged apply_patch, resolved %s\n' "$resolved" >&2
+    exit 98
+fi
+apply_patch <<'PATCH'
+*** Begin Patch
+*** Add File: patched.txt
++through the nested alias
+*** End Patch
+PATCH
+"#,
     )?;
     let server = start_mock_server().await;
     let mock = mount_sse_sequence(
@@ -262,8 +364,15 @@ shell_snapshot_v2 = false
         ],
     )
     .await;
-    let run = test.cmd_with_server(&server)
-        .env("HOME", test.home_path())
+    let expected_apply_patch = packaged_apply_patch.unwrap_or_else(|| Path::new("unbundled"));
+    let run = cmd
+        .current_dir(test.cwd_path())
+        .env("TOKIO_WORKER_THREADS", "2")
+        .env("HOME", &home)
+        .env("CODEX_HOME", &home)
+        .env("CODEX_SQLITE_HOME", &home)
+        .env("TEST_EXPECTED_APPLY_PATCH", expected_apply_patch)
+        .env_remove("CODEX_AUTH_FILE")
         .env_remove("CODEX_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .arg("--skip-git-repo-check")

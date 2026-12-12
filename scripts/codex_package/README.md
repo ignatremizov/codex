@@ -26,6 +26,7 @@ The builder creates a canonical Codex package directory:
 │   ├── codex-command-runner.exe          # Windows only
 │   └── codex-windows-sandbox-setup.exe   # Windows only
 └── codex-path
+    ├── apply_patch                     # apply_patch.bat on Windows
     └── rg[.exe]
 ```
 
@@ -34,6 +35,10 @@ The package directory is the primary artifact. Archive formats such as
 The `execServer` field in `codex-package.json` advertises the packaged executor.
 Installers use its presence to repair a missing executor while accepting older
 packages that predate the standalone binary.
+
+The `apply_patch` launcher uses the entrypoint in the same package and accepts a
+patch argument or standard input. On Windows it is shipped as `apply_patch.bat`.
+There is no separate patch binary to build or sign.
 
 If `--target` is omitted, the builder uses the release target for the current
 host platform. On Linux, that default is a musl target to match Codex release
