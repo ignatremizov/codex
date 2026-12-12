@@ -78,6 +78,12 @@ Do not compile or run tests locally by default. Local compilation and test execu
 
 Run `just fix -p <project>` (in `codex-rs` directory) before finalizing a large change only when the user explicitly authorizes local compilation. Prefer scoping with `-p` to avoid slow workspace‑wide Clippy builds; only run `just fix` without `-p` if you changed shared crates. Do not re-run tests after running `fix` or `fmt`.
 
+### Local test isolation
+
+- Start local tests and their helpers with an allowlisted environment, a private temporary `HOME`, and fixture-owned Codex state. Clear inherited auth selectors such as `CODEX_AUTH_FILE`, provider credentials, and agent sockets before applying explicit fixture overrides. Use synthetic credentials for profile, login, and logout tests.
+- Keep the operator's credential files and keyring outside the test process tree's reach. On Linux, Secret Service can discover the desktop bus at `/run/user/$UID/bus` even with `DBUS_SESSION_BUS_ADDRESS` unset. Use an isolated runner with a private runtime directory and no host keyring access, including kernel keyrings. For tests that need a credential service or login callback, provide a test-owned service or isolated loopback port.
+- Before the suite starts, verify from inside the runner that host credential files are inaccessible and the host credential service cannot be contacted. If a desktop unlock prompt appears or real auth material reaches a test log, stop the run, notify the user, and keep the affected output out of CI artifacts and chat.
+
 ### CI installation and local artifact retention
 
 - Keep only the current debug and current release runtime packages, including their required helper binaries and resources. Do not retain previous packages for rollback; rebuild the desired Git revision in CI when needed.
