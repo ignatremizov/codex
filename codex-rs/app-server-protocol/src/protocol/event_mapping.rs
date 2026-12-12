@@ -9,6 +9,7 @@ use crate::protocol::v2::CollabAgentTool;
 use crate::protocol::v2::CollabAgentToolCallStatus;
 use crate::protocol::v2::CommandExecutionOutputDeltaNotification;
 use crate::protocol::v2::ContextCompactionStatusNotification;
+use crate::protocol::v2::ContextCompactionSummaryUpdatedNotification;
 use crate::protocol::v2::DynamicToolCallOutputContentItem;
 use crate::protocol::v2::DynamicToolCallStatus;
 use crate::protocol::v2::FileChangePatchUpdatedNotification;
@@ -22,6 +23,7 @@ use crate::protocol::v2::TerminalInteractionNotification;
 use crate::protocol::v2::TerminalWait;
 use crate::protocol::v2::TerminalWaitCompletionReason;
 use crate::protocol::v2::TerminalWaitMode;
+use crate::protocol::v2::ThreadItem;
 use crate::protocol::v2::ThreadItemPayload;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
 use codex_protocol::items::TurnItem;
@@ -556,6 +558,15 @@ pub fn item_event_to_server_notification(
                 message: event.message,
             })
         }
+        EventMsg::ContextCompactionSummaryUpdated(event) => {
+            ServerNotification::ContextCompactionSummaryUpdated(
+                ContextCompactionSummaryUpdatedNotification {
+                    thread_id,
+                    item: ThreadItem::from(&event),
+                    turn_id: event.turn_id,
+                },
+            )
+        }
         EventMsg::PatchApplyUpdated(event) => {
             ServerNotification::FileChangePatchUpdated(FileChangePatchUpdatedNotification {
                 thread_id,
@@ -897,5 +908,50 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn late_compaction_display_update_uses_original_item_and_turn() -> anyhow::Result<()> {
+        let notification = item_event_to_server_notification(
+            EventMsg::ContextCompactionSummaryUpdated(
+                codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent {
+                    turn_id: "original-turn".into(),
+                    item: codex_protocol::items::ContextCompactionItem {
+                        id: "original-item".into(),
+                        summary_pending: false,
+                        summary: None,
+                        message: Some("Decoded handoff".into()),
+                        decode_error: Some("Sanitized diagnostic".into()),
+                        available_skills: vec!["installed-skill".into()],
+                    },
+                    started_at_ms: Some(12),
+                    completed_at_ms: 34,
+                },
+            ),
+            "thread-1",
+            "newer-turn",
+        );
+        assert_eq!(
+            serde_json::to_value(notification)?,
+            serde_json::json!({
+                "method": "item/contextCompaction/summaryUpdated",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "original-turn",
+                    "item": {
+                        "type": "contextCompaction",
+                        "id": "original-item",
+                        "summaryPending": false,
+                        "summary": null,
+                        "message": "Decoded handoff",
+                        "decodeError": "Sanitized diagnostic",
+                        "availableSkills": ["installed-skill"],
+                        "startedAtMs": 12,
+                        "completedAtMs": 34,
+                    },
+                },
+            })
+        );
+        Ok(())
     }
 }

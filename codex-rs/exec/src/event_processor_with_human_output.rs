@@ -245,11 +245,13 @@ impl EventProcessorWithHumanOutput {
                 decode_error,
                 ..
             } => {
-                let output = self.compaction_output(
-                    summary.as_deref(),
-                    message.as_deref(),
-                    decode_error.as_deref(),
-                );
+                let output = self
+                    .compaction_output(
+                        summary.as_deref(),
+                        message.as_deref(),
+                        decode_error.as_deref(),
+                    )
+                    .unwrap_or_else(|| "context compacted".style(self.dimmed).to_string());
                 self.output.stderr(format_args!("{output}"));
             }
             _ => {}
@@ -261,7 +263,7 @@ impl EventProcessorWithHumanOutput {
         summary: Option<&str>,
         message: Option<&str>,
         decode_error: Option<&str>,
-    ) -> String {
+    ) -> Option<String> {
         let mut sections = Vec::new();
         if let Some(error) = decode_error.filter(|text| !text.trim().is_empty()) {
             sections.push(
@@ -277,10 +279,7 @@ impl EventProcessorWithHumanOutput {
                 sections.push(self.compaction_section("Compacted summary", summary));
             }
         }
-        if sections.is_empty() {
-            sections.push("context compacted".style(self.dimmed).to_string());
-        }
-        sections.join("\n")
+        (!sections.is_empty()).then(|| sections.join("\n"))
     }
 
     fn compaction_section(&self, title: &str, content: &str) -> String {
@@ -394,6 +393,23 @@ impl EventProcessor for EventProcessorWithHumanOutput {
             }
             ServerNotification::ItemCompleted(notification) => {
                 self.render_item_completed(notification.item.payload);
+                CodexStatus::Running
+            }
+            ServerNotification::ContextCompactionSummaryUpdated(notification) => {
+                if let ThreadItemPayload::ContextCompaction {
+                    summary,
+                    message,
+                    decode_error,
+                    ..
+                } = notification.item.payload
+                    && let Some(output) = self.compaction_output(
+                        summary.as_deref(),
+                        message.as_deref(),
+                        decode_error.as_deref(),
+                    )
+                {
+                    self.output.stderr(format_args!("{output}"));
+                }
                 CodexStatus::Running
             }
             ServerNotification::ModelRerouted(notification) => {

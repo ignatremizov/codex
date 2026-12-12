@@ -153,6 +153,8 @@ async fn prepared_prefix_rejection_respects_caller_intent(
                 cache_write_input_tokens: 5,
                 ..Default::default()
             }),
+            presentation: None,
+            activity_cutoff: None,
             owned_client_session: None,
         },
     };

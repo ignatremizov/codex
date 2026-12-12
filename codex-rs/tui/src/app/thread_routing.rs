@@ -2337,6 +2337,7 @@ impl App {
         if recovery_required {
             snapshot.events.clear();
         }
+        super::compaction_summary::reconcile_replay(&mut snapshot);
         let active_turn = thread_replay_processes::active_snapshot_turn(&snapshot);
         let replay_kind = if recovery_required
             || replay_kind == ReplayKind::ThreadSnapshot && active_turn.is_none()

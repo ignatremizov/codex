@@ -3569,6 +3569,11 @@
                 "null"
               ]
             },
+            "summaryPending": {
+              "default": false,
+              "description": "The checkpoint is installed; its display summary has not arrived yet.",
+              "type": "boolean"
+            },
             "type": {
               "enum": [
                 "contextCompaction"

@@ -338,11 +338,19 @@ impl HistoryCell for DeprecationNoticeCell {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct CompactionCell {
     header: String,
     detail: Option<String>,
     decode_error: Option<String>,
+    pub(crate) pending_summary: Option<CompactionSummaryKey>,
+    show_pending_summary: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompactionSummaryKey {
+    pub(crate) turn_id: Option<String>,
+    pub(crate) item_id: String,
 }
 
 pub(crate) fn new_compaction(
@@ -363,6 +371,36 @@ pub(crate) fn new_compaction(
         header,
         detail,
         decode_error: decode_error.filter(|text| !text.trim().is_empty()),
+        pending_summary: None,
+        show_pending_summary: false,
+    }
+}
+
+impl CompactionCell {
+    pub(crate) fn with_pending_summary(
+        mut self,
+        key: CompactionSummaryKey,
+        show_pending_summary: bool,
+    ) -> Self {
+        self.pending_summary = Some(key);
+        self.show_pending_summary = show_pending_summary;
+        self
+    }
+
+    pub(crate) fn with_resolved_summary(
+        &self,
+        summary: Option<String>,
+        message: Option<String>,
+        decode_error: Option<String>,
+        show_compact_summary: bool,
+    ) -> Self {
+        new_compaction(
+            self.header.clone(),
+            summary,
+            message,
+            decode_error,
+            show_compact_summary,
+        )
     }
 }
 
@@ -372,7 +410,14 @@ impl HistoryCell for CompactionCell {
             return Vec::new();
         }
 
-        let mut lines = vec![vec!["• ".dim(), self.header.clone().into()].into()];
+        let mut header = vec!["• ".dim(), self.header.clone().into()];
+        if self.show_pending_summary {
+            header.push(Span::styled(
+                " · local summary pending",
+                crate::style::secondary_text_style(),
+            ));
+        }
+        let mut lines = vec![Line::from(header)];
         if let Some(error) = &self.decode_error {
             let diagnostic = format!("Compacted prompt decoding failed: {error}");
             let wrapped = crate::wrapping::word_wrap_lines(
@@ -394,7 +439,13 @@ impl HistoryCell for CompactionCell {
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::from(format!("• {}", self.header))];
+        let pending = if self.show_pending_summary {
+            " · local summary pending"
+        } else {
+            ""
+        };
+        let header = &self.header;
+        let mut lines = vec![Line::from(format!("• {header}{pending}"))];
         if let Some(error) = &self.decode_error {
             lines.extend(raw_lines_from_source(&format!(
                 "Compacted prompt decoding failed: {error}"
@@ -404,6 +455,19 @@ impl HistoryCell for CompactionCell {
             lines.extend(raw_lines_from_source(detail));
         }
         lines
+    }
+
+    fn scrollback_lines(&self, width: u16, mode: HistoryRenderMode) -> Vec<HyperlinkLine> {
+        if self.show_pending_summary {
+            // Terminal-owned rows cannot clear a pending marker once they are printed.
+            Self {
+                show_pending_summary: false,
+                ..self.clone()
+            }
+            .display_hyperlink_lines_for_mode(width, mode)
+        } else {
+            self.display_hyperlink_lines_for_mode(width, mode)
+        }
     }
 }
 

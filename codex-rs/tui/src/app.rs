@@ -249,6 +249,7 @@ mod cloud_switch_wait;
 mod dynamic_tool_tasks;
 #[cfg(test)]
 pub(crate) use cloud_switch_wait::wait_for_cloud_switch;
+mod compaction_summary;
 mod composer_hints;
 mod config_panel;
 mod config_persistence;

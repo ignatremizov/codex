@@ -4,10 +4,12 @@ use super::*;
 use codex_analytics::CompactionReason;
 use codex_analytics::CompactionTrigger;
 use codex_login::CodexAuth;
+use codex_protocol::items::TurnItem;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -15,16 +17,25 @@ use codex_protocol::protocol::TokenUsage;
 use codex_rollout::RolloutRecorder;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
+use tokio::time::timeout;
 
 #[test_case::test_case(CompactionTrigger::Auto, false; "optional ready adoption")]
 #[test_case::test_case(CompactionTrigger::Manual, false; "manual ready reuse")]
-#[test_case::test_case(CompactionTrigger::Auto, true; "optional ready adoption with decoder")]
-#[test_case::test_case(CompactionTrigger::Manual, true; "manual ready reuse with decoder")]
+#[test_case::test_case(CompactionTrigger::Auto, true; "optional ready adoption with summary")]
+#[test_case::test_case(CompactionTrigger::Manual, true; "manual ready reuse with summary")]
 #[tokio::test]
 async fn cancelled_turn_skips_launch_but_preserves_existing_work(
     trigger: CompactionTrigger,
     decode_handoff: bool,
 ) {
+    const WAIT: Duration = Duration::from_secs(/*secs*/ 10);
+    const ORIGINAL: &str = "original turn captured by background compaction";
+    const SUFFIX: &str = "live suffix added after background compaction capture";
+    const CHECKPOINT: &str = "prepared-summary";
+    const SUMMARY: &str = "Prepared handoff";
+    const EXPIRED_AUDIO: &str = "file_expired_since_last_turn";
+
     let phase = CompactionPhase::MidTurn;
     let server = responses::start_mock_server().await;
     let mut provider =
@@ -46,6 +57,7 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
                 config.chatgpt_base_url = server_uri;
                 config.remote_compaction_handoff_enabled = decode_handoff;
                 config.features.enable(Feature::AsyncCompaction).unwrap();
+                config.features.enable(Feature::RemoteCompaction).unwrap();
                 config.features.disable(Feature::TokenBudget).unwrap();
             },
         )
@@ -62,13 +74,26 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
                 .push(InputModality::Audio);
         },
     );
-    let mut replies = vec![
-        wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
-            "error": {"message": "Invalid input: Unknown `file_id` in input content."}
-        })),
+    let request = responses::mount_response_handler(&server, move |request| {
+        if request.inputs_of_type("compaction_trigger").is_empty() {
+            assert!(decode_handoff, "unexpected helper request");
+            assert_eq!(
+                request.body_json()["client_metadata"]["x-openai-subagent"],
+                "compact"
+            );
+            return responses::sse_response(responses::sse(vec![
+                responses::ev_assistant_message("summary", SUMMARY),
+                responses::ev_completed("summary"),
+            ]));
+        }
+        if request.body_json().to_string().contains(EXPIRED_AUDIO) {
+            return wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": {"message": "Invalid input: Unknown `file_id` in input content."}
+            }));
+        }
         responses::sse_response(responses::sse(vec![
             serde_json::json!({"type":"response.output_item.done", "item": {
-                "type":"compaction", "encrypted_content":"prepared-summary"
+                "type":"compaction", "encrypted_content":CHECKPOINT
             }}),
             serde_json::json!({
                 "type": "response.completed",
@@ -81,15 +106,9 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
                     }
                 }
             }),
-        ])),
-    ];
-    if decode_handoff {
-        replies.push(responses::sse_response(responses::sse(vec![
-            responses::ev_assistant_message("decoded", "Prepared handoff"),
-            responses::ev_completed("decoder"),
-        ])));
-    }
-    let request = responses::mount_response_sequence(&server, replies).await;
+        ]))
+    })
+    .await;
     let turn_cancellation = CancellationToken::new();
     let step = sess
         .capture_step_context(Arc::clone(&turn), &turn_cancellation)
@@ -103,7 +122,7 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
         role: "user".to_string(),
         content: vec![
             ContentItem::InputText {
-                text: "original turn".to_string(),
+                text: ORIGINAL.to_string(),
             },
             ContentItem::InputAudio {
                 audio: AudioReference::File {
@@ -112,7 +131,7 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
             },
             ContentItem::InputAudio {
                 audio: AudioReference::File {
-                    file_id: "file_expired_since_last_turn".to_string(),
+                    file_id: EXPIRED_AUDIO.to_string(),
                 },
             },
         ],
@@ -190,7 +209,31 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
     .await;
     // Wait for client publication before exercising either ready-result consumer.
     wait_for_background_compaction_for_test(&sess).await;
-    assert_eq!(request.requests().len(), 2, "background retry completed");
+    sess.record_conversation_items(
+        &turn,
+        turn.model_info(),
+        &[ResponseItem::Message {
+            encrypted_content: None,
+            status: None,
+            id: None,
+            role: "user".to_string(),
+            content: vec![ContentItem::InputText {
+                text: SUFFIX.to_string(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        }],
+    )
+    .await;
+    if decode_handoff {
+        timeout(WAIT, request.wait_for_request(/*index*/ 2))
+            .await
+            .expect("one provisional summary and two remote attempts");
+    }
+    assert!(
+        !std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event.msg, EventMsg::ContextCompactionSummaryUpdated(_)))
+    );
     let next_step = sess
         .capture_step_context(Arc::clone(&turn), &CancellationToken::new())
         .await
@@ -239,33 +282,95 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(summaries, ["prepared-summary"]);
+    assert_eq!(summaries, [CHECKPOINT]);
+    assert!(history.raw_items().any(|item| matches!(
+        item,
+        ResponseItem::Message { content, .. }
+            if matches!(content.as_slice(), [ContentItem::InputText { text }] if text == SUFFIX)
+    )));
     let requests = request.requests();
-    assert_eq!(requests.len(), if decode_handoff { 3 } else { 2 });
-    for (index, request) in requests.iter().take(2).enumerate() {
-        let body = request.body_json().to_string();
-        assert!(body.contains("original turn"));
-        assert!(!body.contains(rejected_file_id));
-        assert_eq!(body.contains("file_expired_since_last_turn"), index == 0);
-    }
-    if decode_handoff {
-        let decoded_input = requests[2].body_json().to_string();
-        assert!(!decoded_input.contains(rejected_file_id));
-        assert!(!decoded_input.contains("file_expired_since_last_turn"));
-    }
-    let completion = std::iter::from_fn(|| events.try_recv().ok())
-        .find_map(|event| match event.msg {
-            codex_protocol::protocol::EventMsg::ItemCompleted(completed) => match completed.item {
-                codex_protocol::items::TurnItem::ContextCompaction(item) => Some(item),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("prepared compaction completed");
+    let (remote_requests, helper_requests): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|request| !request.inputs_of_type("compaction_trigger").is_empty());
     assert_eq!(
-        completion.message,
-        decode_handoff.then(|| "Prepared handoff".to_string()),
+        (remote_requests.len(), helper_requests.len()),
+        (2, usize::from(decode_handoff))
     );
+    for (index, request) in remote_requests.iter().enumerate() {
+        let body = request.body_json().to_string();
+        assert!(body.contains(ORIGINAL));
+        assert!(!body.contains(SUFFIX));
+        assert!(!body.contains(rejected_file_id));
+        assert_eq!(body.contains(EXPIRED_AUDIO), index == 0);
+    }
+    if let Some(request) = helper_requests.first() {
+        let body = request.body_json().to_string();
+        assert!(body.contains(ORIGINAL));
+        for excluded in [SUFFIX, CHECKPOINT, rejected_file_id, EXPIRED_AUDIO] {
+            assert!(
+                !body.contains(excluded),
+                "summary input contained {excluded}"
+            );
+        }
+    }
+    let completed = timeout(WAIT, async {
+        loop {
+            match events.recv().await.expect("live session events").msg {
+                EventMsg::ItemCompleted(completed)
+                    if matches!(completed.item, TurnItem::ContextCompaction(_)) =>
+                {
+                    break completed;
+                }
+                EventMsg::ContextCompactionSummaryUpdated(_) => {
+                    panic!("summary arrived before installation");
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("prepared compaction completed");
+    let TurnItem::ContextCompaction(mut expected) = completed.item else {
+        unreachable!("waited for the compaction item");
+    };
+    assert_eq!(
+        (
+            expected.summary_pending,
+            expected.summary.as_deref(),
+            expected.message.as_deref(),
+            expected.decode_error.as_deref(),
+        ),
+        (decode_handoff, None, None, None)
+    );
+    if decode_handoff {
+        let update = timeout(WAIT, async {
+            loop {
+                if let EventMsg::ContextCompactionSummaryUpdated(update) =
+                    events.recv().await.expect("live session events").msg
+                {
+                    break update;
+                }
+            }
+        })
+        .await
+        .expect("installed compaction summary update");
+        expected.summary_pending = false;
+        expected.summary = Some(SUMMARY.to_string());
+        assert_eq!(
+            (
+                update.turn_id,
+                serde_json::to_value(update.item).expect("serialize summary item"),
+                update.started_at_ms,
+                update.completed_at_ms,
+            ),
+            (
+                completed.turn_id,
+                serde_json::to_value(expected).expect("serialize expected item"),
+                completed.started_at_ms,
+                completed.completed_at_ms,
+            )
+        );
+    }
     sess.flush_rollout()
         .await
         .expect("flush prepared checkpoint");

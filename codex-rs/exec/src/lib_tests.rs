@@ -325,6 +325,35 @@ fn runtime_warnings_are_filtered_to_the_primary_thread() {
 }
 
 #[test]
+fn compaction_summary_update_is_scoped_to_the_admitted_turn() -> anyhow::Result<()> {
+    let update: ServerNotification = serde_json::from_value(serde_json::json!({
+        "method": "item/contextCompaction/summaryUpdated",
+        "params": {
+            "threadId": "thread",
+            "turnId": "admitted",
+            "item": {
+                "type": "contextCompaction",
+                "id": "compaction",
+                "summaryPending": false,
+                "summary": "Decoded",
+            },
+        }
+    }))?;
+    assert_eq!(
+        [
+            ("thread", "admitted"),
+            ("thread", "other"),
+            ("other", "admitted"),
+        ]
+        .map(|(thread, turn)| should_process_notification(
+            &update, thread, turn, /*cloud_turn_started*/ None
+        )),
+        [true, false, false]
+    );
+    Ok(())
+}
+
+#[test]
 fn cloud_exec_emits_only_the_first_start_for_the_admitted_turn() {
     let mut started = false;
     let emitted = ["other", "admitted", "admitted"].map(|id| {

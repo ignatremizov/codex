@@ -159,6 +159,7 @@ export type { ConsumeAccountRateLimitResetCreditParams } from "./ConsumeAccountR
 export type { ConsumeAccountRateLimitResetCreditResponse } from "./ConsumeAccountRateLimitResetCreditResponse";
 export type { ContextCompactedNotification } from "./ContextCompactedNotification";
 export type { ContextCompactionStatusNotification } from "./ContextCompactionStatusNotification";
+export type { ContextCompactionSummaryUpdatedNotification } from "./ContextCompactionSummaryUpdatedNotification";
 export type { CreditsSnapshot } from "./CreditsSnapshot";
 export type { CustomGatewaySettingsParams } from "./CustomGatewaySettingsParams";
 export type { CyberAccessProgram } from "./CyberAccessProgram";

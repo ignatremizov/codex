@@ -45,6 +45,7 @@ use crate::protocol::v2::TurnError;
 fn projects_completed_compaction_payload_and_timestamps() {
     let item = TurnItem::ContextCompaction(ContextCompactionItem {
         id: "compaction-1".to_string(),
+        summary_pending: false,
         summary: Some("summary".to_string()),
         message: Some("full compacted prompt".to_string()),
         decode_error: Some("decoder failed".to_string()),
@@ -58,6 +59,7 @@ fn projects_completed_compaction_payload_and_timestamps() {
                 item: ThreadItem {
                     payload: ThreadItemPayload::ContextCompaction {
                         id: "compaction-1".to_string(),
+                        summary_pending: false,
                         summary: Some("summary".to_string()),
                         message: Some("full compacted prompt".to_string()),
                         decode_error: Some("decoder failed".to_string()),

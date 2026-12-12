@@ -71,7 +71,9 @@ pub(crate) struct OlderHistoryPageContents {
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedOlderHistoryPage {
     pagination: ThreadHistoryPagination,
-    contents: OlderHistoryPageContents,
+    pub(crate) contents: OlderHistoryPageContents,
+    /// Local event-buffer watermark captured before the request was sent.
+    pub(crate) compaction_summary_evictions: u64,
 }
 
 impl AppServerSession {
@@ -225,6 +227,7 @@ impl OlderHistoryPageLoad {
         super::mark_loaded_interruptions(&mut turns, self.pagination.next_item_cursor.as_deref());
         Ok(LoadedOlderHistoryPage {
             pagination: self.pagination,
+            compaction_summary_evictions: 0,
             contents: OlderHistoryPageContents {
                 turns,
                 items,

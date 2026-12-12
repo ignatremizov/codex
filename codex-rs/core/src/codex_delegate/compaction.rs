@@ -17,6 +17,10 @@ use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolPolicy;
 use codex_history::HistoryInitialization;
 use codex_history::InitialHistory;
+use codex_login::AuthOwner;
+use codex_otel::auth_storage::AuthStorageOriginator;
+use codex_protocol::protocol::CodexErrorInfo;
+use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
@@ -30,8 +34,43 @@ use futures::FutureExt;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// Only this delegate suppresses automatic compaction of the checkpoint it is decoding.
-pub(crate) struct CompactionDecoder;
+/// The isolated display helper suppresses automatic compaction and pins its request owner.
+#[derive(Debug)]
+pub(crate) struct CompactionDecoder {
+    pub(crate) auth_owner: Option<AuthOwner>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct DecoderRejected {
+    info: Option<CodexErrorInfo>,
+    pub(crate) message: &'static str,
+}
+
+impl DecoderRejected {
+    pub(crate) fn allows_model_fallback(&self) -> bool {
+        matches!(
+            self.info,
+            Some(CodexErrorInfo::ModelNotFound | CodexErrorInfo::ContextWindowExceeded)
+        )
+    }
+}
+
+impl From<ErrorEvent> for DecoderRejected {
+    fn from(error: ErrorEvent) -> Self {
+        let message = match error.codex_error_info {
+            Some(CodexErrorInfo::ModelNotFound) => "summary model is unavailable",
+            Some(CodexErrorInfo::ContextWindowExceeded) => {
+                "summary input exceeds the context window"
+            }
+            _ => "summary request was not accepted",
+        };
+        Self {
+            info: error.codex_error_info,
+            message,
+        }
+    }
+}
 
 /// A lost owner cannot prove that its helper actor terminated; callers must not retry.
 #[derive(Debug, thiserror::Error)]
@@ -43,22 +82,25 @@ pub(crate) struct DecoderRequest {
     pub(crate) parent: Arc<Session>,
     pub(crate) turn: Arc<TurnContext>,
     pub(crate) history: InitialHistory,
+    pub(crate) auth_owner: Option<AuthOwner>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) deadline: Instant,
 }
 
-pub(crate) async fn run(request: DecoderRequest) -> anyhow::Result<String> {
+/// Returns `None` when the actor finishes successfully without display text.
+pub(crate) async fn run(request: DecoderRequest) -> anyhow::Result<Option<String>> {
     run_with_startup(request, Arc::new(SessionStartup::default())).await
 }
 
 async fn run_with_startup(
     request: DecoderRequest,
     startup: Arc<SessionStartup>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Option<String>> {
     let cancellation = request.cancellation.child_token();
     // Dropping the caller cannot abandon partially acquired session resources.
     let _caller_guard = cancellation.clone().drop_guard();
-    let worker = tokio::spawn(async move {
+    let originator = AuthStorageOriginator::from_client_name(&request.turn.originator);
+    let worker = tokio::spawn(originator.scope(async move {
         let result = {
             let attempt =
                 std::panic::AssertUnwindSafe(decode(&request, Arc::clone(&startup))).catch_unwind();
@@ -80,26 +122,25 @@ async fn run_with_startup(
             io.session_loop_termination.clone().await;
         }
         result
-    });
+    }));
     worker.await.map_err(DecoderWorkerLost)?
 }
 
 fn decode(
     request: &DecoderRequest,
     startup: Arc<SessionStartup>,
-) -> futures::future::BoxFuture<'_, anyhow::Result<String>> {
+) -> futures::future::BoxFuture<'_, anyhow::Result<Option<String>>> {
     // Erase the future at the recursive session-spawn boundary.
     Box::pin(async move {
         let parent = &request.parent;
         let turn = &request.turn;
         // Keep admission and partially acquired resources visible to the root's shutdown owner.
         startup.hold_membership(parent.services.local_agent_runtime.admit_start()?);
-        let mut config = request.config.clone();
-        config.model_provider.supports_websockets &=
-            parent.services.model_client.responses_websocket_enabled();
         let mut thread_extension_init = ExtensionDataInit::default();
         thread_extension_init.insert(SessionIsolation::Isolated);
-        thread_extension_init.insert(CompactionDecoder);
+        thread_extension_init.insert(CompactionDecoder {
+            auth_owner: request.auth_owner.clone(),
+        });
         thread_extension_init.insert(ToolPolicy {
             allowed_tools: Some(Vec::new()),
             ..Default::default()
@@ -111,7 +152,7 @@ fn decode(
             child_service_tier: None,
             attached_thread: false,
             startup: Some(startup),
-            config,
+            config: request.config.clone(),
             request_country: turn.request_country().clone(),
             prompt_cache_key: parent.services.model_client.prompt_cache_key_policy(),
             allow_provider_model_fallback: false,
@@ -173,6 +214,7 @@ fn decode(
                 TurnInputRequest::user_input(Vec::new()).on_start(TurnStartOptions {
                     parent_turn_id: Some(turn.sub_id.clone()),
                     root_turn_id: turn.turn_metadata_state.root_turn_id(),
+                    cyber_access_program: turn.cyber_access_program,
                     ..Default::default()
                 }),
                 TurnInputMode::StartIfIdle,
@@ -185,17 +227,15 @@ fn decode(
             match io.next_event().await?.msg {
                 EventMsg::TurnComplete(completed) => {
                     if let Some(error) = completed.error {
-                        anyhow::bail!("{}", error.message);
+                        return Err(DecoderRejected::from(error).into());
                     }
-                    return completed
-                        .last_agent_message
-                        .ok_or_else(|| anyhow::anyhow!("decoder returned no text"));
+                    return Ok(completed.last_agent_message);
                 }
                 EventMsg::TurnAborted(aborted) => {
                     anyhow::bail!("decoder turn was aborted: {:?}", aborted.reason);
                 }
                 EventMsg::Error(error) if error.affects_turn_status() => {
-                    anyhow::bail!("{}", error.message);
+                    return Err(DecoderRejected::from(error).into());
                 }
                 // Lifecycle/streaming events remain private to the decoder.
                 _ => {}

@@ -9792,11 +9792,11 @@
       "description": "Experimental / do not use. Realtime websocket session selection. `version` controls v1/v2 and `type` controls conversational/transcription."
     },
     "remote_compaction_handoff_fallback_model": {
-      "description": "Fallback model used when remote compaction handoff decoding fails.",
+      "description": "Fallback model for eligible display-summary failures during remote compaction.",
       "type": "string"
     },
     "remote_compaction_handoff_model": {
-      "description": "Model override used to decode remote compaction handoff text for display.",
+      "description": "Model used to summarize the conversation for display alongside remote compaction.",
       "type": "string"
     },
     "responses": {

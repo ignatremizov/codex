@@ -149,6 +149,7 @@ fn persisted_event_msg(
         }
         EventMsg::ItemCompleted(event) => persisted_item_completed_event(ev, event, history_mode),
         EventMsg::TokenCount(_)
+        | EventMsg::ContextCompactionSummaryUpdated(_)
         | EventMsg::ThreadGoalUpdated(_)
         | EventMsg::ThreadRolledBack(_)
         | EventMsg::TurnAborted(_)

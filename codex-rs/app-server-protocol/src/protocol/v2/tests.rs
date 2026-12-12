@@ -80,6 +80,7 @@ fn historical_compaction_defaults_missing_inventory() {
         item,
         ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
             id: "old-item".into(),
+            summary_pending: false,
             summary: Some("summary".into()),
             message: None,
             decode_error: None,
@@ -91,6 +92,7 @@ fn historical_compaction_defaults_missing_inventory() {
         json!({
             "type": "contextCompaction",
             "id": "old-item",
+            "summaryPending": false,
             "summary": "summary",
             "message": null,
             "decodeError": null,
@@ -659,6 +661,7 @@ fn thread_items_list_round_trips() {
                 item: ThreadItem {
                     payload: ThreadItemPayload::ContextCompaction {
                         id: "item_1".to_string(),
+                        summary_pending: false,
                         summary: Some("compact summary".to_string()),
                         message: Some("full compacted prompt".to_string()),
                         decode_error: None,
@@ -681,6 +684,7 @@ fn thread_items_list_round_trips() {
                     "turnId": "turn_456",
                     "item": {
                         "type": "contextCompaction", "id": "item_1",
+                        "summaryPending": false,
                         "summary": "compact summary", "message": "full compacted prompt",
                         "startedAtMs": started_at_ms, "completedAtMs": completed_at_ms,
                         "decodeError": null,

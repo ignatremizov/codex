@@ -59,10 +59,11 @@ impl Session {
             trace,
             compacted_prefix_len,
             observation_artifacts,
+            activity_cutoff,
         ) = {
             let mut state = self.state.lock().await;
             let mut audio_prefix_len = None;
-            let (replacement, advance_window, trace) = match installation {
+            let (replacement, advance_window, trace, activity_cutoff) = match installation {
                 CompactedHistoryInstallation::AudioBudget {
                     snapshot,
                     compacted_prefix_len,
@@ -94,9 +95,10 @@ impl Session {
                         },
                         true,
                         None,
+                        None,
                     )
                 }
-                CompactedHistoryInstallation::Complete(metadata, trace) => {
+                CompactedHistoryInstallation::Complete(metadata, trace, activity_cutoff) => {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
                         world_state_baseline.retain_input_context(previous);
@@ -118,9 +120,10 @@ impl Session {
                         },
                         false,
                         trace,
+                        activity_cutoff,
                     )
                 }
-                CompactedHistoryInstallation::Prefix(prefix) => {
+                CompactedHistoryInstallation::Prefix(prefix, activity_cutoff) => {
                     let Some(replacement) = prefix.assemble_replacement(
                         &state,
                         items,
@@ -129,7 +132,7 @@ impl Session {
                     ) else {
                         return Ok(None);
                     };
-                    (replacement, true, None)
+                    (replacement, true, None, activity_cutoff)
                 }
             };
             let CompactedHistoryReplacement {
@@ -479,6 +482,7 @@ impl Session {
                 trace,
                 prefix_len,
                 observation_artifacts,
+                activity_cutoff,
             )
         };
         if let Some((turn_context, item)) = started_item {
@@ -494,6 +498,7 @@ impl Session {
             thread_settings::applied_event(self).await,
         ));
         rollout_items.extend(observation_artifacts);
+        let activity = self.compaction_activity.clone();
         let receiver = self.dispatch_history_publication(
             permit,
             rollout_items,
@@ -535,6 +540,12 @@ impl Session {
                 state
                     .history
                     .set_compacted_prefix_len(Some(compacted_prefix_len));
+                if let Some(activity) = activity
+                    && let Some(cutoff) = activity_cutoff
+                {
+                    // This is the accepted request's frozen prefix, not its retained live suffix.
+                    activity.retire_through(cutoff);
+                }
                 state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
                 state.history.clone().into_shared_annotated_items()
             },

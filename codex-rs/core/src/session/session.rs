@@ -103,6 +103,7 @@ pub(crate) struct Session {
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
     pub(super) history_publication: super::durable_context::HistoryPublication,
+    pub(super) compaction_activity: Option<Arc<super::compaction_activity::CompactionActivity>>,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
     /// Serializes rebuild/apply cycles for the running proxy; each cycle
     /// rebuilds from the current SessionState while holding this lock.
@@ -2383,6 +2384,9 @@ impl Session {
                 state: Arc::new(Mutex::new(state)),
                 thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
                 history_publication: Default::default(),
+                compaction_activity: crate::compact_handoff_summary::should_decode_remote_compaction_handoff(
+                    &config,
+                ).then(Arc::default),
                 code_mode_message_tasks: CodeModeMessageTasks::default(),
                 managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
                 features: config.features.clone(),

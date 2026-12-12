@@ -1,7 +1,9 @@
 use codex_app_server_protocol::InterAgentMessageSource;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_protocol::ResponseItemId;
+use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::models::AgentMessageInputContent;
+use codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent;
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -87,6 +89,145 @@ fn item_params(thread_id: ThreadId) -> ListItemsParams {
         after_updated_at_ordinal: None,
         before_updated_at_ordinal: None,
     }
+}
+
+#[tokio::test]
+async fn late_compaction_display_updates_parent_in_place_without_crossing_fork_cutoff()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = populated_projection().await;
+    let parent = fixture.thread_id;
+    let store = &fixture.store;
+    let item = ContextCompactionItem {
+        id: "compaction".into(),
+        summary_pending: true,
+        summary: None,
+        message: None,
+        decode_error: None,
+        available_skills: vec!["installed-skill".into()],
+    };
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: parent,
+            items: vec![
+                turn_started("compact-turn"),
+                completed_item(
+                    parent,
+                    "compact-turn",
+                    TurnItem::ContextCompaction(item.clone()),
+                ),
+                turn_completed("compact-turn"),
+            ],
+        })
+        .await?;
+    store.flush_thread(parent).await?;
+    let mut params = item_params(parent);
+    params.turn_id = Some("compact-turn".into());
+    params.item_ids = Some(vec![item.id.clone()]);
+    let original = store.list_items(params.clone()).await?.items;
+    assert_eq!(original.len(), 1);
+    let base = prepare_paginated_fork(store, parent, ForkBoundary::Latest)
+        .await
+        .history_base
+        .expect("captured parent boundary");
+    let child = ThreadId::new();
+    create_indexed_paginated_thread(store, child, Some(base)).await;
+    let inherited = store
+        .list_items(ListItemsParams {
+            thread_id: child,
+            ..params.clone()
+        })
+        .await?
+        .items;
+    assert_eq!(inherited.len(), 1);
+
+    let update = ContextCompactionSummaryUpdatedEvent {
+        turn_id: "compact-turn".into(),
+        item: ContextCompactionItem {
+            summary_pending: false,
+            message: Some("Decoded handoff".into()),
+            ..item
+        },
+        // A display update cannot rewrite the lifecycle timestamp.
+        started_at_ms: Some(50),
+        completed_at_ms: 60,
+    };
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: parent,
+            items: vec![
+                turn_started("newer-turn"),
+                RolloutItem::EventMsg(EventMsg::ContextCompactionSummaryUpdated(
+                    ContextCompactionSummaryUpdatedEvent {
+                        turn_id: "missing-turn".into(),
+                        ..update.clone()
+                    },
+                )),
+                RolloutItem::EventMsg(EventMsg::ContextCompactionSummaryUpdated(update)),
+                turn_completed("newer-turn"),
+            ],
+        })
+        .await?;
+    store.shutdown_thread(parent).await?;
+
+    let updated = store.list_items(params.clone()).await?.items;
+    assert_eq!(updated.len(), 1);
+    let payload: ThreadItemPayload = serde_json::from_slice(&updated[0].item_json)?;
+    assert_eq!(
+        payload,
+        ThreadItemPayload::ContextCompaction {
+            id: "compaction".into(),
+            summary_pending: false,
+            summary: None,
+            message: Some("Decoded handoff".into()),
+            decode_error: None,
+            available_skills: vec!["installed-skill".into()],
+        }
+    );
+    assert!(updated[0].updated_at_ordinal > original[0].updated_at_ordinal);
+    assert_eq!(
+        (
+            &updated[0].turn_id,
+            &updated[0].item_id,
+            updated[0].created_at_ms,
+            updated[0].started_at_ms,
+            updated[0].completed_at_ms,
+        ),
+        (
+            &original[0].turn_id,
+            &original[0].item_id,
+            original[0].created_at_ms,
+            original[0].started_at_ms,
+            original[0].completed_at_ms,
+        )
+    );
+    let inherited_after_update = store
+        .list_items(ListItemsParams {
+            thread_id: child,
+            ..params
+        })
+        .await?
+        .items;
+    let inherited_payload: ThreadItemPayload =
+        serde_json::from_slice(&inherited_after_update[0].item_json)?;
+    assert_eq!(
+        inherited_payload,
+        ThreadItemPayload::ContextCompaction {
+            id: "compaction".into(),
+            summary_pending: false,
+            summary: None,
+            message: None,
+            decode_error: None,
+            available_skills: vec!["installed-skill".into()],
+        }
+    );
+    assert_eq!(
+        inherited_after_update[0].updated_at_ordinal,
+        inherited[0].updated_at_ordinal
+    );
+    assert_eq!(inherited_after_update.len(), 1);
+    let before: ThreadItemPayload = serde_json::from_slice(&inherited[0].item_json)?;
+    assert_eq!(before, inherited_payload);
+    Ok(())
 }
 
 #[tokio::test]

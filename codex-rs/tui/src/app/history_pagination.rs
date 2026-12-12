@@ -55,9 +55,9 @@ impl App {
         tokio::spawn(async move {
             // Only metadata is needed to associate the bounded item page with its turns.
             // Never retain this store guard while waiting for server responses.
-            let turns = {
+            let (turns, compaction_summary_evictions) = {
                 let store = store.lock().await;
-                store
+                let turns = store
                     .turns
                     .iter()
                     .map(|turn| Turn {
@@ -72,9 +72,17 @@ impl App {
                         completed_at: turn.completed_at,
                         duration_ms: turn.duration_ms,
                     })
-                    .collect()
+                    .collect();
+                (turns, store.compaction_summary_evictions)
             };
-            let result = load.fetch(turns).await.map_err(|err| err.to_string());
+            let result = load
+                .fetch(turns)
+                .await
+                .map(|mut page| {
+                    page.compaction_summary_evictions = compaction_summary_evictions;
+                    page
+                })
+                .map_err(|err| err.to_string());
             app_event_tx.send(AppEvent::OlderThreadHistoryLoaded {
                 key,
                 request,
@@ -146,7 +154,7 @@ impl App {
             app_server.cancel_older_history_page(thread_id, request);
             return Ok(());
         }
-        let page = result.map_err(|err| color_eyre::eyre::eyre!(err))?;
+        let mut page = result.map_err(|err| color_eyre::eyre::eyre!(err))?;
         let Some(store) = self
             .threads
             .thread_event_channels
@@ -157,9 +165,26 @@ impl App {
             return Ok(());
         };
         let mut locked_store = store.lock().await;
+        // A page loaded before a summary landed can arrive after the live update.
+        // Reconcile it before committing its data to either cached turns or retained cells.
+        let has_pending_summary = super::compaction_summary::reconcile_history_page(
+            &locked_store.buffer,
+            &mut page.contents.turns,
+            &mut page.contents.items,
+        );
+        if has_pending_summary
+            && page.compaction_summary_evictions != locked_store.compaction_summary_evictions
+        {
+            // A deferred response can outlive the particular notification it needs. Retry its
+            // cursor against persisted history rather than installing an irreversibly stale row.
+            drop(locked_store);
+            app_server.cancel_older_history_page(thread_id, request);
+            self.request_older_history_page(app_server, thread_id);
+            return Ok(());
+        }
         let Some(OlderHistoryPageContents {
             turns,
-            items,
+            mut items,
             snapshotted_turn_ids,
         }) = app_server.apply_older_history_page(thread_id, request, page)
         else {
@@ -171,7 +196,6 @@ impl App {
             .and_then(|session| session.cwd.to_abs_path().ok())
             .unwrap_or_else(|| self.config.cwd.clone());
         let inserted = reconcile_older_turns(&mut locked_store.turns, turns, &snapshotted_turn_ids);
-        let mut items = items;
         items.retain(|(turn_id, item)| {
             inserted
                 .get(turn_id)
@@ -306,7 +330,7 @@ impl App {
         };
         let agent_preview_line_limits = (&self.local_settings.tui).into();
         let project = |items: &[(String, ThreadItemPayload)], config: &Config| {
-            let cells = thread_items_to_transcript_cells_with_preview_line_limits(
+            let mut cells = thread_items_to_transcript_cells_with_preview_line_limits(
                 Some(thread_id),
                 cwd,
                 items.iter().map(|(_, item)| item.clone()),
@@ -321,6 +345,7 @@ impl App {
                     .iter()
                     .map(|(turn_id, item)| (Some(turn_id.as_str()), item)),
             );
+            super::compaction_summary::bind_page_cells(&mut cells, items);
             cells
         };
         for (range, turn_end) in completion::group_turn_items(&items, turns) {

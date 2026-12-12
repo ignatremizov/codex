@@ -263,6 +263,15 @@ async fn apply(sess: &Arc<Session>, target: Target) -> CodexResult<ThreadRolledB
             "rollback requires canonical reload: {error}"
         )));
     }
+    // Text captured before a rollback cannot be attached after it. The canonical
+    // writer permit orders this invalidation with any in-flight summary publication.
+    {
+        let mut state = sess.state.lock().await;
+        std::mem::take(&mut state.async_compaction.presentation.history_epoch).cancel();
+        if let Some(activity) = &sess.compaction_activity {
+            activity.clear();
+        }
+    }
     let applied = match sess
         .install_rollout_reconstruction_with_permit(&turn_context, prepared, Vec::new(), permit)
         .await

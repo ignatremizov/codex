@@ -259,6 +259,9 @@ impl ThreadView {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
+            AppEvent::UpdateCompactionSummary(update) => {
+                self.update_compaction_summary(&mut output, update);
+            }
             AppEvent::SubmitUserMailbox(submission) => {
                 self.chat_widget.finish_mailbox_submission(
                     submission,

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::is_sub_agent_completion_context_response_item_id;
 
 use crate::ResponseItemEnvelope;
@@ -120,10 +122,27 @@ fn exact_rollback_removed_items_impl(
     // the user turn whose raw range happens to contain them. Once accepted and durably appended,
     // later exact rollback must not erase them. Preserve inter-agent delivery metadata immediately
     // preceding a committed response item as part of the same durable pair.
+    // A compaction display update belongs to its original item, not the turn
+    // during which the decoder happened to return.
+    let mut pending_compactions = HashSet::new();
     let tasks = context_proofs
         .is_none()
         .then(|| crate::committed_user_agent_task_contexts(items));
     for index in 0..items.len() {
+        match items[index].event_msg() {
+            Some(EventMsg::ItemCompleted(ItemCompletedEvent {
+                turn_id,
+                item: TurnItem::ContextCompaction(item),
+                ..
+            })) if !removed[index] && item.summary_pending => {
+                pending_compactions.insert((turn_id, &item.id));
+            }
+            Some(EventMsg::ContextCompactionSummaryUpdated(event)) => {
+                removed[index] = event.item.summary_pending
+                    || !pending_compactions.remove(&(&event.turn_id, &event.item.id));
+            }
+            _ => {}
+        }
         let retained_artifact = match (&items[index], context_proofs) {
             (RolloutItem::ResponseItem(item), Some(proofs)) => {
                 item.id().and_then(|id| proofs.get(id)) == Some(item)

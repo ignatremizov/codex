@@ -474,17 +474,19 @@ compaction only; remote V2 compaction has its own server-side behavior.
 
 ## Remote compaction handoff
 
-Remote compaction installs its authoritative replacement history before an isolated helper decodes the handoff for display. The decoded text is presentation metadata: it does not replace the installed history, change the main agent's instructions, or become its next input. A decoder failure does not undo successful compaction.
+Remote compaction captures one conversation boundary. The provider creates the checkpoint used for subsequent turns and resume. In parallel, Codex asks an isolated helper to summarize user messages, public assistant answers, and recent tool and agent activity at that boundary. The helper uses a model request, so generating the display summary can consume additional tokens.
 
-While the helper runs, the live compaction indicator changes to `Decoding` without restarting its timer or adding a transcript entry. A failed decode is recorded on the completed compaction and remains visible on replay, including when `tui.show_compact_summary` hides the compacted content. Cancellation or an intentionally skipped decoder is not reported as a decode failure.
+The helper can see short excerpts from eligible commands and their output, file-change paths, MCP results and agent updates. The activity excerpts have a combined 12 KiB limit across up to 64 entries. Commands marked for presentation only, private agent context and raw media stay out of the helper request. On resume, activity coverage depends on the records retained in the saved thread.
 
-Set the top-level `remote_compaction_handoff_model` to choose the decoder model, for example `remote_compaction_handoff_model = "gpt-5.6-luna"`. Explicit model slugs are used even when absent from the discovery catalog, so other provider-supported models can be tried without changing code. When unset or blank, the decoder uses the current turn's model. Set `remote_compaction_handoff_fallback_model` to choose a fallback after a decoder failure; this setting does not select the primary decoder. Its default is `gpt-5.6-luna` when available and different from the primary model. Setting both options to the same model disables fallback.
+The thread can continue as soon as the provider checkpoint is installed. While the summary is pending, the original compaction entry shows an indicator. Its text or failure appears on that entry even if another turn has since completed. The rollout records the update with the original turn and item IDs so the transcript can display it at the compaction on replay.
 
-Each attempt has its own 15-minute startup and inference deadline. Cleanup can take longer: fallback does not begin until the previous helper's session actor has terminated. Cancellation does not start a fallback. The helper prefers low reasoning when supported, disables reasoning summaries, and has no tool, extension, or environment access. These are decoder settings, not changes to the main agent's model or reasoning policy.
+Set the top-level `remote_compaction_handoff_model` to choose the display-summary model. When unset or blank, it uses the current turn's model. Explicit model slugs can be used before they appear in the discovery catalog. `remote_compaction_handoff_fallback_model` selects a second model for eligible failures such as empty output. Its default is `gpt-5.6-luna` when available and different from the primary model. Setting both options to the same model disables fallback.
 
-Completed compaction records also expose the skill names in the latest model-visible inventory in the installed history. This is descriptive metadata, not a new skill activation or discovery mechanism. Older records without the inventory decode as an empty list. `tui.show_compact_summary` controls presentation of the decoded text as it does local compacted output.
+Each helper attempt has a 15-minute startup and inference deadline. Fallback waits for the previous helper to terminate. The helper prefers low reasoning when supported and runs with tools, extensions, and environment access disabled.
 
-Remote V2 rollout checkpoints retain the service's reported output-token count as optional `compaction_summary_tokens` metadata. This is the compaction response's usage, not the display decoder's usage or an estimate of the visible text. Older checkpoints, local compaction, and responses without usage leave it absent; it does not affect model context.
+Completed compaction records also include the skill names in the latest model-visible inventory in the installed history. Older records without an inventory display an empty list. `tui.show_compact_summary` controls whether the TUI displays the summary text.
+
+Remote V2 rollout checkpoints store the provider's checkpoint output-token count in `compaction_summary_tokens` when the service reports it. The display helper accounts for its own request separately. Older checkpoints and local compaction can omit this field.
 
 ## Command output previews
 

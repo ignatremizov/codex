@@ -149,7 +149,6 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
 use codex_protocol::permissions::NetworkSandboxPolicy;
-use codex_protocol::protocol::ContextCompactionStatusEvent;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::HasLegacyEvent;
 use codex_protocol::protocol::HistoryPosition;
@@ -264,6 +263,8 @@ pub(crate) use close_response::CompletionContextState;
 pub(crate) mod command_approval;
 mod command_approval_proposal;
 mod compacted_media_repair;
+pub(crate) mod compaction_activity;
+pub(crate) mod compaction_presentation;
 mod compaction_replacement;
 mod config_refresh;
 pub(crate) mod context_window;
@@ -610,13 +611,17 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     Complete(
         CompactedHistoryMetadata,
         Option<(&'a CompactionTraceContext, &'a ContextManager)>,
+        Option<compaction_activity::ActivityCutoff>,
     ),
-    Prefix(PrefixCompactionInstallation<'a>),
+    Prefix(
+        PrefixCompactionInstallation<'a>,
+        Option<compaction_activity::ActivityCutoff>,
+    ),
 }
 
 impl From<CompactedHistoryMetadata> for CompactedHistoryInstallation<'_> {
     fn from(metadata: CompactedHistoryMetadata) -> Self {
-        Self::Complete(metadata, None)
+        Self::Complete(metadata, /*trace*/ None, /*activity_cutoff*/ None)
     }
 }
 
@@ -2088,6 +2093,19 @@ impl Session {
                 is_paginated_history,
             )
         };
+        if let Some(activity) = &self.compaction_activity {
+            // Inherited model context may not be part of this child's public transcript.
+            let restrict_to_thread = (is_subagent
+                || matches!(
+                    &self.fork_persistence,
+                    ForkPersistence::Referenced {
+                        inherited_history_visibility: InheritedHistoryVisibility::ModelContextOnly,
+                        ..
+                    }
+                ))
+            .then_some(self.thread_id);
+            activity.restore(conversation_history.get_rollout_items(), restrict_to_thread);
+        }
         let has_prior_user_turns = initial_history_has_prior_user_turns(&conversation_history);
         {
             let mut state = self.state.lock().await;
@@ -3401,6 +3419,9 @@ impl Session {
         self.prepare_raw_sub_agent_terminal_presentation(&event);
         self.publish_agent_status_from_event(&event);
         let shutdown_complete = matches!(&event.msg, EventMsg::ShutdownComplete);
+        if let Some(activity) = &self.compaction_activity {
+            activity.record(&event.id, &event.msg);
+        }
         if let Err(e) = self.tx_event.send(event).await {
             debug!("dropping event because channel is closed: {e}");
         } else if shutdown_complete {
@@ -3432,23 +3453,6 @@ impl Session {
             item,
             started_at_ms,
         }
-    }
-
-    /// Emits live compaction progress without persisting it for replay.
-    pub(crate) async fn emit_transient_context_compaction_status(
-        &self,
-        turn_context: &TurnContext,
-        item_id: String,
-        message: String,
-    ) {
-        self.deliver_event_raw(Event {
-            id: turn_context.sub_id.clone(),
-            msg: EventMsg::ContextCompactionStatus(ContextCompactionStatusEvent {
-                item_id,
-                message,
-            }),
-        })
-        .await;
     }
 
     pub(crate) async fn emit_turn_item_completed(
@@ -5844,6 +5848,7 @@ impl Session {
                         reviewer_compaction_hash: None,
                     },
                     Some((trace, &history)),
+                    /*activity_cutoff*/ None,
                 ),
             )
             .await?;

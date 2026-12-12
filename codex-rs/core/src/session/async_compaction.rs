@@ -37,6 +37,7 @@ pub(crate) struct AsyncCompactionState {
     result: Option<oneshot::Receiver<Box<BackgroundCompactionCandidate>>>,
     tasks: TaskTracker,
     shutdown_cancellation: CancellationToken,
+    pub(super) presentation: super::compaction_presentation::CompactionPresentationState,
 }
 
 pub(super) fn enabled(sess: &Session, turn_context: &TurnContext) -> bool {
@@ -108,7 +109,7 @@ pub(super) async fn maybe_start(
         let prepared_input = capture_background_input(
             sess,
             step_context,
-            state.history.clone(),
+            sess.capture_compaction_history_from_state(&state.history),
             base_instructions,
             turn_state,
             auth_owner,
@@ -210,16 +211,19 @@ pub(crate) async fn shutdown_cancellation(sess: &Session) -> CancellationToken {
 }
 
 pub(super) async fn shutdown(sess: &Session) {
-    let tasks = {
+    let (tasks, presentation_tasks) = {
         let mut state = sess.state.lock().await;
         let async_compaction = &mut state.async_compaction;
         async_compaction.result = None;
         async_compaction.tasks.close();
         async_compaction.shutdown_cancellation.cancel();
-        async_compaction.tasks.clone()
+        let presentation = &async_compaction.presentation;
+        presentation.tasks.close();
+        presentation.history_epoch.cancel();
+        (async_compaction.tasks.clone(), presentation.tasks.clone())
     };
     // Drain completed usage charging before shutdown finishes.
-    tasks.wait().await;
+    tokio::join!(tasks.wait(), presentation_tasks.wait());
 }
 
 /// Test barrier: callers must gate foreground work so it cannot launch another attempt.

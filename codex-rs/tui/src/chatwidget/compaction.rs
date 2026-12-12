@@ -14,15 +14,20 @@ pub(super) struct ActiveCompaction {
     pub(super) status_message: Option<String>,
 }
 
+pub(super) struct CompactionDisplay {
+    pub(super) summary: Option<String>,
+    pub(super) message: Option<String>,
+    pub(super) decode_error: Option<String>,
+    pub(super) summary_pending: bool,
+}
+
 impl ChatWidget {
     pub(super) fn on_context_compaction_completed(
         &mut self,
         id: &str,
         turn_id: &str,
         from_replay: bool,
-        summary: Option<String>,
-        message: Option<String>,
-        decode_error: Option<String>,
+        display: CompactionDisplay,
     ) {
         let mut header = "Context compacted".to_string();
         if let Some(active) = self.status_state.compaction.as_ref()
@@ -37,13 +42,25 @@ impl ChatWidget {
             }
             self.clear_context_compaction();
         }
-        self.add_to_history(history_cell::new_compaction(
+        let mut cell = history_cell::new_compaction(
             header,
-            summary,
-            message,
-            decode_error,
+            display.summary,
+            display.message,
+            display.decode_error,
             self.local_settings.tui.show_compact_summary,
-        ));
+        );
+        if display.summary_pending {
+            // A saved pending row can outlive its summarizer after a crash. It can still receive
+            // a live correction from a surviving session, but cannot promise work on replay.
+            cell = cell.with_pending_summary(
+                history_cell::CompactionSummaryKey {
+                    turn_id: Some(turn_id.to_string()),
+                    item_id: id.to_string(),
+                },
+                !from_replay,
+            );
+        }
+        self.add_to_history(cell);
         self.request_redraw();
     }
 

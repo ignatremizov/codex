@@ -175,13 +175,15 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
                     let compact_requests = Arc::clone(&compact_requests);
                     let checkpoint = checkpoint.clone();
                     async move {
-                        let events = if request["client_metadata"]["x-openai-subagent"] == "compact" {
+                        let events = if request["client_metadata"]["x-openai-subagent"] == "compact"
+                        {
                             // Keep presentation decoding out of parent/reviewer request accounting.
-                            assert!(request.get("tools").is_none() || request["tools"] == json!([]));
-                            assert_eq!(
-                                request["input"][0]["content"][0]["text"],
-                                "Repeat the compacted handoff content verbatim. Do not summarize, explain, or add any text."
+                            assert!(
+                                request.get("tools").is_none() || request["tools"] == json!([])
                             );
+                            assert!(request["input"].as_array().is_some_and(|items| {
+                                items.iter().all(|item| item["type"] != "compaction")
+                            }));
                             vec![
                                 responses::ev_assistant_message("decoded-handoff", SUMMARY),
                                 responses::ev_completed("decoded-handoff"),

@@ -766,6 +766,9 @@ pub struct McpToolCallError {
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct ContextCompactionItem {
     pub id: String,
+    /// The checkpoint is installed; its display summary has not arrived yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub summary: Option<String>,
@@ -788,6 +791,7 @@ impl ContextCompactionItem {
     pub fn new() -> Self {
         Self {
             id: new_item_id(),
+            summary_pending: false,
             summary: None,
             message: None,
             decode_error: None,

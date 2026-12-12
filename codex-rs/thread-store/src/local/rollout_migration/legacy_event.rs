@@ -262,6 +262,7 @@ pub(super) fn completed_item(
         EventMsg::ContextCompacted(event) => Some((
             TurnItem::ContextCompaction(ContextCompactionItem {
                 id: next_item_id()?,
+                summary_pending: false,
                 summary: event.summary.clone(),
                 message: event.message.clone(),
                 decode_error: event.decode_error.clone(),

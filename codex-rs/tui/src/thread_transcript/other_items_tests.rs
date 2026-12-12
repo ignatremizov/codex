@@ -37,6 +37,7 @@ async fn cold_compaction_projection_respects_preference_and_preserves_detail() -
         message: Some("Prompt line 1\n\nPrompt line 2".into()),
         available_skills: vec!["test-tui".into()],
         decode_error: None,
+        summary_pending: false,
     };
     let mut rendered = Vec::new();
     // No config follows the effective default; explicit opt-out hides all details.
@@ -83,6 +84,7 @@ fn cold_compaction_decode_error_is_visible_with_content_hidden() {
                 message: Some("full prompt".into()),
                 available_skills: vec!["test-tui".into()],
                 decode_error: Some("Decoder unavailable.".into()),
+                summary_pending: false,
             },
             &cwd,
             show_compact_summary,
@@ -309,6 +311,7 @@ fn tool_and_notice_projection_uses_normal_transcript_presentation() {
             message: None,
             available_skills: Vec::new(),
             decode_error: None,
+            summary_pending: false,
         },
     ];
     let rendered = items

@@ -149,7 +149,7 @@ fn legacy_communication_without_start_is_materialized() {
                 completed_at: None,
                 duration_ms: None,
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -220,7 +220,7 @@ fn unknown_turn_change_set_contains_metadata_and_item() {
                 completed_at: None,
                 duration_ms: None,
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
     assert_eq!(

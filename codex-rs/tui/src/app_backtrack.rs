@@ -1032,6 +1032,7 @@ mod tests {
                     message: None,
                     decode_error: None,
                     available_skills: Vec::new(),
+                    summary_pending: false,
                 }));
         }
         let mut expected = turns[..3].to_vec();

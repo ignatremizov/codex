@@ -52,6 +52,12 @@ impl ThreadEventStore {
         if notification_bytes > MAX_BUFFERED_NOTIFICATION_BYTES {
             // Dropping one oversized payload must not evict the useful replay window.
             // A skipped completed item can no longer certify cached prompt-edit history.
+            if matches!(
+                notification.as_ref(),
+                ServerNotification::ContextCompactionSummaryUpdated(_)
+            ) {
+                self.compaction_summary_evictions += 1;
+            }
             self.buffer_truncated = true;
             self.turn_history_complete = false;
             return;
@@ -144,6 +150,12 @@ impl ThreadEventStore {
             match removed {
                 ThreadBufferedEvent::Notification(notification) => {
                     self.buffer_truncated = true;
+                    if matches!(
+                        notification.as_ref(),
+                        ServerNotification::ContextCompactionSummaryUpdated(_)
+                    ) {
+                        self.compaction_summary_evictions += 1;
+                    }
                     self.buffered_notification_bytes = self
                         .buffered_notification_bytes
                         .saturating_sub(replay_payload_bytes(notification.as_ref()));

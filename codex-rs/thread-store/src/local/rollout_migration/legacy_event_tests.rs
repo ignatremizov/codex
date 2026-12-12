@@ -31,6 +31,7 @@ fn context_compaction_preserves_visible_summary_and_message() {
         (
             TurnItem::ContextCompaction(ContextCompactionItem {
                 id: "item-1".to_string(),
+                summary_pending: false,
                 summary: Some("compact summary".to_string()),
                 message: Some("complete compacted prompt".to_string()),
                 decode_error: Some("decoder failed".to_string()),
@@ -52,6 +53,7 @@ fn historical_compaction_without_presentation_fields_remains_readable() {
         (
             TurnItem::ContextCompaction(ContextCompactionItem {
                 id: "item-1".to_string(),
+                summary_pending: false,
                 summary: None,
                 message: None,
                 decode_error: None,

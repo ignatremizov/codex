@@ -1901,6 +1901,8 @@ pub enum EventMsg {
     // Keep fork-only events after upstream variants for legacy numeric rollout tags.
     /// Transient progress update for a context compaction item.
     ContextCompactionStatus(ContextCompactionStatusEvent),
+    /// Display-only result for an already completed context compaction item.
+    ContextCompactionSummaryUpdated(ContextCompactionSummaryUpdatedEvent),
 }
 
 impl EventMsg {
@@ -2625,6 +2627,14 @@ pub struct ContextCompactedEvent {
 pub struct ContextCompactionStatusEvent {
     pub item_id: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
+pub struct ContextCompactionSummaryUpdatedEvent {
+    pub turn_id: String,
+    pub item: crate::items::ContextCompactionItem,
+    pub started_at_ms: Option<i64>,
+    pub completed_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
@@ -7400,6 +7410,7 @@ mod tests {
     fn serialize_context_compacted_event_with_summary() -> Result<()> {
         let item = crate::items::ContextCompactionItem {
             id: "compact-1".to_string(),
+            summary_pending: false,
             summary: Some("summary text".to_string()),
             message: Some("full prompt text".to_string()),
             decode_error: None,

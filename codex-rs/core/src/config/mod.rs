@@ -738,13 +738,13 @@ pub struct Config {
     /// Maximum time to wait for a command approval response.
     pub approval_timeout_ms: Option<u64>,
 
-    /// Model used specifically to decode remote compaction handoff text for display.
+    /// Model used to summarize the conversation for display alongside remote compaction.
     pub remote_compaction_handoff_model: Option<String>,
 
-    /// Fallback model used when remote compaction handoff decoding fails.
+    /// Fallback model for eligible display-summary failures during remote compaction.
     pub remote_compaction_handoff_fallback_model: Option<String>,
 
-    /// Whether remote compaction should decode handoff text for display.
+    /// Whether to generate a display summary alongside remote compaction.
     pub remote_compaction_handoff_enabled: bool,
 
     /// enforce_residency means web traffic cannot be routed outside of a

@@ -993,15 +993,18 @@ impl ChatWidget {
                 message,
                 decode_error,
                 available_skills,
-                ..
+                summary_pending,
             } => {
                 self.on_context_compaction_completed(
                     &id,
                     &turn_id,
                     from_replay,
-                    summary,
-                    message,
-                    decode_error,
+                    super::compaction::CompactionDisplay {
+                        summary,
+                        message,
+                        decode_error,
+                        summary_pending,
+                    },
                 );
                 if !available_skills.is_empty() {
                     self.add_to_history(history_cell::new_info_event(

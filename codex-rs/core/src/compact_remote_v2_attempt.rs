@@ -19,11 +19,13 @@ use crate::compact::CompactionAnalyticsDetails;
 use crate::compact_remote_history::trim_function_call_history_to_fit_context_window;
 use crate::context::CompactedMediaSanitization;
 use crate::context::world_state::WorldState;
-use crate::context_manager::ContextManager;
 use crate::context_manager::rejected_audio;
 use crate::context_manager::replace_unresolvable_media_files;
 use crate::responses_metadata::CompactionTurnMetadata;
 use crate::session::CompactionPrefix;
+use crate::session::compaction_activity::ActivityCutoff;
+use crate::session::compaction_activity::CapturedCompactionActivity;
+use crate::session::compaction_activity::CompactionHistorySnapshot;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use codex_analytics::CompactionImplementation;
@@ -53,6 +55,9 @@ pub(super) struct RemoteCompactV2Attempt {
     pub(super) checkpoint: ResponseItemEnvelope,
     pub(super) compaction_response_id: String,
     pub(super) token_usage: Option<TokenUsage>,
+    pub(super) presentation:
+        Option<crate::session::compaction_presentation::PendingCompactionSummary>,
+    pub(super) activity_cutoff: Option<ActivityCutoff>,
     /// Keeps a session created for standalone compaction alive through lifecycle completion.
     pub(super) owned_client_session: Option<ModelClientSession>,
 }
@@ -77,6 +82,7 @@ pub(crate) struct BackgroundCompactionInput {
     input: Vec<ResponseItem>,
     metadata: Vec<Option<CodexHarnessMetadata>>,
     replacement_history_input: Vec<ResponseItemEnvelope>,
+    summary_activity: CapturedCompactionActivity,
     compacted_prefix_len: usize,
     media_sanitization: CompactedMediaSanitization,
 }
@@ -106,10 +112,18 @@ pub(super) async fn run_remote_compact_v2_attempt(
         media_sanitization,
         mut transport,
         captured_window,
+        auth_owner,
+        source_history_version,
+        summary_activity,
     ) = match input {
         RemoteCompactV2AttemptInput::Foreground(client_session) => {
             let model_info = turn_context.model_info();
-            let mut history = sess.clone_history().await;
+            let auth_owner = sess.services.model_client.auth_owner();
+            let CompactionHistorySnapshot {
+                model_history: mut history,
+                activity,
+            } = sess.capture_compaction_history().await;
+            let source_history_version = history.history_version();
             let media_sanitization = history.sanitize_compacted_media_prefix();
             let source = history.clone();
             let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
@@ -180,6 +194,9 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 media_sanitization,
                 CompactionRequestTransport::Foreground(client_session, compaction_metadata.phase()),
                 None,
+                auth_owner,
+                source_history_version,
+                activity,
             )
         }
         RemoteCompactV2AttemptInput::Background(input) => (
@@ -197,8 +214,14 @@ pub(super) async fn run_remote_compact_v2_attempt(
             input.replacement_history_input,
             input.compacted_prefix_len,
             input.media_sanitization,
-            CompactionRequestTransport::Background(input.turn_state, input.prefix.auth_owner),
+            CompactionRequestTransport::Background(
+                input.turn_state,
+                input.prefix.auth_owner.clone(),
+            ),
             Some(input.window),
+            input.prefix.auth_owner,
+            input.prefix.generation,
+            input.summary_activity,
         ),
     };
     // Preserve canonical evidence before projecting disposable request copies.
@@ -333,6 +356,24 @@ pub(super) async fn run_remote_compact_v2_attempt(
         }
     };
     responses_metadata.tool_namespaces_info = tool_router.tool_namespaces_info().cloned();
+    let presentation = if crate::compact_handoff_summary::should_decode_remote_compaction_handoff(
+        &turn_context.config,
+    ) && let Some(history) =
+        crate::compact_handoff_summary::visible_summary_history(
+            &replacement_history_input,
+            &summary_activity.snippets,
+        ) {
+        crate::session::compaction_presentation::PendingCompactionSummary::start(
+            sess,
+            turn_context,
+            history,
+            auth_owner,
+            source_history_version,
+        )
+        .await
+    } else {
+        None
+    };
     let mut audio_retries = 0;
     let mut retried_file = false;
     let RemoteCompactionV2Output {
@@ -454,6 +495,8 @@ pub(super) async fn run_remote_compact_v2_attempt(
         checkpoint,
         compaction_response_id: response_id,
         token_usage,
+        presentation,
+        activity_cutoff: summary_activity.cutoff,
         owned_client_session,
     })
 }
@@ -495,12 +538,16 @@ fn project_replacement_file_audio(
 pub(crate) async fn capture_background_input(
     sess: &Session,
     step_context: &StepContext,
-    mut snapshot: ContextManager,
+    snapshot: CompactionHistorySnapshot,
     base_instructions: BaseInstructions,
     turn_state: Option<String>,
     auth_owner: Option<AuthOwner>,
     window: (String, u64, codex_protocol::ContextWindowId),
 ) -> BackgroundCompactionInput {
+    let CompactionHistorySnapshot {
+        model_history: mut snapshot,
+        activity: summary_activity,
+    } = snapshot;
     let base_instructions =
         if step_context.incremental_tools_feature().is_some() && snapshot.has_tool_declarations() {
             BaseInstructions {
@@ -546,6 +593,7 @@ pub(crate) async fn capture_background_input(
         input,
         metadata,
         replacement_history_input,
+        summary_activity,
         compacted_prefix_len,
         media_sanitization,
     }

@@ -138,6 +138,7 @@ pub(super) async fn page_turn_rows(
                   AND NOT EXISTS (SELECT 1 FROM thread_realtime_items WHERE thread_id = thread_turns.thread_id)
                   AND NOT EXISTS (SELECT 1 FROM thread_items
                                   WHERE thread_id = thread_turns.thread_id AND turn_id = thread_turns.turn_id
+                                    AND item_type <> 'contextCompaction'
                                     AND updated_at_ordinal > thread_turns.rollout_end_ordinal)
                   THEN rollout_end_ordinal END",
             );
@@ -358,11 +359,32 @@ pub(super) async fn page_item_rows(
         };
         let segment = range.segment;
         let remaining = remaining_limit(params.page_size, rows.len())?;
-        let mut query = QueryBuilder::<Sqlite>::new(
-            r#"
-SELECT turn_id, item_id, rollout_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, completed_at_ms, item_json
-FROM thread_items"#,
-        );
+        let mut query = QueryBuilder::<Sqlite>::new("SELECT turn_id, item_id, rollout_ordinal, ");
+        let times = "created_at_ms, started_at_ms, completed_at_ms, ";
+        if let Some(end) = segment.end_ordinal() {
+            // A fork can inherit the installed checkpoint without inheriting a
+            // subsequent summary from its parent. The pending base has no text.
+            let end = sqlite_integer(end)?;
+            query
+                .push("CASE WHEN item_type = 'contextCompaction' AND updated_at_ordinal >= ")
+                .push_bind(end)
+                .push(" THEN rollout_ordinal ELSE updated_at_ordinal END AS updated_at_ordinal, ")
+                .push(times)
+                .push("CASE WHEN item_type = 'contextCompaction' AND (updated_at_ordinal >= ")
+                .push_bind(end)
+                .push(
+                    " OR json_extract(item_json, '$.summaryPending') = 1) \
+                     THEN json_set(item_json, '$.summaryPending', json('false'), \
+                     '$.summary', NULL, '$.message', NULL, '$.decodeError', NULL) \
+                     ELSE item_json END AS item_json",
+                );
+        } else {
+            query
+                .push("updated_at_ordinal, ")
+                .push(times)
+                .push("item_json");
+        }
+        query.push(" FROM thread_items");
         if params.item_ids.is_some() {
             // Seek each requested ID instead of scanning the turn in rollout order.
             query.push(" INDEXED BY sqlite_autoindex_thread_items_1");
