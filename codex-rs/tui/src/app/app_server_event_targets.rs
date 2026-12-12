@@ -100,6 +100,9 @@ pub(super) fn server_notification_thread_target(
         ServerNotification::ContextCompactionStatus(notification) => {
             Some(notification.thread_id.as_str())
         }
+        ServerNotification::ContextCompactionSummaryUpdated(notification) => {
+            Some(notification.thread_id.as_str())
+        }
         ServerNotification::RawResponseItemCompleted(notification) => {
             Some(notification.thread_id.as_str())
         }

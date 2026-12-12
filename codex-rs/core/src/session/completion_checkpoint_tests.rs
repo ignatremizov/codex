@@ -149,6 +149,7 @@ async fn acknowledged_completion_survives_stale_checkpoint_before_or_after_consu
                     turn_context: &turn,
                     started_item: None,
                 },
+                /*activity_cutoff*/ None,
             ),
         };
         let live = session

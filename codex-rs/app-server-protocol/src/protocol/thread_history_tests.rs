@@ -344,6 +344,7 @@ fn preserves_context_compaction_payload_in_thread_history() {
         turns[0].items,
         vec![ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
             id: "item-1".into(),
+            summary_pending: false,
             summary: Some("Compact summary".into()),
             message: Some("Full compacted prompt".into()),
             decode_error: None,
@@ -360,6 +361,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
             let mut builder = ThreadHistoryBuilder::new();
             let item = ContextCompactionItem {
                 id: "compact-1".to_string(),
+                summary_pending: false,
                 summary: Some("summary".to_string()),
                 message: Some("complete compacted prompt".to_string()),
                 decode_error: Some("decoder failed".into()),
@@ -372,6 +374,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
                     turn_id: "turn-1".to_string(),
                     item: CoreTurnItem::ContextCompaction(ContextCompactionItem {
                         id: item.id.clone(),
+                        summary_pending: false,
                         summary: None,
                         message: None,
                         decode_error: None,
@@ -410,6 +413,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
             let expected = ThreadItem {
                 payload: ThreadItemPayload::ContextCompaction {
                     id: "compact-1".to_string(),
+                    summary_pending: false,
                     summary: Some("summary".to_string()),
                     message: Some("complete compacted prompt".to_string()),
                     decode_error: Some("decoder failed".into()),
@@ -451,6 +455,7 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
             if mode == ThreadHistoryMode::Legacy {
                 expected_items.push(ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
                     id: "item-1".to_string(),
+                    summary_pending: false,
                     summary: Some("summary".to_string()),
                     message: Some("complete compacted prompt".to_string()),
                     decode_error: Some("decoder failed".into()),
@@ -463,11 +468,83 @@ fn compaction_completion_preserves_payload_without_start_or_legacy_duplicates() 
 }
 
 #[test]
+fn late_compaction_display_updates_only_the_existing_pending_item() {
+    let mut builder = ThreadHistoryBuilder::new();
+    let thread_id = ThreadId::new();
+    builder.handle_event(&turn_started("original-turn"));
+    let item = ContextCompactionItem {
+        id: "original-item".into(),
+        summary_pending: true,
+        summary: None,
+        message: None,
+        decode_error: None,
+        available_skills: vec!["installed-skill".into()],
+    };
+    builder.handle_event(&EventMsg::ItemCompleted(ItemCompletedEvent {
+        thread_id,
+        turn_id: "original-turn".into(),
+        item: CoreTurnItem::ContextCompaction(item.clone()),
+        content_token_count: None,
+        started_at_ms: Some(12),
+        completed_at_ms: 34,
+    }));
+    builder.handle_event(&item.as_legacy_event());
+    builder.handle_event(&turn_completed("original-turn"));
+    builder.handle_event(&turn_started("newer-turn"));
+    let update = ContextCompactionSummaryUpdatedEvent {
+        turn_id: "original-turn".into(),
+        item: ContextCompactionItem {
+            summary_pending: false,
+            message: Some("Decoded handoff".into()),
+            ..item.clone()
+        },
+        started_at_ms: Some(12),
+        completed_at_ms: 34,
+    };
+    for (turn_id, item_id) in [
+        ("missing-turn", item.id.as_str()),
+        ("newer-turn", item.id.as_str()),
+        ("original-turn", "missing-item"),
+    ] {
+        let changes = builder.handle_event_with_changes(
+            &EventMsg::ContextCompactionSummaryUpdated(ContextCompactionSummaryUpdatedEvent {
+                turn_id: turn_id.into(),
+                item: ContextCompactionItem {
+                    id: item_id.into(),
+                    ..update.item.clone()
+                },
+                ..update.clone()
+            }),
+        );
+        assert!(changes.is_empty());
+    }
+
+    builder.handle_event(&EventMsg::ContextCompactionSummaryUpdated(update.clone()));
+    assert!(
+        builder
+            .handle_event_with_changes(&EventMsg::ContextCompactionSummaryUpdated(update.clone()))
+            .is_empty()
+    );
+    let turns = builder.finish();
+    assert_eq!(
+        turns
+            .into_iter()
+            .map(|turn| (turn.id, turn.items))
+            .collect::<Vec<_>>(),
+        vec![
+            ("original-turn".into(), vec![ThreadItem::from(&update)]),
+            ("newer-turn".into(), Vec::new()),
+        ]
+    );
+}
+
+#[test]
 fn compaction_legacy_with_different_inventory_is_not_suppressed() {
     let mut builder = ThreadHistoryBuilder::new();
     builder.handle_event(&turn_started("turn-1"));
     let item = ContextCompactionItem {
         id: "compact-1".to_string(),
+        summary_pending: false,
         summary: Some("summary".to_string()),
         message: Some("prompt".to_string()),
         decode_error: None,
@@ -494,6 +571,7 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
             ThreadItem {
                 payload: ThreadItemPayload::ContextCompaction {
                     id: "compact-1".to_string(),
+                    summary_pending: false,
                     summary: Some("summary".to_string()),
                     message: Some("prompt".to_string()),
                     decode_error: None,
@@ -504,6 +582,7 @@ fn compaction_legacy_with_different_inventory_is_not_suppressed() {
             },
             ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
                 id: "item-1".to_string(),
+                summary_pending: false,
                 summary: Some("summary".to_string()),
                 message: Some("prompt".to_string()),
                 decode_error: None,
@@ -519,6 +598,7 @@ fn compaction_legacy_with_different_decode_error_is_not_suppressed() {
     builder.handle_event(&turn_started("turn-1"));
     let item = ContextCompactionItem {
         id: "compact-1".to_string(),
+        summary_pending: false,
         summary: Some("summary".to_string()),
         message: Some("prompt".to_string()),
         decode_error: None,
@@ -545,6 +625,7 @@ fn compaction_legacy_with_different_decode_error_is_not_suppressed() {
             ThreadItem {
                 payload: ThreadItemPayload::ContextCompaction {
                     id: "compact-1".to_string(),
+                    summary_pending: false,
                     summary: Some("summary".to_string()),
                     message: Some("prompt".to_string()),
                     decode_error: None,
@@ -555,6 +636,7 @@ fn compaction_legacy_with_different_decode_error_is_not_suppressed() {
             },
             ThreadItem::untimed(ThreadItemPayload::ContextCompaction {
                 id: "item-1".to_string(),
+                summary_pending: false,
                 summary: item.summary,
                 message: item.message,
                 decode_error: Some("decoder failed".to_string()),
@@ -610,6 +692,7 @@ fn paginated_snapshot_keeps_reasoning_and_compaction_lifecycle() {
         }),
         CoreTurnItem::ContextCompaction(ContextCompactionItem {
             id: "compaction".into(),
+            summary_pending: false,
             summary: Some("summary".into()),
             message: Some("full prompt".into()),
             decode_error: None,
@@ -3877,7 +3960,7 @@ fn changed_rollout_item_reports_new_item_snapshot() {
                 completed_at: None,
                 duration_ms: None,
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -3918,7 +4001,7 @@ fn changed_rollout_item_reports_updated_existing_item_snapshot() {
                 }))
             }],
             changed_turns: Vec::new(),
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -3949,7 +4032,7 @@ fn changed_rollout_item_reports_streaming_item_mutation() {
                 })
             }],
             changed_turns: Vec::new(),
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -3985,7 +4068,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
                 completed_at: None,
                 duration_ms: None,
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 
@@ -4018,7 +4101,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
                 completed_at: Some(20),
                 duration_ms: Some(123),
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -4065,7 +4148,7 @@ fn changed_rollout_items_dedupe_updated_item_snapshots() {
                 completed_at: None,
                 duration_ms: None,
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -4112,7 +4195,7 @@ fn changed_rollout_items_dedupe_turn_metadata_snapshots() {
                 completed_at: Some(20),
                 duration_ms: Some(123),
             }],
-            removed_turn_ids: Vec::new(),
+            ..Default::default()
         }
     );
 }
@@ -4136,6 +4219,7 @@ fn changed_rollout_items_drop_prior_changes_for_removed_turns() {
             changed_items: Vec::new(),
             changed_turns: Vec::new(),
             removed_turn_ids: vec!["turn-a".into()],
+            ..Default::default()
         }
     );
 }

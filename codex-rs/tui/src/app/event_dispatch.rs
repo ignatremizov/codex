@@ -1413,6 +1413,11 @@ impl App {
             event @ (AppEvent::ConsolidateAgentMessage { .. }
                 | AppEvent::CorrectFlushedAgentMessage { .. }
                 | AppEvent::ConsolidateProposedPlan(_)) => self.apply_stream_event(tui, event)?,
+            AppEvent::UpdateCompactionSummary(update) => {
+                self.update_history(tui, |view, output| {
+                    view.update_compaction_summary(output, update);
+                });
+            }
             AppEvent::StartCommitAnimation => {
                 self.commit_animation.get_or_insert_with(|| {
                     let mut interval = tokio::time::interval_at(

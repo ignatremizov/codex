@@ -6468,6 +6468,13 @@ class ContextCompactionThreadItem(BaseModel):
         ),
     ] = None
     summary: str | None = None
+    summary_pending: Annotated[
+        bool | None,
+        Field(
+            alias="summaryPending",
+            description="The checkpoint is installed; its display summary has not arrived yet.",
+        ),
+    ] = False
     type: Annotated[Literal["contextCompaction"], Field(title="ContextCompactionThreadItemType")]
 
 
@@ -14899,6 +14906,15 @@ class ConfigRequirementsReadResponse(BaseModel):
     ] = None
 
 
+class ContextCompactionSummaryUpdatedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    item: ThreadItem
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class ExternalAgentConfigDetectResponse(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -15212,6 +15228,24 @@ class ItemCompletedServerNotification(BaseModel):
     ] = None
     method: Annotated[Literal["item/completed"], Field(title="Item/completedNotificationMethod")]
     params: ItemCompletedNotification
+
+
+class ItemContextCompactionSummaryUpdatedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["item/contextCompaction/summaryUpdated"],
+        Field(title="Item/contextCompaction/summaryUpdatedNotificationMethod"),
+    ]
+    params: ContextCompactionSummaryUpdatedNotification
 
 
 class ItemCommandExecutionTerminalInteractionServerNotification(BaseModel):
@@ -16276,6 +16310,7 @@ class ServerNotification(
         | AutoApprovalReviewStrictReviewRequiredServerNotification
         | ItemCompletedServerNotification
         | ItemContextCompactionStatusServerNotification
+        | ItemContextCompactionSummaryUpdatedServerNotification
         | ItemAgentMessageDeltaServerNotification
         | ItemPlanDeltaServerNotification
         | CommandExecOutputDeltaServerNotification
@@ -16368,6 +16403,7 @@ class ServerNotification(
         | AutoApprovalReviewStrictReviewRequiredServerNotification
         | ItemCompletedServerNotification
         | ItemContextCompactionStatusServerNotification
+        | ItemContextCompactionSummaryUpdatedServerNotification
         | ItemAgentMessageDeltaServerNotification
         | ItemPlanDeltaServerNotification
         | CommandExecOutputDeltaServerNotification

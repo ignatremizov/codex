@@ -115,6 +115,16 @@ pub fn project_rollout_line(line: &RolloutLine) -> ThreadHistoryChangeSet {
                 ..Default::default()
             }
         }
+        RolloutItem::EventMsg {
+            event: EventMsg::ContextCompactionSummaryUpdated(event),
+            ..
+        } if !event.item.summary_pending => ThreadHistoryChangeSet {
+            compaction_summary_updates: vec![ThreadHistoryItemChange {
+                turn_id: event.turn_id.clone(),
+                item: ThreadItem::from(event),
+            }],
+            ..Default::default()
+        },
         RolloutItem::ResponseItem(item) => project_inter_agent_message(item),
         RolloutItem::InterAgentCommunication(communication) => {
             project_inter_agent_message(&communication.to_model_input_item())

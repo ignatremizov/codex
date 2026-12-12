@@ -742,6 +742,45 @@ WHERE thread_id = ?
             | ThreadItemPayload::ContextCompaction { .. } => {}
         }
     }
+    for update in &changes.compaction_summary_updates {
+        let ThreadItemPayload::ContextCompaction {
+            id,
+            summary,
+            message,
+            decode_error,
+            ..
+        } = &update.item.payload
+        else {
+            continue;
+        };
+        // A late summary is presentation data for an existing checkpoint. It
+        // does not change item creation, item lifecycle timing, or turn state.
+        sqlx::query(
+            r#"
+UPDATE thread_items
+SET item_json = json_set(
+        item_json, '$.summaryPending', json('false'), '$.summary', ?,
+        '$.message', ?, '$.decodeError', ?
+    ),
+    updated_at_ordinal = ?
+WHERE thread_id = ?
+  AND turn_id = ?
+  AND item_id = ?
+  AND item_type = 'contextCompaction'
+  AND json_extract(item_json, '$.summaryPending') = 1
+            "#,
+        )
+        .bind(summary.as_deref())
+        .bind(message.as_deref())
+        .bind(decode_error.as_deref())
+        .bind(rollout_ordinal)
+        .bind(thread_id)
+        .bind(update.turn_id.as_str())
+        .bind(id.as_str())
+        .execute(&mut **transaction)
+        .await
+        .map_err(thread_history_error)?;
+    }
     Ok(())
 }
 

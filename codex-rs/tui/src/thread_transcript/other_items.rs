@@ -134,19 +134,30 @@ pub(super) fn cells(
             ))));
         }
         ThreadItemPayload::ContextCompaction {
+            id,
             summary,
             message,
             decode_error,
             available_skills,
-            ..
+            summary_pending,
         } => {
-            cells.push(Arc::new(history_cell::new_compaction(
+            let mut cell = history_cell::new_compaction(
                 "Context compacted".to_string(),
                 summary,
                 message,
                 decode_error,
                 show_compact_summary,
-            )));
+            );
+            if summary_pending {
+                cell = cell.with_pending_summary(
+                    history_cell::CompactionSummaryKey {
+                        turn_id: None,
+                        item_id: id,
+                    },
+                    /*show_pending_summary*/ false,
+                );
+            }
+            cells.push(Arc::new(cell));
             if !available_skills.is_empty() {
                 cells.push(Arc::new(history_cell::new_info_event(
                     format!(

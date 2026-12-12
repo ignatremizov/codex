@@ -181,6 +181,7 @@ fn context_compaction_item_emits_context_compacted_event() {
             "turn-1".to_string(),
             ThreadItemPayload::ContextCompaction {
                 id: "compact-1".to_string(),
+                summary_pending: false,
                 summary: Some("short summary".to_string()),
                 message: Some("compacted prompt".to_string()),
                 decode_error: Some("decoder failed".to_string()),
@@ -195,6 +196,9 @@ fn context_compaction_item_emits_context_compacted_event() {
         collected,
         CollectedThreadEvents {
             events: vec![ThreadEvent::ContextCompacted(ExecContextCompactedEvent {
+                turn_id: None,
+                item_id: None,
+                summary_pending: false,
                 summary: Some("short summary".to_string()),
                 message: Some("compacted prompt".to_string()),
                 decode_error: Some("decoder failed".to_string()),
@@ -263,6 +267,70 @@ fn context_compaction_item_emits_context_compacted_event() {
 }
 
 #[test]
+fn pending_compaction_and_late_json_update_share_an_identity() -> anyhow::Result<()> {
+    let mut processor = EventProcessorWithJsonOutput::new(/*last_message_path*/ None);
+    let pending = processor.collect_thread_events(ServerNotification::ItemCompleted(
+        ItemCompletedNotification::new(
+            "thread".into(),
+            "original-turn".into(),
+            ThreadItemPayload::ContextCompaction {
+                id: "original-item".into(),
+                summary_pending: true,
+                summary: None,
+                message: None,
+                decode_error: None,
+                available_skills: Vec::new(),
+            },
+            Some(12),
+            /*completed_at_ms*/ 34,
+        ),
+    ));
+    let update =
+        processor.collect_thread_events(ServerNotification::ContextCompactionSummaryUpdated(
+            codex_app_server_protocol::ContextCompactionSummaryUpdatedNotification {
+                thread_id: "thread".into(),
+                turn_id: "original-turn".into(),
+                item: codex_app_server_protocol::ThreadItem {
+                    payload: ThreadItemPayload::ContextCompaction {
+                        id: "original-item".into(),
+                        summary_pending: false,
+                        summary: None,
+                        message: None,
+                        decode_error: Some("Decoder unavailable".into()),
+                        available_skills: Vec::new(),
+                    },
+                    started_at_ms: Some(12),
+                    completed_at_ms: Some(34),
+                },
+            },
+        ));
+    assert_eq!(
+        serde_json::to_value([pending.events, update.events].concat())?,
+        json!([
+            {
+                "type": "context.compacted",
+                "turn_id": "original-turn",
+                "item_id": "original-item",
+                "summary_pending": true,
+                "summary": null,
+                "message": null,
+                "decode_error": null,
+                "available_skills": [],
+            },
+            {
+                "type": "context.compaction_summary_updated",
+                "turn_id": "original-turn",
+                "item_id": "original-item",
+                "summary": null,
+                "message": null,
+                "decode_error": "Decoder unavailable",
+            },
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn historical_context_compacted_jsonl_defaults_missing_inventory() {
     let event: ExecContextCompactedEvent = serde_json::from_value(serde_json::json!({
         "summary": "summary",
@@ -272,6 +340,9 @@ fn historical_context_compacted_jsonl_defaults_missing_inventory() {
     assert_eq!(
         event,
         ExecContextCompactedEvent {
+            turn_id: None,
+            item_id: None,
+            summary_pending: false,
             summary: Some("summary".into()),
             message: Some("prompt".into()),
             decode_error: None,

@@ -38,6 +38,9 @@ pub enum ThreadEvent {
     /// Emitted when the conversation context has been compacted.
     #[serde(rename = "context.compacted")]
     ContextCompacted(ContextCompactedEvent),
+    /// Updates display data for an already completed compaction.
+    #[serde(rename = "context.compaction_summary_updated")]
+    ContextCompactionSummaryUpdated(ContextCompactionSummaryUpdatedEvent),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -100,12 +103,29 @@ pub struct ThreadErrorEvent {
 /// Indicates that the conversation context was compacted.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 pub struct ContextCompactedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_pending: bool,
     pub summary: Option<String>,
     pub message: Option<String>,
     #[serde(default)]
     pub decode_error: Option<String>,
     #[serde(default)]
     pub available_skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+pub struct ContextCompactionSummaryUpdatedEvent {
+    pub turn_id: String,
+    pub item_id: String,
+    pub summary: Option<String>,
+    pub message: Option<String>,
+    pub decode_error: Option<String>,
 }
 
 /// Canonical representation of a thread item and its domain-specific payload.

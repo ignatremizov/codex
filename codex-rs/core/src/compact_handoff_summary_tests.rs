@@ -1,5 +1,7 @@
 use super::*;
 use codex_history::CodexHarnessMetadata;
+use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::InternalChatMessageMetadataPassthrough;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use pretty_assertions::assert_eq;
@@ -50,7 +52,8 @@ async fn cancelled_handoff_decode_wins_over_invalid_helper_config() {
         summarize_remote_compaction_handoff(
             &Arc::new(session),
             &Arc::new(turn_context),
-            &[],
+            InitialHistory::New,
+            /*auth_owner*/ None,
             &cancellation,
         )
         .await,
@@ -201,7 +204,7 @@ fn fallback_prefers_config_and_skips_unavailable_or_duplicate_models() {
 }
 
 #[test]
-fn decoder_seed_preserves_every_envelope_and_appends_only_the_developer_instruction() {
+fn summary_seed_projects_only_visible_text_without_source_metadata() {
     let mut checkpoint = ResponseItemEnvelope::new(ResponseItem::Compaction {
         id: Some(codex_protocol::ResponseItemId::with_suffix(
             "cmp",
@@ -214,9 +217,93 @@ fn decoder_seed_preserves_every_envelope_and_appends_only_the_developer_instruct
         compaction_model_hash: Some("installed-hash".to_string()),
         ..Default::default()
     });
-    let InitialHistory::Forked(items) =
-        build_handoff_initial_history(std::slice::from_ref(&checkpoint))
+    let item = |role: &str, text: &str| ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: role.to_string(),
+        content: vec![ContentItem::InputText {
+            text: text.to_string(),
+        }],
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let user = item("user", "visible");
+    let mut source_user = ResponseItemEnvelope::new(user.clone());
+    source_user
+        .item
+        .set_id(Some(codex_protocol::ResponseItemId::with_suffix(
+            "msg",
+            "source-user",
+        )));
+    let ResponseItem::Message {
+        content,
+        internal_chat_message_metadata_passthrough,
+        ..
+    } = &mut source_user.item
     else {
+        unreachable!("source user is a message");
+    };
+    content.push(ContentItem::InputText {
+        text: "unwrapped private evidence".to_string(),
+    });
+    *internal_chat_message_metadata_passthrough = Some(InternalChatMessageMetadataPassthrough {
+        content_item_kinds: Some(vec![
+            ContentItemKind("user.text".to_string()),
+            ContentItemKind("multi_agent.private".to_string()),
+        ]),
+        ..Default::default()
+    });
+    let assistant = |text: &str, phase, annotations| ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: "assistant".to_string(),
+        content: vec![ContentItem::OutputText {
+            text: text.to_string(),
+            annotations,
+            logprobs: None,
+        }],
+        phase,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let mut compaction_output = ResponseItemEnvelope::new(assistant(
+        "not original output",
+        /*phase*/ None,
+        /*annotations*/ None,
+    ));
+    compaction_output.metadata = Some(CodexHarnessMetadata {
+        compaction_output: true,
+        ..Default::default()
+    });
+    let InitialHistory::Forked(items) = visible_summary_history(
+        &[
+            item("developer", "private instructions").into(),
+            checkpoint,
+            source_user,
+            compaction_output,
+            assistant(
+                "private voice commentary",
+                Some(MessagePhase::Commentary),
+                /*annotations*/ None,
+            )
+            .into(),
+            assistant(
+                " \n[ANALYSIS] legacy voice reasoning",
+                /*phase*/ None,
+                /*annotations*/ None,
+            )
+            .into(),
+            assistant(
+                "public final",
+                Some(MessagePhase::FinalAnswer),
+                Some(vec![serde_json::json!({"private": "provider metadata"})]),
+            )
+            .into(),
+        ],
+        &[],
+    )
+    .expect("visible summary seed") else {
         panic!("expected forked seed");
     };
     let items = items
@@ -229,18 +316,12 @@ fn decoder_seed_preserves_every_envelope_and_appends_only_the_developer_instruct
     assert_eq!(
         items,
         vec![
-            checkpoint,
-            ResponseItem::Message {
-                status: None,
-                encrypted_content: None,
-                id: None,
-                role: "developer".to_string(),
-                content: vec![ContentItem::InputText {
-                    text: HANDOFF_PROMPT.to_string()
-                }],
-                phase: None,
-                internal_chat_message_metadata_passthrough: None,
-            }
+            user.into(),
+            assistant(
+                "public final",
+                /*phase*/ None,
+                /*annotations*/ None
+            )
             .into(),
         ]
     );
@@ -248,11 +329,12 @@ fn decoder_seed_preserves_every_envelope_and_appends_only_the_developer_instruct
 
 #[test]
 fn unusable_decoder_text_is_rejected_without_trimming_valid_output() {
-    for value in ["", " \n ", HANDOFF_PROMPT] {
-        assert_eq!(usable_handoff_message(value.to_string()), None);
+    let prompt = crate::compact::SUMMARIZATION_PROMPT;
+    for value in ["", " \n ", prompt] {
+        assert_eq!(usable_handoff_message(value.to_string(), prompt), None);
     }
     assert_eq!(
-        usable_handoff_message("  decoded\n".to_string()),
+        usable_handoff_message("  decoded\n".to_string(), prompt),
         Some("  decoded\n".to_string())
     );
 }
@@ -261,6 +343,7 @@ fn unusable_decoder_text_is_rejected_without_trimming_valid_output() {
 async fn decoder_overrides_parent_instruction_provenance_and_side_effects() {
     let mut parent = crate::config::test_config().await;
     parent.developer_instructions = Some("parent private instructions".to_string());
+    parent.compact_prompt = Some("Summarize for a person.".to_string());
     parent
         .features
         .enable(Feature::CodexHooks)
@@ -292,7 +375,7 @@ async fn decoder_overrides_parent_instruction_provenance_and_side_effects() {
             config.developer_instructions
         ),
         (
-            Some(HANDOFF_PROMPT.to_string()),
+            Some("Summarize for a person.".to_string()),
             Some(BaseInstructionsProvenance::Custom),
             None
         ),

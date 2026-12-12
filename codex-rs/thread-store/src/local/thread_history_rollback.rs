@@ -54,7 +54,8 @@ impl ExactRollbackProjection {
                             EventMsg::ThreadRolledBack(_)
                             | EventMsg::TurnStarted(_)
                             | EventMsg::TurnComplete(_)
-                            | EventMsg::TurnAborted(_),
+                            | EventMsg::TurnAborted(_)
+                            | EventMsg::ContextCompactionSummaryUpdated(_),
                         ..
                     } => item,
                     RolloutItem::EventMsg {
@@ -64,6 +65,7 @@ impl ExactRollbackProjection {
                         || matches!(
                             &completed.item,
                             codex_protocol::items::TurnItem::UserAgentControl(_)
+                                | codex_protocol::items::TurnItem::ContextCompaction(_)
                         ) =>
                     {
                         line.item

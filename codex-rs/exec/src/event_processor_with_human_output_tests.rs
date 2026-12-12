@@ -182,17 +182,18 @@ fn compaction_preserves_complete_output_without_replacing_the_final_answer() {
         };
         assert_eq!(
             processor.compaction_output(Some("summary"), Some(message), Some(error)),
-            expected,
+            Some(expected),
         );
         assert_eq!(
             processor.compaction_output(/*summary*/ None, /*message*/ None, Some(" \n ")),
-            "context compacted",
+            None,
         );
         let completed = ServerNotification::ItemCompleted(ItemCompletedNotification::new(
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::ContextCompaction {
                 id: "compact-1".to_string(),
+                summary_pending: false,
                 summary: Some("summary".to_string()),
                 message: Some(message.to_string()),
                 available_skills: vec!["test-tui".to_string()],

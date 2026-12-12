@@ -75,6 +75,7 @@ async fn prepared_prefix_installs_suffix_and_window_only_after_writer_flush() {
                     turn_context: &turn,
                     started_item: None,
                 },
+                /*activity_cutoff*/ None,
             ),
         ));
         tokio::time::timeout(Duration::from_secs(5), async {

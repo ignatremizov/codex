@@ -5729,6 +5729,26 @@
           "properties": {
             "method": {
               "enum": [
+                "item/contextCompaction/summaryUpdated"
+              ],
+              "title": "Item/contextCompaction/summaryUpdatedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ContextCompactionSummaryUpdatedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Item/contextCompaction/summaryUpdatedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "item/agentMessage/delta"
               ],
               "title": "Item/agentMessage/deltaNotificationMethod",
@@ -13180,6 +13200,28 @@
           "turnId"
         ],
         "title": "ContextCompactionStatusNotification",
+        "type": "object"
+      },
+      "ContextCompactionSummaryUpdatedNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Replaces the display data of a previously completed context compaction item.",
+        "properties": {
+          "item": {
+            "$ref": "#/definitions/v2/ThreadItem"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "threadId",
+          "turnId"
+        ],
+        "title": "ContextCompactionSummaryUpdatedNotification",
         "type": "object"
       },
       "ConversationTextRole": {
@@ -27430,6 +27472,11 @@
                   "string",
                   "null"
                 ]
+              },
+              "summaryPending": {
+                "default": false,
+                "description": "The checkpoint is installed; its display summary has not arrived yet.",
+                "type": "boolean"
               },
               "type": {
                 "enum": [

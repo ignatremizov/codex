@@ -15,6 +15,7 @@ use codex_protocol::items::ReasoningItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::parse_hook_prompt_message;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::ContextCompactedEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -54,6 +55,7 @@ pub(super) struct LegacyRolloutCanonicalizer {
     active_turn: Option<ActiveTurn>,
     known_turn_ids: HashSet<String>,
     reasoning: Option<ReasoningItem>,
+    compaction_compatibility: Option<ContextCompactedEvent>,
 }
 
 impl LegacyRolloutCanonicalizer {
@@ -68,6 +70,7 @@ impl LegacyRolloutCanonicalizer {
             active_turn: None,
             known_turn_ids: HashSet::new(),
             reasoning: None,
+            compaction_compatibility: None,
         }
     }
 
@@ -114,6 +117,15 @@ impl LegacyRolloutCanonicalizer {
         let timestamp = line.timestamp;
         let bytes_before = self.bytes_written;
         let item = line.item;
+        if let Some(previous) = self.compaction_compatibility.take()
+            && let Some(EventMsg::ContextCompacted(legacy)) = item.event_msg()
+            && previous.summary == legacy.summary
+            && previous.message == legacy.message
+            && previous.decode_error == legacy.decode_error
+            && previous.available_skills == legacy.available_skills
+        {
+            return Ok(0);
+        }
         match item {
             RolloutItem::SessionMeta(_) => return Ok(0),
             RolloutItem::ResponseItem(response) => {
@@ -257,6 +269,11 @@ impl LegacyRolloutCanonicalizer {
             } => {
                 event.thread_id = self.thread_id;
                 self.reasoning = None;
+                if let TurnItem::ContextCompaction(compaction) = &event.item
+                    && let EventMsg::ContextCompacted(legacy) = compaction.as_legacy_event()
+                {
+                    self.compaction_compatibility = Some(legacy);
+                }
                 self.write_item(
                     writer,
                     &timestamp,

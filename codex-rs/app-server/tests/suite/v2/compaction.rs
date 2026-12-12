@@ -12,7 +12,7 @@ use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::CodexErrorInfo;
-use codex_app_server_protocol::ContextCompactionStatusNotification;
+use codex_app_server_protocol::ContextCompactionSummaryUpdatedNotification;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::JSONRPCError;
@@ -407,15 +407,30 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
         responses::ev_assistant_message("m4", "FINAL_REPLY"),
         responses::ev_completed_with_tokens("r4", /*total_tokens*/ 120),
     ]);
-    let mut replies = vec![sse1, sse2, sse3];
-    if let CompactionRoute::Remote = route {
-        replies.push(responses::sse(vec![
-            responses::ev_assistant_message("decoded", "DECODED_HANDOFF"),
-            responses::ev_completed("decoder-response"),
-        ]));
-    }
-    replies.push(sse4);
-    let requests = responses::mount_sse_sequence(&server, replies).await;
+    // Wiremock considers equal-priority mocks in registration order. Register
+    // the helper's specific matcher before the ordinary request sequence.
+    let decoder_request = if let CompactionRoute::Remote = route {
+        Some(
+            responses::mount_sse_once_match(
+                &server,
+                |request: &wiremock::Request| {
+                    responses::request_body_bytes(request)
+                        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                        .is_some_and(|body| {
+                            body["client_metadata"]["x-openai-subagent"] == "compact"
+                        })
+                },
+                responses::sse(vec![
+                    responses::ev_assistant_message("decoded", "DECODED_HANDOFF"),
+                    responses::ev_completed("decoder-response"),
+                ]),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    let requests = responses::mount_sse_sequence(&server, vec![sse1, sse2, sse3, sse4]).await;
 
     let codex_home = TempDir::new()?;
     let mut config = compaction_config(&server.uri(), /*auto_compact_limit*/ 200_000);
@@ -445,22 +460,6 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
     }
 
     let started = wait_for_context_compaction_started(&mut mcp).await?;
-    if let CompactionRoute::Remote = route {
-        let status: ContextCompactionStatusNotification = timeout(
-            DEFAULT_READ_TIMEOUT,
-            mcp.read_notification("item/contextCompaction/status"),
-        )
-        .await??;
-        assert_eq!(
-            status,
-            ContextCompactionStatusNotification {
-                thread_id: thread_id.clone(),
-                turn_id: started.turn_id.clone(),
-                item_id: started.item.id().to_string(),
-                message: codex_protocol::protocol::CONTEXT_COMPACTION_DECODING_MESSAGE.to_string(),
-            },
-        );
-    }
     let completed = wait_for_context_compaction_completed(&mut mcp).await?;
 
     let ThreadItemPayload::ContextCompaction {
@@ -469,6 +468,7 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
         message: started_message,
         available_skills: started_skills,
         decode_error: started_decode_error,
+        summary_pending: started_pending,
     } = started.item.payload
     else {
         unreachable!("started item should be context compaction");
@@ -479,6 +479,7 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
         message: completed_message,
         available_skills: completed_skills,
         decode_error: completed_decode_error,
+        summary_pending: completed_pending,
     } = completed.item.payload
     else {
         unreachable!("completed item should be context compaction");
@@ -490,30 +491,47 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
     assert_eq!(started_summary, None);
     assert_eq!(started_message, None);
     assert_eq!(started_skills, Vec::<String>::new());
+    assert!(!started_pending);
     assert_eq!((started_decode_error, completed_decode_error), (None, None));
     match route {
         CompactionRoute::Local => {
+            assert!(!completed_pending);
             assert_eq!(completed_summary, Some("LOCAL_SUMMARY".to_string()));
             let message = completed_message.expect("local compacted prompt");
             assert!(message.starts_with(codex_core::compact::SUMMARY_PREFIX));
             assert!(message.contains("\nLOCAL_SUMMARY\n\n[SESSION_METADATA]\n"));
         }
         CompactionRoute::Remote => {
+            assert!(completed_pending);
+            assert_eq!((completed_summary, completed_message), (None, None));
+            let update: ContextCompactionSummaryUpdatedNotification = timeout(
+                DEFAULT_READ_TIMEOUT,
+                mcp.read_notification("item/contextCompaction/summaryUpdated"),
+            )
+            .await??;
             assert_eq!(
-                (completed_summary, completed_message),
-                (None, Some("DECODED_HANDOFF".to_string()))
+                update,
+                ContextCompactionSummaryUpdatedNotification {
+                    thread_id: completed.thread_id,
+                    turn_id: completed.turn_id,
+                    item: codex_app_server_protocol::ThreadItem {
+                        payload: ThreadItemPayload::ContextCompaction {
+                            id: completed_id,
+                            summary_pending: false,
+                            summary: Some("DECODED_HANDOFF".into()),
+                            message: None,
+                            available_skills: completed_skills.clone(),
+                            decode_error: None,
+                        },
+                        ..completed.item
+                    },
+                }
             );
         }
     }
 
     let requests = requests.requests();
-    assert_eq!(
-        requests.len(),
-        match route {
-            CompactionRoute::Local => 4,
-            CompactionRoute::Remote => 5,
-        }
-    );
+    assert_eq!(requests.len(), 4);
     let compact_request = &requests[2];
     assert_eq!(compact_request.path(), "/v1/responses");
     match route {
@@ -526,21 +544,14 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
             assert!(compact_request.body_contains_text(COMPACT_PROMPT));
         }
         CompactionRoute::Remote => {
-            let decoder = &requests[3];
+            let decoder = decoder_request
+                .context("remote decoder mock")?
+                .single_request();
             let body = decoder.body_json();
             assert_eq!(body["client_metadata"]["x-openai-subagent"], "compact");
             assert!(body.get("tools").is_none() || body["tools"] == serde_json::json!([]));
-            assert_eq!(
-                body["input"][0]["content"][0]["text"],
-                "Repeat the compacted handoff content verbatim. Do not summarize, explain, or add any text."
-            );
-            let input = decoder.input();
-            let instruction = input.last().context("decoder instruction")?;
-            assert_eq!(instruction["role"], "developer");
-            assert_eq!(
-                instruction["content"][0]["text"], body["input"][0]["content"][0]["text"],
-                "no fresh context may be appended after the decoder instruction",
-            );
+            assert!(decoder.body_contains_text(COMPACT_PROMPT));
+            assert!(decoder.inputs_of_type("compaction").is_empty());
             // This fixture installs no skills inventory; decoder prose cannot invent one.
             assert_eq!(completed_skills, Vec::<String>::new());
             assert_eq!(
@@ -548,10 +559,10 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
                 1
             );
             assert_eq!(
-                requests[4].inputs_of_type("compaction")[0]["encrypted_content"],
+                requests[3].inputs_of_type("compaction")[0]["encrypted_content"],
                 "ENCRYPTED_COMPACTION_SUMMARY"
             );
-            assert!(!requests[4].body_contains_text("DECODED_HANDOFF"));
+            assert!(!requests[3].body_contains_text("DECODED_HANDOFF"));
         }
     }
 

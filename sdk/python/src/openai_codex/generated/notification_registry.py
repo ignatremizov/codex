@@ -18,6 +18,7 @@ from .v2_all import CommandExecutionOutputDeltaNotification
 from .v2_all import ConfigWarningNotification
 from .v2_all import ContextCompactedNotification
 from .v2_all import ContextCompactionStatusNotification
+from .v2_all import ContextCompactionSummaryUpdatedNotification
 from .v2_all import DeprecationNoticeNotification
 from .v2_all import EnvironmentConnectionNotification
 from .v2_all import ErrorNotification
@@ -107,6 +108,7 @@ KnownNotificationPayload: TypeAlias = (
     | ConfigWarningNotification
     | ContextCompactedNotification
     | ContextCompactionStatusNotification
+    | ContextCompactionSummaryUpdatedNotification
     | DeprecationNoticeNotification
     | EnvironmentConnectionNotification
     | ErrorNotification
@@ -211,6 +213,7 @@ NOTIFICATION_MODELS: dict[str, type[KnownNotificationPayload]] = {
     "item/commandExecution/terminalInteraction": TerminalInteractionNotification,
     "item/completed": ItemCompletedNotification,
     "item/contextCompaction/status": ContextCompactionStatusNotification,
+    "item/contextCompaction/summaryUpdated": ContextCompactionSummaryUpdatedNotification,
     "item/fileChange/outputDelta": FileChangeOutputDeltaNotification,
     "item/fileChange/patchUpdated": FileChangePatchUpdatedNotification,
     "item/mcpToolCall/progress": McpToolCallProgressNotification,
@@ -283,6 +286,7 @@ DIRECT_TURN_ID_NOTIFICATION_TYPES: tuple[type[BaseModel], ...] = (
     CommandExecutionOutputDeltaNotification,
     ContextCompactedNotification,
     ContextCompactionStatusNotification,
+    ContextCompactionSummaryUpdatedNotification,
     ErrorNotification,
     FileChangeOutputDeltaNotification,
     FileChangePatchUpdatedNotification,

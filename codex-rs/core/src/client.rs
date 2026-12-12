@@ -371,6 +371,8 @@ pub struct ModelClient {
     event_sender: Option<Sender<ProtocolEvent>>,
     http_client_factory: HttpClientFactory,
     restored_history: bool,
+    /// Only the isolated compaction summary may pin a provider auth owner for its lifetime.
+    compaction_summary_auth: Option<Arc<crate::codex_delegate::compaction::CompactionDecoder>>,
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
     executed_tool_calls: Option<ExecutedToolCalls>,
@@ -723,6 +725,7 @@ impl ModelClient {
             event_sender: None,
             http_client_factory,
             restored_history: false,
+            compaction_summary_auth: None,
             request_contributors,
             budget_policy: None,
             executed_tool_calls: None,
@@ -772,6 +775,7 @@ impl ModelClient {
         self.session_id_override = session_id_override;
         self.event_sender = Some(event_sender);
         self.codex_responses_headers = thread_extension_data.get::<CodexResponsesHeaders>();
+        self.compaction_summary_auth = thread_extension_data.get();
         self.usage_attribution_policy = thread_extension_data
             .get::<UsageAttributionPolicy>()
             .map(|policy| *policy)
@@ -1468,7 +1472,8 @@ impl ModelClient {
     ///
     /// WebSocket use is controlled by provider capability and session-scoped fallback state.
     pub fn responses_websocket_enabled(&self) -> bool {
-        if !self.state.provider.info().supports_websockets
+        if self.compaction_summary_auth.is_some()
+            || !self.state.provider.info().supports_websockets
             || self.state.disable_websockets.load(Ordering::Relaxed)
         {
             return false;
@@ -2193,9 +2198,21 @@ impl ResponsesHttpExecutor<'_> {
                 .client
                 .current_client_setup(ClientRouting::Workspace)
                 .await?;
-            if expected_auth_owner.as_ref().is_some_and(|owner| {
-                Some(owner) != client_setup.auth_owner.as_ref() || !owner.is_current()
-            }) {
+            if self
+                .client
+                .compaction_summary_auth
+                .as_ref()
+                .is_some_and(|decoder| {
+                    decoder.auth_owner != client_setup.auth_owner
+                        || decoder
+                            .auth_owner
+                            .as_ref()
+                            .is_some_and(|owner| !owner.is_current())
+                })
+                || expected_auth_owner.as_ref().is_some_and(|owner| {
+                    Some(owner) != client_setup.auth_owner.as_ref() || !owner.is_current()
+                })
+            {
                 return Err(CodexErr::TurnAborted);
             }
             let include_internal = self

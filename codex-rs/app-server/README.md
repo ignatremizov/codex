@@ -651,14 +651,20 @@ model-visible skill names in the installed history, not newly activated skills.
 Render the canonical `item/completed` item once; the deprecated `thread/compacted`
 notification is not a second completion.
 
-Remote handoff decoding sends a live-only `item/contextCompaction/status`
-notification with `threadId`, `turnId`, `itemId`, and a `message` such as `Decoding`.
-Apply it only to the matching active compaction; it does not start a new item,
-reset its elapsed time, or appear in persisted replay. A decoder failure is
-reported by `decodeError` on the completed item without undoing successful
-compaction. Historical items lacking this field deserialize as null. Cancellation
-and intentionally skipped decoding are not failures. Clients should show this
-diagnostic even when compacted text is hidden.
+Remote handoff can finish installing a checkpoint while its display summary is
+still decoding. The `item/completed` item then has `summaryPending: true`.
+When decoding finishes, `item/contextCompaction/summaryUpdated` sends `threadId`,
+the original `turnId`, and the updated `item` with the original ID and lifecycle
+times. Replace that item's display data in place; do not treat the update as a
+new item or a turn completion. The terminal display data is also available on
+subsequent history reads. An omitted historical `summaryPending` defaults to
+`false`; a saved pending flag alone does not prove a decoder is still running.
+Failure is reported by `decodeError` without undoing successful compaction.
+Clients should show this diagnostic even when compacted text is hidden.
+
+The legacy live-only `item/contextCompaction/status` notification has `threadId`,
+`turnId`, `itemId`, and `message`. It applies only to the matching active
+compaction and is not persisted.
 
 Local compaction uses a 15-minute response deadline, an output limit of half the
 model context window when known, and bounded session metadata appended to its

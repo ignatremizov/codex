@@ -201,6 +201,7 @@ impl AppEventSender {
                         | AppEvent::ConsolidateAgentMessage { .. }
                         | AppEvent::ConsolidateProposedPlan(_)
                         | AppEvent::CorrectFlushedAgentMessage { .. }
+                        | AppEvent::UpdateCompactionSummary(_)
                 ))
         {
             return;

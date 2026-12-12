@@ -50,6 +50,8 @@ for await (const event of events) {
 }
 ```
 
+For remote compaction, `context.compacted` marks the point where the thread can continue. If `summary_pending` is true, keep its `turn_id` and `item_id`. A later `context.compaction_summary_updated` with those IDs supplies display text or an error for that entry. A one-shot `runStreamed()` can finish before the display summary is ready.
+
 ### Structured output
 
 The Codex agent can produce a JSON response that conforms to a specified schema. The schema can be provided for each turn as a plain JSON object.

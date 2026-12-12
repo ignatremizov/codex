@@ -774,6 +774,56 @@ fn exact_rollback_preserves_persistent_agent_reply_route() {
 }
 
 #[test]
+fn exact_rollback_keeps_compaction_display_only_when_its_checkpoint_survives() {
+    let item = codex_protocol::items::ContextCompactionItem {
+        id: "compaction".into(),
+        summary_pending: true,
+        summary: None,
+        message: None,
+        decode_error: None,
+        available_skills: Vec::new(),
+    };
+    let checkpoint = RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+        thread_id: ThreadId::new(),
+        turn_id: "original".into(),
+        item: TurnItem::ContextCompaction(item.clone()),
+        content_token_count: None,
+        started_at_ms: Some(12),
+        completed_at_ms: 34,
+    }));
+    let summary = RolloutItem::EventMsg(EventMsg::ContextCompactionSummaryUpdated(
+        codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent {
+            turn_id: "original".into(),
+            item: codex_protocol::items::ContextCompactionItem {
+                summary_pending: false,
+                summary: Some("decoded".into()),
+                ..item
+            },
+            started_at_ms: Some(12),
+            completed_at_ms: 34,
+        },
+    ));
+    let earlier = [
+        started("original"),
+        checkpoint,
+        completed("original"),
+        started("later"),
+        summary.clone(),
+        completed("later"),
+    ];
+    assert_eq!(
+        exact_rollback_removed_items(&[earlier.as_slice(), &[marker(/*start*/ 3)]].concat()),
+        vec![false, false, false, true, false, true, true]
+    );
+    assert_eq!(
+        exact_rollback_removed_items(
+            &[earlier.as_slice(), &[marker(/*start*/ 0), summary]].concat()
+        ),
+        vec![true; 8]
+    );
+}
+
+#[test]
 fn route_classification_does_not_pin_client_authored_or_mixed_user_input() {
     let RolloutItem::ResponseItem(route) = persistent_agent_reply_route() else {
         panic!("route envelope");

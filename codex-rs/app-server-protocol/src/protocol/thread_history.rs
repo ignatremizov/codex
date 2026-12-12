@@ -40,6 +40,7 @@ use codex_protocol::protocol::AgentReasoningRawContentEvent;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::ContextCompactedEvent;
+use codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent;
 use codex_protocol::protocol::DynamicToolCallResponseEvent;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -162,6 +163,8 @@ pub struct ThreadHistoryTurnMetadata {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ThreadHistoryChangeSet {
     pub changed_items: Vec<ThreadHistoryItemChange>,
+    /// Presentation updates that must never create a new turn or item.
+    pub compaction_summary_updates: Vec<ThreadHistoryItemChange>,
     pub changed_turns: Vec<ThreadHistoryTurnMetadata>,
     pub removed_turn_ids: Vec<String>,
 }
@@ -169,6 +172,7 @@ pub struct ThreadHistoryChangeSet {
 impl ThreadHistoryChangeSet {
     pub fn is_empty(&self) -> bool {
         self.changed_items.is_empty()
+            && self.compaction_summary_updates.is_empty()
             && self.changed_turns.is_empty()
             && self.removed_turn_ids.is_empty()
     }
@@ -238,6 +242,7 @@ impl ThreadHistoryChangeAccumulator {
             changed_items: self.changed_items.into_iter().flatten().collect(),
             changed_turns: self.changed_turns.into_iter().flatten().collect(),
             removed_turn_ids: self.removed_turn_ids,
+            ..Default::default()
         }
     }
 
@@ -559,6 +564,9 @@ impl ThreadHistoryBuilder {
             EventMsg::ExitedReviewMode(payload) => self.handle_exited_review_mode(payload),
             EventMsg::ItemStarted(payload) => self.handle_item_started(payload, mode),
             EventMsg::ItemCompleted(payload) => self.handle_item_completed(payload, mode),
+            EventMsg::ContextCompactionSummaryUpdated(payload) => {
+                self.handle_context_compaction_summary_updated(payload);
+            }
             EventMsg::RawResponseItem(payload)
                 if matches!(
                     &payload.item,
@@ -1743,11 +1751,47 @@ impl ThreadHistoryBuilder {
         let id = self.next_item_id();
         self.push_item_in_current_turn(ThreadItemPayload::ContextCompaction {
             id,
+            summary_pending: false,
             summary: payload.summary.clone(),
             message: payload.message.clone(),
             decode_error: payload.decode_error.clone(),
             available_skills: payload.available_skills.clone(),
         });
+    }
+
+    fn handle_context_compaction_summary_updated(
+        &mut self,
+        update: &ContextCompactionSummaryUpdatedEvent,
+    ) {
+        if update.item.summary_pending {
+            return;
+        }
+        let tracking_changes = self.is_tracking_changes();
+        let Some(turn) = self.turn_mut(&update.turn_id) else {
+            return;
+        };
+        let Some(index) = turn.item_index.position(&turn.items, &update.item.id) else {
+            return;
+        };
+        let item = &mut turn.items[index];
+        let ThreadItemPayload::ContextCompaction {
+            summary_pending: pending @ true,
+            summary,
+            message,
+            decode_error,
+            ..
+        } = item
+        else {
+            return;
+        };
+        *pending = false;
+        summary.clone_from(&update.item.summary);
+        message.clone_from(&update.item.message);
+        decode_error.clone_from(&update.item.decode_error);
+        if tracking_changes {
+            let item = item.clone();
+            self.record_changed_item(update.turn_id.clone(), item);
+        }
     }
 
     fn handle_entered_review_mode(

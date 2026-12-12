@@ -51,6 +51,11 @@ impl ChatWidget {
                 self.on_inter_agent_message(notification.item.payload, replay_kind.is_some());
                 return;
             }
+            ServerNotification::ContextCompactionSummaryUpdated(notification) => {
+                self.app_event_tx
+                    .send(AppEvent::UpdateCompactionSummary(notification));
+                return;
+            }
             notification => notification,
         };
         // A stale progress event must not even clear a current retry status.
@@ -577,6 +582,7 @@ impl ChatWidget {
             | ServerNotification::ThreadRealtimeItemTranscriptDelta(_)
             | ServerNotification::ThreadRealtimeItemCompleted(_)
             | ServerNotification::ThreadRealtimeOutputAudioDelta(_)
+            | ServerNotification::ContextCompactionSummaryUpdated(_)
             | ServerNotification::WindowsWorldWritableWarning(_)
             | ServerNotification::WindowsSandboxSetupCompleted(_)
             | ServerNotification::AccountLoginCompleted(_)

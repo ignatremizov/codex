@@ -10,6 +10,7 @@ async fn compacted_skill_inventory_is_visible_in_live_and_historical_projection(
         message: None,
         decode_error: None,
         available_skills: vec!["test-tui".into(), "remote-tests".into()],
+        summary_pending: false,
     };
     chat.handle_server_notification(
         ServerNotification::ItemCompleted(ItemCompletedNotification::new(
@@ -64,6 +65,7 @@ fn compaction_started(id: &str) -> ServerNotification {
             message: None,
             available_skills: Vec::new(),
             decode_error: None,
+            summary_pending: false,
         },
         chrono::Utc::now().timestamp_millis(),
     ))
@@ -79,6 +81,7 @@ fn compaction_completed(id: &str) -> ServerNotification {
             message: None,
             available_skills: Vec::new(),
             decode_error: None,
+            summary_pending: false,
         },
         /*started_at_ms*/ None,
         /*completed_at_ms*/ 0,
@@ -324,6 +327,7 @@ async fn compaction_payload_keeps_live_duration_and_full_detail() {
         message: Some("Full prompt\n\nLast line".into()),
         available_skills: vec!["test-tui".into()],
         decode_error: None,
+        summary_pending: false,
     };
     chat.handle_server_notification(
         ServerNotification::ItemCompleted(completed),
@@ -357,6 +361,7 @@ async fn compaction_empty_message_falls_back_to_summary() {
         message: Some(" \n ".into()),
         available_skills: Vec::new(),
         decode_error: None,
+        summary_pending: false,
     };
     chat.handle_server_notification(
         ServerNotification::ItemCompleted(completed),

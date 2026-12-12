@@ -64,6 +64,7 @@ fn standalone_agent_audits_do_not_replace_the_active_model_turn() {
                 );
                 let compaction = ContextCompactionItem {
                     id: "active-compaction".to_string(),
+                    summary_pending: false,
                     summary: Some("Retained summary".to_string()),
                     message: Some("Retained complete compacted prompt".to_string()),
                     decode_error: None,

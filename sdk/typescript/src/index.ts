@@ -8,6 +8,7 @@ export type {
   ItemUpdatedEvent,
   ItemCompletedEvent,
   ContextCompactedEvent,
+  ContextCompactionSummaryUpdatedEvent,
   ThreadError,
   ThreadErrorEvent,
   Usage,

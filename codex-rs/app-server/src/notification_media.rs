@@ -115,6 +115,7 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::ReasoningTextDelta(_)
         | ServerNotification::ContextCompacted(_)
         | ServerNotification::ContextCompactionStatus(_)
+        | ServerNotification::ContextCompactionSummaryUpdated(_)
         | ServerNotification::ModelRerouted(_)
         | ServerNotification::ModelVerification(_)
         | ServerNotification::AuthRecoveryStarted(_)

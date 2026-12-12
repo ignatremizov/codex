@@ -217,6 +217,8 @@ async fn build_and_install_compaction(
         checkpoint,
         compaction_response_id,
         token_usage,
+        presentation,
+        activity_cutoff,
         owned_client_session: _owned_client_session,
     } = attempt;
     let compaction_summary_tokens = token_usage.as_ref().map(|usage| usage.output_tokens);
@@ -251,22 +253,25 @@ async fn build_and_install_compaction(
             replacement_step_context.to_turn_context_item(),
             world_state_baseline,
             rejected_audio_file_ids,
-            CompactedHistoryInstallation::Prefix(PrefixCompactionInstallation {
-                prefix,
-                prefix_context,
-                initial_context,
-                reset_world_state_sections: world_state
-                    .full_context_excluded_section_ids()
-                    .chain(cutoff_world_state.full_context_excluded_section_ids())
-                    .collect(),
-                model_info: &model_info,
-                completion_source_items,
-                compaction_response_id,
-                compaction_summary_tokens,
-                reviewer_compaction_hash,
-                turn_context,
-                started_item: needs_start.then_some(&compaction_item),
-            }),
+            CompactedHistoryInstallation::Prefix(
+                PrefixCompactionInstallation {
+                    prefix,
+                    prefix_context,
+                    initial_context,
+                    reset_world_state_sections: world_state
+                        .full_context_excluded_section_ids()
+                        .chain(cutoff_world_state.full_context_excluded_section_ids())
+                        .collect(),
+                    model_info: &model_info,
+                    completion_source_items,
+                    compaction_response_id,
+                    compaction_summary_tokens,
+                    reviewer_compaction_hash,
+                    turn_context,
+                    started_item: needs_start.then_some(&compaction_item),
+                },
+                activity_cutoff,
+            ),
         )
         .await?
     } else {
@@ -298,7 +303,11 @@ async fn build_and_install_compaction(
             replacement_step_context.to_turn_context_item(),
             world_state_baseline,
             rejected_audio_file_ids,
-            installation,
+            CompactedHistoryInstallation::Complete(
+                installation,
+                /*trace*/ None,
+                activity_cutoff,
+            ),
         )
         .await?
     };
@@ -339,37 +348,18 @@ async fn build_and_install_compaction(
     if let TurnItem::ContextCompaction(item) = &mut compaction_item {
         item.available_skills =
             crate::compact_skills_inventory::available_skill_names(&installed_history);
-        if !run.cancellation.is_cancelled()
-            && crate::compact_handoff_summary::should_decode_remote_compaction_handoff(
-                &compaction_turn_context.config,
-            )
-        {
-            sess.emit_transient_context_compaction_status(
-                compaction_turn_context,
-                item.id.clone(),
-                codex_protocol::protocol::CONTEXT_COMPACTION_DECODING_MESSAGE.to_string(),
-            )
-            .await;
-        }
-        match crate::compact_handoff_summary::summarize_remote_compaction_handoff(
-            sess,
-            compaction_turn_context,
-            &installed_history,
-            run.cancellation,
-        )
-        .await
-        {
-            crate::compact_handoff_summary::RemoteCompactionHandoff::Skipped => {}
-            crate::compact_handoff_summary::RemoteCompactionHandoff::Decoded(message) => {
-                item.message = Some(message);
-            }
-            crate::compact_handoff_summary::RemoteCompactionHandoff::Failed(error) => {
-                item.decode_error = Some(error);
-            }
-        }
     }
-    sess.emit_turn_item_completed(compaction_turn_context, compaction_item)
-        .await;
+    if let Some(presentation) = presentation
+        && !run.cancellation.is_cancelled()
+        && let TurnItem::ContextCompaction(item) = compaction_item
+    {
+        presentation
+            .attach(sess, compaction_turn_context, item)
+            .await;
+    } else {
+        sess.emit_turn_item_completed(compaction_turn_context, compaction_item)
+            .await;
+    }
     Ok(true)
 }
 

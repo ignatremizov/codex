@@ -55,6 +55,7 @@ pub(super) struct HistoryPublicationHandle {
     live_thread: Option<codex_thread_store::LiveThread>,
     state: Arc<tokio::sync::Mutex<SessionState>>,
     event_sender: async_channel::Sender<codex_protocol::protocol::Event>,
+    compaction_activity: Option<Arc<super::compaction_activity::CompactionActivity>>,
     parent_observer_event_tx: Option<async_channel::Sender<Event>>,
     thread_id: codex_protocol::ThreadId,
     trace: codex_rollout_trace::ThreadTraceContext,
@@ -134,6 +135,7 @@ impl Session {
         let failure = Arc::clone(&self.history_publication.failure);
         let admission = Arc::clone(&self.submission_admission);
         let tx_event = self.tx_event.clone();
+        let compaction_activity = self.compaction_activity.clone();
         let parent_observer_event_tx = self.parent_observer_event_tx.get().cloned();
         let trace = self.services.rollout_thread_trace.clone();
         let mcp_runtime = Arc::clone(&self.services.mcp_runtime);
@@ -165,6 +167,11 @@ impl Session {
             {
                 let mut state = state.lock().await;
                 install(&mut state);
+                if let Some(activity) = &compaction_activity {
+                    for event in &events {
+                        activity.record(&event.id, &event.msg);
+                    }
+                }
             }
             let mut primary_event = super::sub_agent_completion::PrimaryEventEnqueue::Enqueued;
             let trusted_guardian = {
@@ -298,6 +305,7 @@ impl Session {
             live_thread: self.live_thread().cloned(),
             state: Arc::clone(&self.state),
             event_sender: self.tx_event.clone(),
+            compaction_activity: self.compaction_activity.clone(),
             parent_observer_event_tx: self.parent_observer_event_tx.get().cloned(),
             thread_id: self.thread_id,
             trace: self.services.rollout_thread_trace.clone(),
@@ -369,6 +377,7 @@ impl HistoryPublicationHandle {
         let state = Arc::clone(&self.state);
         let failure = Arc::clone(&self.publication.failure);
         let event_sender = self.event_sender.clone();
+        let compaction_activity = self.compaction_activity.clone();
         let parent_observer_event_tx = self.parent_observer_event_tx.clone();
         let thread_id = self.thread_id;
         let trace = self.trace.clone();
@@ -425,7 +434,13 @@ impl HistoryPublicationHandle {
             outcome.stage = "live installation";
             let result = {
                 let mut state = state.lock().await;
-                install(&mut state)
+                let result = install(&mut state);
+                if let Some(activity) = &compaction_activity {
+                    for event in &events {
+                        activity.record(&event.id, &event.msg);
+                    }
+                }
+                result
             };
             if let Some(state_db) = state_db {
                 codex_rollout::state_db::mark_thread_memory_mode_polluted(

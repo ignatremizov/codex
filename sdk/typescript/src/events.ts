@@ -64,10 +64,24 @@ export type ItemCompletedEvent = {
 /** Indicates that the conversation context was compacted. */
 export type ContextCompactedEvent = {
   type: "context.compacted";
+  /** Present when a display summary is being prepared for this compaction. */
+  turn_id?: string;
+  item_id?: string;
+  summary_pending?: boolean;
   summary: string | null;
   message: string | null;
   decode_error: string | null;
   available_skills: string[];
+};
+
+/** Updates the original compaction entry after its display summary settles. */
+export type ContextCompactionSummaryUpdatedEvent = {
+  type: "context.compaction_summary_updated";
+  turn_id: string;
+  item_id: string;
+  summary: string | null;
+  message: string | null;
+  decode_error: string | null;
 };
 
 /** Fatal error emitted by the stream. */
@@ -91,4 +105,5 @@ export type ThreadEvent =
   | ItemUpdatedEvent
   | ItemCompletedEvent
   | ContextCompactedEvent
+  | ContextCompactionSummaryUpdatedEvent
   | ThreadErrorEvent;

@@ -42,6 +42,19 @@ pub(super) fn materialized_thread_turns(store: &ThreadEventStore) -> Option<Vec<
                     turn.items.push(completed.item.clone());
                 }
             }
+            ServerNotification::ContextCompactionSummaryUpdated(update) => {
+                if let Some(item) = turns
+                    .iter_mut()
+                    .find(|turn| turn.id == update.turn_id)
+                    .and_then(|turn| {
+                        turn.items
+                            .iter_mut()
+                            .find(|item| item.id() == update.item.id())
+                    })
+                {
+                    super::compaction_summary::apply_to_item(&mut item.payload, update);
+                }
+            }
             ServerNotification::TurnCompleted(completed) => {
                 let mut matches = turns.iter_mut().filter(|turn| turn.id == completed.turn.id);
                 let turn = matches.next()?;
@@ -76,6 +89,7 @@ pub(super) fn event_changes_materialized_turns(event: &ThreadBufferedEvent) -> b
                 | ServerNotification::TurnCompleted(_)
                 | ServerNotification::ItemStarted(_)
                 | ServerNotification::ItemCompleted(_)
+                | ServerNotification::ContextCompactionSummaryUpdated(_)
                 | ServerNotification::ThreadReverted(_)))
 }
 

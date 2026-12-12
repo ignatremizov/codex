@@ -181,9 +181,9 @@ pub struct ConfigToml {
     pub daybreak: Option<bool>,
     /// Review model override used by the `/review` feature.
     pub review_model: Option<String>,
-    /// Model override used to decode remote compaction handoff text for display.
+    /// Model used to summarize the conversation for display alongside remote compaction.
     pub remote_compaction_handoff_model: Option<String>,
-    /// Fallback model used when remote compaction handoff decoding fails.
+    /// Fallback model for eligible display-summary failures during remote compaction.
     pub remote_compaction_handoff_fallback_model: Option<String>,
 
     /// Provider to use from the model_providers map.

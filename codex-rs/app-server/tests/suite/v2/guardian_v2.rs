@@ -406,9 +406,10 @@ async fn parent_response(
     let events = if request["client_metadata"]["x-openai-subagent"] == "compact" {
         // Presentation decoding is a separate isolated request, not parent or Guardian work.
         assert!(request.get("tools").is_none() || request["tools"] == json!([]));
-        assert_eq!(
-            request["input"][0]["content"][0]["text"],
-            "Repeat the compacted handoff content verbatim. Do not summarize, explain, or add any text."
+        assert!(
+            request["input"]
+                .as_array()
+                .is_some_and(|items| items.iter().all(|item| item["type"] != "compaction"))
         );
         vec![
             responses::ev_assistant_message("decoded-handoff", "Decoded root summary."),

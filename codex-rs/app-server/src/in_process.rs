@@ -148,6 +148,7 @@ fn server_notification_requires_delivery(
             | ServerNotification::ProcessExited(_)
             | ServerNotification::ThreadSampleTextDelta(_)
             | ServerNotification::TurnCompleted(_)
+            | ServerNotification::ContextCompactionSummaryUpdated(_)
             | ServerNotification::ThreadQueueChanged(_)
             | ServerNotification::ThreadSettingsUpdated(_)
             | ServerNotification::ThreadAttachmentUpdated(_)
@@ -156,6 +157,9 @@ fn server_notification_requires_delivery(
                 item: codex_app_server_protocol::ThreadItem {
                     payload: ThreadItemPayload::AgentMessage {
                         delivery: Some(AgentMessageDelivery::Async),
+                        ..
+                    } | ThreadItemPayload::ContextCompaction {
+                        summary_pending: true,
                         ..
                     },
                     ..
@@ -1352,6 +1356,25 @@ mod tests {
             &ServerNotification::ThreadQueueChanged(ThreadQueueChangedNotification {
                 thread_id: "thread-1".to_string(),
             })
+        ));
+        assert!(server_notification_requires_delivery(
+            "test",
+            &ServerNotification::ContextCompactionSummaryUpdated(
+                codex_app_server_protocol::ContextCompactionSummaryUpdatedNotification {
+                    thread_id: "thread-1".into(),
+                    turn_id: "turn-1".into(),
+                    item: codex_app_server_protocol::ThreadItem::untimed(
+                        ThreadItemPayload::ContextCompaction {
+                            id: "compact-1".into(),
+                            summary_pending: false,
+                            summary: Some("Decoded".into()),
+                            message: None,
+                            decode_error: None,
+                            available_skills: Vec::new(),
+                        },
+                    ),
+                }
+            )
         ));
         assert!(server_notification_requires_delivery(
             "test",

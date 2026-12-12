@@ -11,6 +11,7 @@ async fn request(cancellation: CancellationToken) -> DecoderRequest {
     let (parent, turn, _events) = crate::session::tests::make_session_and_context_with_rx().await;
     DecoderRequest {
         config: turn.config.as_ref().clone(),
+        auth_owner: parent.services.model_client.auth_owner(),
         parent,
         turn,
         history: InitialHistory::New,

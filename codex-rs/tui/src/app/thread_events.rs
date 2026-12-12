@@ -135,6 +135,8 @@ pub(super) struct ThreadEventStore {
     // Replay still needs the current turn's start after it falls out of the event buffer.
     pub(super) evicted_active_turn: Option<Box<Turn>>,
     pub(super) buffer_truncated: bool,
+    /// Older pages started before this watermark may have missed an evicted late summary.
+    pub(super) compaction_summary_evictions: u64,
     // Retain the active item even if its start falls out of the bounded replay buffer.
     pub(super) active_reasoning_item: Option<codex_app_server_protocol::ItemStartedNotification>,
     pub(super) terminal_waits: std::collections::BTreeMap<
@@ -182,6 +184,7 @@ impl ThreadEventStore {
                         notification.as_ref(),
                         ServerNotification::HookStarted(_)
                             | ServerNotification::HookCompleted(_)
+                            | ServerNotification::ContextCompactionSummaryUpdated(_)
                             | ServerNotification::McpServerStatusUpdated(_)
                             | ServerNotification::McpServerOauthLoginCompleted(_)
                     )
@@ -206,6 +209,7 @@ impl ThreadEventStore {
             pending_cloud_turn: None,
             evicted_active_turn: None,
             buffer_truncated: false,
+            compaction_summary_evictions: 0,
             active_reasoning_item: None,
             terminal_waits: Default::default(),
             latest_turn_id: None,
@@ -250,8 +254,14 @@ impl ThreadEventStore {
             .map(|prefix| self.buffer.split_off(prefix.min(self.buffer.len())));
         let mut notification_bytes = 0;
         let mut agent_delta_bytes = 0;
+        let mut discarded_summaries = 0;
         self.buffer.retain_mut(|event| {
             if !keep(event) {
+                if matches!(event, ThreadBufferedEvent::Notification(notification)
+                    if matches!(notification.as_ref(), ServerNotification::ContextCompactionSummaryUpdated(_)))
+                {
+                    discarded_summaries += 1;
+                }
                 return false;
             }
             if let ThreadBufferedEvent::Notification(notification) = event {
@@ -263,6 +273,7 @@ impl ThreadEventStore {
             }
             true
         });
+        self.compaction_summary_evictions += discarded_summaries;
         self.buffered_agent_message_delta_bytes = agent_delta_bytes;
         self.buffered_notification_bytes = notification_bytes;
         if let Some(tail) = tail {
@@ -439,6 +450,20 @@ impl ThreadEventStore {
                     }) =>
             {
                 self.active_reasoning_item = None;
+            }
+            ServerNotification::ContextCompactionSummaryUpdated(update) => {
+                if let Some(item) = self
+                    .turns
+                    .iter_mut()
+                    .find(|turn| turn.id == update.turn_id)
+                    .and_then(|turn| {
+                        turn.items
+                            .iter_mut()
+                            .find(|item| item.id() == update.item.id())
+                    })
+                {
+                    super::compaction_summary::apply_to_item(&mut item.payload, update);
+                }
             }
             _ => {}
         }

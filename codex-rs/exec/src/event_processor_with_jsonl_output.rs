@@ -39,6 +39,7 @@ use crate::exec_events::CollabToolCallStatus;
 use crate::exec_events::CommandExecutionItem;
 use crate::exec_events::CommandExecutionStatus as ExecCommandExecutionStatus;
 use crate::exec_events::ContextCompactedEvent;
+use crate::exec_events::ContextCompactionSummaryUpdatedEvent;
 use crate::exec_events::ErrorItem;
 use crate::exec_events::FileChangeItem;
 use crate::exec_events::FileUpdateChange;
@@ -558,13 +559,17 @@ impl EventProcessorWithJsonOutput {
                 self.collect_spawn(&notification.thread_id, &notification.item, &mut events);
                 match notification.item.payload {
                     ThreadItemPayload::ContextCompaction {
+                        id,
+                        summary_pending,
                         summary,
                         message,
                         decode_error,
                         available_skills,
-                        ..
                     } => {
                         events.push(ThreadEvent::ContextCompacted(ContextCompactedEvent {
+                            turn_id: summary_pending.then_some(notification.turn_id),
+                            item_id: summary_pending.then_some(id),
+                            summary_pending,
                             summary,
                             message,
                             decode_error,
@@ -588,6 +593,27 @@ impl EventProcessorWithJsonOutput {
                             events.push(ThreadEvent::ItemCompleted(ItemCompletedEvent { item }));
                         }
                     }
+                }
+                CodexStatus::Running
+            }
+            ServerNotification::ContextCompactionSummaryUpdated(notification) => {
+                if let ThreadItemPayload::ContextCompaction {
+                    id,
+                    summary,
+                    message,
+                    decode_error,
+                    ..
+                } = notification.item.payload
+                {
+                    events.push(ThreadEvent::ContextCompactionSummaryUpdated(
+                        ContextCompactionSummaryUpdatedEvent {
+                            turn_id: notification.turn_id,
+                            item_id: id,
+                            summary,
+                            message,
+                            decode_error,
+                        },
+                    ));
                 }
                 CodexStatus::Running
             }

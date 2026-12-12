@@ -324,6 +324,16 @@ impl From<&codex_protocol::protocol::ItemCompletedEvent> for ThreadItem {
     }
 }
 
+impl From<&codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent> for ThreadItem {
+    fn from(event: &codex_protocol::protocol::ContextCompactionSummaryUpdatedEvent) -> Self {
+        Self::completed(
+            CoreTurnItem::ContextCompaction(event.item.clone()).into(),
+            event.started_at_ms,
+            event.completed_at_ms,
+        )
+    }
+}
+
 impl std::borrow::Borrow<ThreadItemPayload> for ThreadItem {
     fn borrow(&self) -> &ThreadItemPayload {
         &self.payload
@@ -681,6 +691,9 @@ pub enum ThreadItemPayload {
     #[ts(rename_all = "camelCase")]
     ContextCompaction {
         id: String,
+        /// The checkpoint is installed; its display summary has not arrived yet.
+        #[serde(default)]
+        summary_pending: bool,
         summary: Option<String>,
         message: Option<String>,
         decode_error: Option<String>,
@@ -707,6 +720,16 @@ pub struct ContextCompactionStatusNotification {
     pub turn_id: String,
     pub item_id: String,
     pub message: String,
+}
+
+/// Replaces the display data of a previously completed context compaction item.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ContextCompactionSummaryUpdatedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item: ThreadItem,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
@@ -1421,6 +1444,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
             }
             CoreTurnItem::ContextCompaction(compaction) => Self::ContextCompaction {
                 id: compaction.id,
+                summary_pending: compaction.summary_pending,
                 summary: compaction.summary,
                 message: compaction.message,
                 decode_error: compaction.decode_error,

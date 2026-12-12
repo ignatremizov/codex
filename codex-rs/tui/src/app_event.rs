@@ -1639,6 +1639,8 @@ pub(crate) enum AppEvent {
         item: (String, String),
         cell: crate::history_cell::AgentMarkdownCell,
     },
+    /// Settle presentation for an already completed compaction, without creating a new row.
+    UpdateCompactionSummary(codex_app_server_protocol::ContextCompactionSummaryUpdatedNotification),
 
     /// Replace the contiguous run of streaming `ProposedPlanStreamCell`s at the
     /// end of the transcript with a single source-backed `ProposedPlanCell`.
