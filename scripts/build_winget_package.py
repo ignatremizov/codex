@@ -18,6 +18,17 @@ def prepare_winget_package(package: Path) -> None:
     manifest_path = package / "codex-resources/voice/manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["sha256"][entrypoint] = manifest["sha256"].pop("bin/codex.exe")
+    patch_launcher = package / "codex-path/apply_patch.bat"
+    if patch_launcher.is_file():
+        # Retarget the existing wrapper without changing its flags or CRLFs.
+        original_command = b'"%~dp0..\\bin\\codex.exe"'
+        launcher = patch_launcher.read_bytes()
+        if launcher.count(original_command) != 1:
+            raise ValueError("WinGet requires the canonical apply_patch launcher")
+        relocated_command = f'"%~dp0..\\{entrypoint}"'.encode("ascii")
+        patch_launcher.write_bytes(
+            launcher.replace(original_command, relocated_command)
+        )
     (package / "bin/codex.exe").rename(package / entrypoint)
     (package / "bin/codex-code-mode-host.exe").rename(
         package / "codex-code-mode-host.exe"

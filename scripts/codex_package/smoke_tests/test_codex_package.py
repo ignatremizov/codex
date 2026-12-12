@@ -8,6 +8,7 @@ ROOT_OF_EXTRACTED_PACKAGE
 │   └── codex-exec-server[.exe]
 ├── codex-package.json
 ├── codex-path
+│   ├── apply_patch                      # apply_patch.bat on Windows
 │   └── rg[.exe]
 └── codex-resources
     ├── bwrap                             # Linux only
@@ -69,6 +70,32 @@ def test_cli_version_matches_release_sources(package: SmokePackage) -> None:
     manifest = tomllib.loads((root / "codex-rs/Cargo.toml").read_text())
     version = manifest["workspace"]["package"]["version"]
     assert package.cli_version_banner == f"codex-cli {version}\n"
+
+
+@pytest.mark.parametrize("variant", ["cli_root", "app_server_root"])
+def test_packaged_apply_patch_writes_a_file(
+    package: SmokePackage, variant: str, tmp_path: Path
+) -> None:
+    root = getattr(package, variant)
+    if "windows" in package.target:
+        launcher = root / "codex-path/apply_patch.bat"
+        shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        command = [str(shell), "/d", "/c", "call", str(launcher)]
+    else:
+        launcher = root / "codex-path/apply_patch"
+        command = [str(launcher)]
+    assert launcher.is_file() and not launcher.is_symlink()
+    subprocess.run(
+        command,
+        cwd=tmp_path,
+        env=package.environment,
+        input="*** Begin Patch\n*** Add File: patched.txt\n+package smoke\n*** End Patch\n",
+        text=True,
+        check=True,
+        capture_output=True,
+        timeout=45,
+    )
+    assert (tmp_path / "patched.txt").read_text() == "package smoke\n"
 
 
 @pytest.mark.parametrize("variant", ["cli_root", "app_server_root"])

@@ -3,7 +3,14 @@ load("//:defs.bzl", "codex_rust_crate")
 codex_rust_crate(
     name = "exec",
     crate_name = "codex_exec",
-    integration_compile_data_extra = ["tests/fixtures/apply_patch_freeform_final.txt"],
+    extra_binaries_non_windows = [
+        "//codex-rs/bwrap:bwrap",
+        "//codex-rs/cli:codex",
+    ],
+    integration_compile_data_extra = [
+        "tests/fixtures/apply_patch_freeform_final.txt",
+        "//:scripts/codex_package/apply_patch",
+    ],
     test_shard_counts = {
         "exec-all-test": 8,
     },
