@@ -375,7 +375,7 @@ async fn decoder_overrides_parent_instruction_provenance_and_side_effects() {
             config.developer_instructions
         ),
         (
-            Some("Summarize for a person.".to_string()),
+            Some(HANDOFF_INSTRUCTIONS.to_string()),
             Some(BaseInstructionsProvenance::Custom),
             None
         ),

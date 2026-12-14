@@ -8,6 +8,7 @@ use codex_core::NewThread;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
+use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_core::config::CurrentTimeReminderConfig;
 use codex_core::config::MultiAgentMessageDelivery;
 use codex_core::config::RolloutBudgetConfig;
@@ -63,7 +64,7 @@ use tokio::time::timeout;
 use wiremock::ResponseTemplate;
 
 const WAIT: Duration = Duration::from_secs(/*secs*/ 30);
-const SEED: &str = "The original user request";
+const SEED: &str = "Update the Playwright tests and capture screenshots of the retry flow.";
 const ANSWER: &str = "The original visible answer";
 const CHECKPOINT: &str = "CANONICAL_CHECKPOINT";
 const SUMMARY: &str = "LOCAL_PRESENTATION_SUMMARY";
@@ -130,6 +131,19 @@ fn assert_checkpoint_input(body: &Value) {
     let serialized = body.to_string();
     assert!(!serialized.contains(SUMMARY));
     assert!(!serialized.contains(SUMMARY_PROMPT));
+}
+
+fn assert_final_summary_request(body: &Value, prompt: &str) {
+    let task = body["input"]
+        .as_array()
+        .and_then(|input| input.last())
+        .expect("summary request after the captured conversation");
+    assert_eq!(task["type"], "message");
+    assert_eq!(task["role"], "user");
+    assert_eq!(
+        task["content"],
+        json!([{"type": "input_text", "text": prompt}])
+    );
 }
 
 async fn submit_followup(thread: &CodexThread, prompt: &str) -> Result<()> {
@@ -299,7 +313,12 @@ async fn remote_checkpoint_is_independent_of_summary_model(
         .iter()
         .map(responses::ResponsesRequest::body_json)
         .filter(is_helper)
-        .map(|body| body["model"].as_str().expect("helper model").to_owned())
+        .map(|body| {
+            // The seed turn has no assistant reply. Its actionable request must stay in history.
+            assert_final_summary_request(&body, SUMMARIZATION_PROMPT);
+            assert!(body.to_string().contains(SEED));
+            body["model"].as_str().expect("helper model").to_owned()
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         helpers,
@@ -468,7 +487,11 @@ async fn remote_and_local_compaction_run_concurrently(outcome: RemoteOutcome) ->
     .context("both compactors must send requests before remote inference finishes")?;
     let helper_body = helper_request.body_json();
     let helper_input = helper_body["input"].as_array().context("summary input")?;
-    assert_eq!(helper_request.message_input_texts("user"), [SEED]);
+    assert_eq!(
+        helper_request.message_input_texts("user"),
+        [SEED, SUMMARY_PROMPT]
+    );
+    assert_final_summary_request(&helper_body, SUMMARY_PROMPT);
     let assistant_text = helper_input
         .iter()
         .filter(|item| item["type"] == "message" && item["role"] == "assistant")
@@ -476,13 +499,6 @@ async fn remote_and_local_compaction_run_concurrently(outcome: RemoteOutcome) ->
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
     assert_eq!(assistant_text, vec![ANSWER]);
-    assert!(
-        helper_request
-            .message_input_texts("developer")
-            .iter()
-            .any(|text| text == SUMMARY_PROMPT),
-        "the helper must receive the summarization prompt as an instruction"
-    );
     for private_context in [
         CHECKPOINT,
         "PARENT_BASE_INSTRUCTIONS",
@@ -1152,6 +1168,7 @@ async fn summary_includes_visible_activity_only_through_the_checkpoint_boundary(
             .body_contains_text(NEXT_OUTPUT)
     );
     let helper_body = helper_request.body_json();
+    assert_final_summary_request(&helper_body, SUMMARIZATION_PROMPT);
     let evidence = helper_body.to_string();
     for visible in [PRIOR_COMMAND, PRIOR_OUTPUT, CHILD_RESULT] {
         assert_eq!(

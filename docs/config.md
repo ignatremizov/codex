@@ -476,6 +476,8 @@ compaction only; remote V2 compaction has its own server-side behavior.
 
 Remote compaction captures one conversation boundary. The provider creates the checkpoint used for subsequent turns and resume. In parallel, Codex asks an isolated helper to summarize user messages, public assistant answers, and recent tool and agent activity at that boundary. The helper uses a model request, so generating the display summary can consume additional tokens.
 
+The helper receives `compact_prompt` (or the default handoff request) as the final message after the captured conversation and activity. It is asked to preserve decisions, constraints, concrete references, verification results, and remaining work. The displayed handoff can only cover evidence available at that boundary.
+
 The helper can see short excerpts from eligible commands and their output, file-change paths, MCP results and agent updates. The activity excerpts have a combined 12 KiB limit across up to 64 entries. Commands marked for presentation only, private agent context and raw media stay out of the helper request. On resume, activity coverage depends on the records retained in the saved thread.
 
 The thread can continue as soon as the provider checkpoint is installed. While the summary is pending, the original compaction entry shows an indicator. Its text or failure appears on that entry even if another turn has since completed. The rollout records the update with the original turn and item IDs so the transcript can display it at the compaction on replay.

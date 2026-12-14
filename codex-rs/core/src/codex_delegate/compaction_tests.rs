@@ -15,6 +15,7 @@ async fn request(cancellation: CancellationToken) -> DecoderRequest {
         parent,
         turn,
         history: InitialHistory::New,
+        prompt: crate::compact::SUMMARIZATION_PROMPT.to_owned(),
         cancellation,
         deadline: Instant::now() + Duration::from_secs(/*secs*/ 30),
     }

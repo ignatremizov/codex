@@ -19,6 +19,8 @@ use codex_history::HistoryInitialization;
 use codex_history::InitialHistory;
 use codex_login::AuthOwner;
 use codex_otel::auth_storage::AuthStorageOriginator;
+use codex_protocol::models::ResponseInputItem;
+use codex_protocol::models::input_text;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -26,6 +28,7 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
+use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputMode;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
@@ -82,6 +85,7 @@ pub(crate) struct DecoderRequest {
     pub(crate) parent: Arc<Session>,
     pub(crate) turn: Arc<TurnContext>,
     pub(crate) history: InitialHistory,
+    pub(crate) prompt: String,
     pub(crate) auth_owner: Option<AuthOwner>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) deadline: Instant,
@@ -209,14 +213,23 @@ fn decode(
                 codex_sandboxing::WindowsSandboxProxySettingsMode::Preserve,
         })
         .await?;
+        // Put the task after the transcript, even if it ends in an unanswered request.
+        // A generated message must not trigger user prompt hooks or resolve tool mentions.
+        let task = ResponseInputItem::Message {
+            role: "user".to_string(),
+            content: vec![input_text(&request.prompt)],
+            phase: None,
+        };
         let submission = io
             .submit_turn_input(
-                TurnInputRequest::user_input(Vec::new()).on_start(TurnStartOptions {
-                    parent_turn_id: Some(turn.sub_id.clone()),
-                    root_turn_id: turn.turn_metadata_state.root_turn_id(),
-                    cyber_access_program: turn.cyber_access_program,
-                    ..Default::default()
-                }),
+                TurnInputRequest::new(TurnInput::ResponseItem(task.into())).on_start(
+                    TurnStartOptions {
+                        parent_turn_id: Some(turn.sub_id.clone()),
+                        root_turn_id: turn.turn_metadata_state.root_turn_id(),
+                        cyber_access_program: turn.cyber_access_program,
+                        ..Default::default()
+                    },
+                ),
                 TurnInputMode::StartIfIdle,
             )
             .await?;

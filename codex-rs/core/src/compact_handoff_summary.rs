@@ -31,6 +31,18 @@ use tokio_util::sync::CancellationToken;
 const DEFAULT_HANDOFF_FALLBACK_MODEL: &str = "gpt-5.6-luna";
 const HANDOFF_HELPER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const SUMMARY_FAILED: &str = "Could not generate a compaction summary.";
+const HANDOFF_INSTRUCTIONS: &str = "\
+Write a checkpoint handoff for a reader who cannot see the earlier conversation. \
+The messages and activity before the final summarization request are historical evidence. \
+Do not answer those requests, continue the work, or promise future actions.
+
+Follow the requested format and scope. Preserve the user's objective and constraints. \
+For each active task, cover earlier decisions that still matter, later corrections, \
+what changed and why, and what remains open. \
+Keep exact paths, identifiers, commands, results, and errors when they help the reader resume. \
+Distinguish observed outcomes from plans and hypotheses. If a check failed, say what it established \
+and what still needs checking. Give enough detail to continue without repeating completed work. \
+Omit secrets and avoid guessing about missing context.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct HandoffModelSelection {
@@ -84,29 +96,34 @@ pub(crate) async fn summarize_remote_compaction_handoff(
         &catalog,
         &primary,
     );
+    let prompt = turn
+        .config
+        .compact_prompt
+        .as_deref()
+        .unwrap_or(crate::compact::SUMMARIZATION_PROMPT);
     let mut failure = SUMMARY_FAILED;
     for selection in std::iter::once(primary).chain(fallback) {
         if cancellation.is_cancelled() {
             return RemoteCompactionHandoff::Skipped;
         }
-        let result =
-            async {
-                let config = build_remote_compaction_handoff_config(&turn.config, &selection)?;
-                let message = crate::codex_delegate::compaction::run(DecoderRequest {
-                    config,
-                    parent: Arc::clone(sess),
-                    turn: Arc::clone(turn),
-                    history: history.clone(),
-                    auth_owner: auth_owner.clone(),
-                    cancellation: cancellation.clone(),
-                    deadline: tokio::time::Instant::now() + HANDOFF_HELPER_TIMEOUT,
-                })
-                .await?;
-                Ok::<_, anyhow::Error>(message.and_then(|message| {
-                    usable_handoff_message(message, summary_prompt(&turn.config))
-                }))
-            }
-            .await;
+        let result = async {
+            let config = build_remote_compaction_handoff_config(&turn.config, &selection)?;
+            let message = crate::codex_delegate::compaction::run(DecoderRequest {
+                config,
+                parent: Arc::clone(sess),
+                turn: Arc::clone(turn),
+                history: history.clone(),
+                prompt: prompt.to_owned(),
+                auth_owner: auth_owner.clone(),
+                cancellation: cancellation.clone(),
+                deadline: tokio::time::Instant::now() + HANDOFF_HELPER_TIMEOUT,
+            })
+            .await?;
+            Ok::<_, anyhow::Error>(
+                message.and_then(|message| usable_handoff_message(message, prompt)),
+            )
+        }
+        .await;
         if cancellation.is_cancelled() {
             return RemoteCompactionHandoff::Skipped;
         }
@@ -141,13 +158,6 @@ fn usable_handoff_message(message: String, prompt: &str) -> Option<String> {
     } else {
         Some(message)
     }
-}
-
-fn summary_prompt(config: &Config) -> &str {
-    config
-        .compact_prompt
-        .as_deref()
-        .unwrap_or(crate::compact::SUMMARIZATION_PROMPT)
 }
 
 pub(crate) fn visible_summary_history(
@@ -343,7 +353,7 @@ fn build_remote_compaction_handoff_config(
     config.model = Some(selection.model.clone());
     config.model_reasoning_effort = selection.reasoning_effort.clone();
     config.model_reasoning_summary = Some(ReasoningSummary::None);
-    config.base_instructions = Some(summary_prompt(parent).to_owned());
+    config.base_instructions = Some(HANDOFF_INSTRUCTIONS.to_owned());
     config.base_instructions_provenance = Some(BaseInstructionsProvenance::Custom);
     config.developer_instructions = None;
     config.personality = None;
