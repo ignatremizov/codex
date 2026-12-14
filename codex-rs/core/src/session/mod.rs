@@ -600,6 +600,12 @@ pub(crate) struct CompactionPrefix {
     pub(crate) auth_owner: Option<AuthOwner>,
 }
 
+/// The committed replacement and the boundary before any unchanged live suffix.
+pub(crate) struct PublishedCompaction {
+    pub(crate) history: Arc<Vec<ResponseItemEnvelope>>,
+    compacted_prefix_len: usize,
+}
+
 pub(crate) enum CompactedHistoryInstallation<'a> {
     /// Install a local audio-only checkpoint if this exact history is still current.
     AudioBudget {
@@ -5311,6 +5317,7 @@ impl Session {
             installation.into(),
         )
         .await
+        .map(|published| published.map(|published| published.history))
     }
 
     fn preserve_parent_tool_declarations(&self) -> bool {

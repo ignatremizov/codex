@@ -15,6 +15,7 @@ use super::RemoteCompactionV2Output;
 use super::run_remote_compaction_request_v2;
 use crate::Prompt;
 use crate::client::ModelClientSession;
+use crate::codex_delegate::compaction::SummarySource;
 use crate::compact::CompactionAnalyticsDetails;
 use crate::compact_remote_history::trim_function_call_history_to_fit_context_window;
 use crate::context::CompactedMediaSanitization;
@@ -356,24 +357,11 @@ pub(super) async fn run_remote_compact_v2_attempt(
         }
     };
     responses_metadata.tool_namespaces_info = tool_router.tool_namespaces_info().cloned();
-    let presentation = if crate::compact_handoff_summary::should_decode_remote_compaction_handoff(
+    let summarize = crate::compact_handoff_summary::should_decode_remote_compaction_handoff(
         &turn_context.config,
-    ) && let Some(history) =
-        crate::compact_handoff_summary::visible_summary_history(
-            &replacement_history_input,
-            &summary_activity.snippets,
-        ) {
-        crate::session::compaction_presentation::PendingCompactionSummary::start(
-            sess,
-            turn_context,
-            history,
-            auth_owner,
-            source_history_version,
-        )
-        .await
-    } else {
-        None
-    };
+    );
+    let visible_only = turn_context.config.remote_compaction_handoff_visible_only;
+    let mut presentation = None;
     let mut audio_retries = 0;
     let mut retried_file = false;
     let RemoteCompactionV2Output {
@@ -397,6 +385,30 @@ pub(super) async fn run_remote_compact_v2_attempt(
         Arc::make_mut(&mut prompt)
             .input
             .push(ResponseItem::CompactionTrigger {});
+        if summarize && presentation.is_none() {
+            let source = if visible_only {
+                crate::compact_handoff_summary::visible_summary_history(
+                    &replacement_history_input,
+                    &summary_activity.snippets,
+                )
+            } else {
+                Some(SummarySource::Remote {
+                    prompt: Arc::clone(&prompt),
+                    model: model_info.slug.clone(),
+                })
+            };
+            if let Some(source) = source {
+                presentation =
+                    crate::session::compaction_presentation::PendingCompactionSummary::start(
+                        sess,
+                        turn_context,
+                        source,
+                        auth_owner.clone(),
+                        source_history_version,
+                    )
+                    .await;
+            }
+        }
         // A retry can edit its input while the worker still holds this attempt's snapshot.
         let trace_prompt = Arc::clone(&prompt);
         let trace_model = model_info.slug.clone();
@@ -427,6 +439,11 @@ pub(super) async fn run_remote_compact_v2_attempt(
             Ok(output) => break output,
             Err(error) => error,
         };
+        // Audio repairs change the model input. Only the matching attempt may publish.
+        // The text-only view never included those media and can keep its original worker.
+        if !visible_only {
+            presentation = None;
+        }
         let input = &mut Arc::make_mut(&mut prompt).input;
         input.pop(); // A compaction trigger belongs only to the request.
         if durations.is_some() && crate::compact_audio::combined_limit(error.details()) {

@@ -15,4 +15,6 @@ pub(crate) use history::is_turn_interrupt_notice;
 pub(crate) use history::is_user_turn_boundary;
 pub(crate) use history::rejected_audio;
 pub(crate) use media_availability::replace_unresolvable_media_files;
+pub(crate) use normalize::strip_audio_when_unsupported;
+pub(crate) use normalize::strip_images_when_unsupported;
 pub(crate) use sampling::sampled_through;

@@ -2400,6 +2400,18 @@ async fn run_sampling_request(
             base_instructions.clone(),
             incremental_tools,
         );
+        if let Some(decoder) = sess
+            .services
+            .thread_extension_data
+            .get::<crate::codex_delegate::compaction::CompactionDecoder>()
+        {
+            decoder.prepend_source(
+                &mut prompt,
+                turn_context.config.remote_compaction_handoff_input,
+                &step_context.settings.model_info.slug,
+                modalities,
+            );
+        }
         let responses_metadata = sess
             .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
             .await;

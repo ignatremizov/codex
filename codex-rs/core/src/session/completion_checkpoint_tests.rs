@@ -489,7 +489,8 @@ async fn acknowledged_task_survives_stale_but_not_source_covered_compaction() {
             )
             .await
             .expect("publish task checkpoint")
-            .expect("install task checkpoint");
+            .expect("install task checkpoint")
+            .history;
         assert_eq!(
             installed
                 .iter()

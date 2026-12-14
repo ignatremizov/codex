@@ -248,7 +248,7 @@ async fn build_and_install_compaction(
             .into_iter()
             .map(ResponseItemEnvelope::new)
             .collect();
-        sess.replace_compacted_history(
+        sess.publish_compacted_history(
             compacted_history,
             replacement_step_context.to_turn_context_item(),
             world_state_baseline,
@@ -298,7 +298,7 @@ async fn build_and_install_compaction(
             sess.emit_turn_item_started(turn_context, &compaction_item)
                 .await;
         }
-        sess.replace_compacted_history(
+        sess.publish_compacted_history(
             new_history,
             replacement_step_context.to_turn_context_item(),
             world_state_baseline,
@@ -311,7 +311,7 @@ async fn build_and_install_compaction(
         )
         .await?
     };
-    let Some(installed_history) = installed else {
+    let Some(installed) = installed else {
         return Ok(false);
     };
     // Rejected candidates must not supply analytics for a later foreground attempt.
@@ -334,7 +334,8 @@ async fn build_and_install_compaction(
             .saturating_add(media_sanitization.omitted_inline_media_bytes),
     );
     if let Some(trace_input_history) = trace_input_history.as_deref() {
-        let replacement_history = installed_history
+        let replacement_history = installed
+            .history
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
@@ -347,14 +348,20 @@ async fn build_and_install_compaction(
         .await;
     if let TurnItem::ContextCompaction(item) = &mut compaction_item {
         item.available_skills =
-            crate::compact_skills_inventory::available_skill_names(&installed_history);
+            crate::compact_skills_inventory::available_skill_names(&installed.history);
     }
     if let Some(presentation) = presentation
         && !run.cancellation.is_cancelled()
         && let TurnItem::ContextCompaction(item) = compaction_item
     {
         presentation
-            .attach(sess, compaction_turn_context, item)
+            .attach(
+                sess,
+                compaction_turn_context,
+                item,
+                replacement_step_context,
+                installed,
+            )
             .await;
     } else {
         sess.emit_turn_item_completed(compaction_turn_context, compaction_item)

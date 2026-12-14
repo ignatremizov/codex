@@ -2,10 +2,51 @@ use super::*;
 use crate::session::SessionIo;
 use codex_protocol::protocol::AgentStatus;
 use futures::FutureExt;
+use pretty_assertions::assert_eq;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::time::timeout;
+
+#[test]
+fn matched_summary_adapts_audio_to_the_helper_model() -> anyhow::Result<()> {
+    let history = serde_json::from_value(serde_json::json!([
+        {"type":"message","role":"user","content":[
+            {"type":"input_text","text":"recording"},
+            {"type":"input_audio","file_id":"file-recording"}
+        ]},
+        {"type":"function_call_output","call_id":"clip","output":[
+            {"type":"input_audio","file_id":"file-result"}
+        ]}
+    ]))?;
+    let source = Arc::new(Prompt {
+        input: history,
+        ..Default::default()
+    });
+    let decoder = CompactionDecoder {
+        prefix_thread_id: None,
+        auth_owner: None,
+        source: Arc::new(SummarySource::Remote {
+            prompt: Arc::clone(&source),
+            model: "audio-model".into(),
+        }),
+    };
+    let settings = RemoteCompactionHandoffInput::default();
+    let mut text = Prompt::default();
+    decoder.prepend_source(&mut text, settings, "text-model", &[InputModality::Text]);
+    let text_input = serde_json::to_string(&text.input)?;
+    assert!(!text_input.contains("input_audio"));
+    assert_eq!(text_input.matches("audio content omitted").count(), 2);
+    let mut audio = Prompt::default();
+    decoder.prepend_source(
+        &mut audio,
+        settings,
+        "audio-model",
+        &[InputModality::Text, InputModality::Audio],
+    );
+    assert_eq!(audio.input, source.input);
+    Ok(())
+}
 
 async fn request(cancellation: CancellationToken) -> DecoderRequest {
     let (parent, turn, _events) = crate::session::tests::make_session_and_context_with_rx().await;
@@ -14,7 +55,7 @@ async fn request(cancellation: CancellationToken) -> DecoderRequest {
         auth_owner: parent.services.model_client.auth_owner(),
         parent,
         turn,
-        history: InitialHistory::New,
+        source: Arc::new(SummarySource::Prepared(Vec::new())),
         prompt: crate::compact::SUMMARIZATION_PROMPT.to_owned(),
         cancellation,
         deadline: Instant::now() + Duration::from_secs(/*secs*/ 30),

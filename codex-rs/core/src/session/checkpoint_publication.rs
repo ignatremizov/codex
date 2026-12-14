@@ -12,15 +12,30 @@ use codex_extension_api::RestoredSkillsInventory;
 #[path = "user_agent_checkpoint_tests.rs"]
 mod tests;
 
+impl PublishedCompaction {
+    /// Evidence for reconciliation ends at the published checkpoint, not at live suffix
+    /// items or pending mail that may follow the checkpoint inside the accepted prefix.
+    pub(crate) fn checkpoint_context(&self) -> Option<(&[ResponseItemEnvelope], &ResponseItem)> {
+        let accepted = &self.history[..self.compacted_prefix_len];
+        let index = accepted.iter().rposition(|entry| {
+            matches!(
+                entry.item,
+                ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
+            )
+        })?;
+        Some((&accepted[..index], &accepted[index].item))
+    }
+}
+
 impl Session {
-    pub(super) async fn publish_compacted_history<'a>(
+    pub(crate) async fn publish_compacted_history<'a>(
         &self,
         mut items: Vec<ResponseItemEnvelope>,
         reference_context_item: TurnContextItem,
         mut world_state_baseline: WorldStateSnapshot,
         rejected_audio_file_ids: std::collections::BTreeSet<String>,
         installation: CompactedHistoryInstallation<'a>,
-    ) -> CodexResult<Option<Arc<Vec<ResponseItemEnvelope>>>> {
+    ) -> CodexResult<Option<PublishedCompaction>> {
         let audio_only = matches!(
             &installation,
             CompactedHistoryInstallation::AudioBudget { .. }
@@ -555,6 +570,9 @@ impl Session {
             trace
                 .record_local_install(input.raw_items(), installed.iter().map(|entry| &entry.item));
         }
-        Ok(Some(installed))
+        Ok(Some(PublishedCompaction {
+            history: installed,
+            compacted_prefix_len,
+        }))
     }
 }

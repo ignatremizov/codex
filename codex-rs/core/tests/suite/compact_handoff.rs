@@ -1,4 +1,4 @@
-//! Remote compaction owns model history; the independent local summary is display-only.
+//! Remote compaction owns model history; handoff summaries and reconciliation are display-only.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -22,6 +22,7 @@ use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
+use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ContentItem;
@@ -69,6 +70,7 @@ const ANSWER: &str = "The original visible answer";
 const CHECKPOINT: &str = "CANONICAL_CHECKPOINT";
 const SUMMARY: &str = "LOCAL_PRESENTATION_SUMMARY";
 const SUMMARY_PROMPT: &str = "Summarize what the user asked, what was done, and what remains.";
+const RECONCILIATION_PROMPT: &str = "Compare the handoff with the accepted checkpoint.";
 const FOLLOWUP: &str = "After the remote checkpoint";
 const INVENTORY: &str = "<skills_instructions>\n### Available skills\n- retained: retained skill\n</skills_instructions>";
 const REJECTION: &str = "Synthetic invalid prompt";
@@ -133,13 +135,25 @@ fn assert_checkpoint_input(body: &Value) {
     assert!(!serialized.contains(SUMMARY_PROMPT));
 }
 
-fn assert_final_summary_request(body: &Value, prompt: &str) {
+fn assert_default_summary_request(body: &Value, role: &str) {
+    let prompt = body["input"]
+        .as_array()
+        .and_then(|input| input.last())
+        .and_then(|task| task["content"][0]["text"].as_str())
+        .expect("final handoff request");
+    assert!(prompt.starts_with(SUMMARIZATION_PROMPT));
+    assert!(prompt.contains("Omit secrets"));
+    assert_final_summary_request(body, role, prompt);
+}
+
+fn assert_final_summary_request(body: &Value, role: &str, prompt: &str) {
+    assert_eq!(body["tool_choice"], "none");
     let task = body["input"]
         .as_array()
         .and_then(|input| input.last())
         .expect("summary request after the captured conversation");
     assert_eq!(task["type"], "message");
-    assert_eq!(task["role"], "user");
+    assert_eq!(task["role"], role);
     assert_eq!(
         task["content"],
         json!([{"type": "input_text", "text": prompt}])
@@ -233,7 +247,18 @@ async fn remote_checkpoint_is_independent_of_summary_model(
             if !matches!(outcome, SummaryOutcome::Disabled) {
                 config.remote_compaction_handoff_enabled = true;
             }
+            config.remote_compaction_handoff_visible_only = false;
             config.remote_compaction_handoff_model = summary_model.map(str::to_string);
+            // A prompt override alone does not opt in to reconciliation.
+            config.remote_compaction_reconciliation_prompt = Some(RECONCILIATION_PROMPT.into());
+            if matches!(
+                outcome,
+                SummaryOutcome::Empty
+                    | SummaryOutcome::RejectedHttp
+                    | SummaryOutcome::RejectedStream
+            ) {
+                config.remote_compaction_reconcile = true;
+            }
         })
         .build_with_auto_env(&server)
         .await?;
@@ -315,7 +340,7 @@ async fn remote_checkpoint_is_independent_of_summary_model(
         .filter(is_helper)
         .map(|body| {
             // The seed turn has no assistant reply. Its actionable request must stay in history.
-            assert_final_summary_request(&body, SUMMARIZATION_PROMPT);
+            assert_default_summary_request(&body, "developer");
             assert!(body.to_string().contains(SEED));
             body["model"].as_str().expect("helper model").to_owned()
         })
@@ -335,6 +360,438 @@ async fn remote_checkpoint_is_independent_of_summary_model(
         .find(|request| request.body_contains_text(FOLLOWUP))
         .context("follow-up request")?;
     assert_checkpoint_input(&followup.body_json());
+    Ok(())
+}
+
+#[test_case(true; "incremental declarations")]
+#[test_case(false; "request prefix declarations")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn summary_uses_the_prepared_remote_compaction_input(incremental: bool) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    const BASE: &str = "Matched input base instructions";
+    const DEVELOPER: &str = "Matched input developer instructions";
+    const COMMENTARY: &str = "Matched input commentary";
+    const SUFFIX: &str = "Work completed after the first checkpoint";
+    const NEXT_CHECKPOINT: &str = "REPLACEMENT_CHECKPOINT";
+    const PLAN_CALL: &str = "matched-plan";
+
+    let server = responses::start_mock_server().await;
+    let requests = responses::mount_response_handler(&server, |request| {
+        let body = request.body_json();
+        let events = if is_helper(&body) {
+            summary_events()
+        } else if is_remote_checkpoint(&body) {
+            if request.body_contains_text(SUFFIX) {
+                vec![
+                    json!({
+                        "type": "response.output_item.done",
+                        "item": {"type": "compaction", "encrypted_content": NEXT_CHECKPOINT},
+                    }),
+                    responses::ev_completed("next-checkpoint"),
+                ]
+            } else {
+                checkpoint_events()
+            }
+        } else if request.body_contains_text(SUFFIX)
+            && request.function_call_output_text(PLAN_CALL).is_none()
+        {
+            let mut commentary = responses::ev_assistant_message("commentary", COMMENTARY);
+            commentary["item"]["phase"] = json!("commentary");
+            vec![
+                commentary,
+                responses::ev_function_call(
+                    PLAN_CALL,
+                    "update_plan",
+                    r#"{"plan":[{"step":"Review the update","status":"completed"}]}"#,
+                ),
+                responses::ev_completed("plan"),
+            ]
+        } else {
+            vec![
+                responses::ev_assistant_message("answer", ANSWER),
+                responses::ev_completed("ordinary"),
+            ]
+        };
+        responses::sse_response(responses::sse(events))
+    })
+    .await;
+    let test = handoff_test()
+        .with_model_info_override("gpt-5.5", |model| {
+            model.supports_reasoning_effort_updates = true;
+            model.use_responses_lite = true;
+        })
+        .with_config(move |config| {
+            config.remote_compaction_handoff_enabled = true;
+            config.remote_compaction_handoff_visible_only = false;
+            config.compact_prompt = Some(SUMMARY_PROMPT.into());
+            config.base_instructions = Some(BASE.into());
+            config.base_instructions_provenance =
+                Some(codex_protocol::models::BaseInstructionsProvenance::Custom);
+            config.developer_instructions = Some(DEVELOPER.into());
+            config.update_plan_enabled = true;
+            config
+                .web_search_mode
+                .set(WebSearchMode::Disabled)
+                .expect("exclude hosted web search from the shared prefix");
+            if incremental {
+                config.features.enable(Feature::IncrementalTools)
+            } else {
+                config.features.disable(Feature::IncrementalTools)
+            }
+            .expect("select tool declaration placement");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    for prompt in [SEED, SUFFIX] {
+        submit_followup(&test.codex, prompt).await?;
+        test.codex.submit(Op::Compact).await?;
+        // The terminal event and display update can arrive in either order.
+        timeout(WAIT, async {
+            let (mut finished, mut summarized) = (false, false);
+            while !finished || !summarized {
+                match test.codex.next_event().await?.msg {
+                    EventMsg::TurnComplete(terminal) => {
+                        assert_eq!(terminal.error, None);
+                        finished = true;
+                    }
+                    EventMsg::ContextCompactionSummaryUpdated(update) => {
+                        assert_eq!(update.item.summary.as_deref(), Some(SUMMARY));
+                        summarized = true;
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+    }
+    test.codex.shutdown_and_wait().await?;
+
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 7);
+    let checkpoint = requests
+        .iter()
+        .find(|request| {
+            request.body_contains_text(SUFFIX) && is_remote_checkpoint(&request.body_json())
+        })
+        .context("second checkpoint request")?;
+    let summary = requests
+        .iter()
+        .find(|request| request.body_contains_text(SUFFIX) && is_helper(&request.body_json()))
+        .context("summary request using the second checkpoint input")?;
+    let remote_body = checkpoint.body_json();
+    let summary_body = summary.body_json();
+    assert_eq!(summary_body["model"], remote_body["model"]);
+    assert_ne!(
+        summary_body["client_metadata"]["thread_id"],
+        remote_body["client_metadata"]["thread_id"]
+    );
+    assert_final_summary_request(&summary_body, "developer", SUMMARY_PROMPT);
+    let session_id = checkpoint.header("session-id").context("parent session")?;
+    assert_eq!(summary.header("session-id"), Some(session_id));
+    assert_eq!(
+        summary_body.get("prompt_cache_key"),
+        remote_body.get("prompt_cache_key")
+    );
+    assert_ne!(summary.header("thread-id"), checkpoint.header("thread-id"));
+    assert!(
+        summary_body
+            .get("tools")
+            .is_none_or(|tools| tools == &json!([]))
+    );
+    assert!(!checkpoint.inputs_of_type("additional_tools").is_empty());
+    assert!(checkpoint.has_function_call(PLAN_CALL));
+    assert_eq!(
+        checkpoint.function_call_output_text(PLAN_CALL).as_deref(),
+        Some("Plan updated")
+    );
+    assert!(
+        checkpoint.inputs_of_type("message").iter().any(|item| {
+            item["phase"] == "commentary" && item["content"][0]["text"] == COMMENTARY
+        })
+    );
+    for sentinel in [BASE, DEVELOPER, CHECKPOINT, SUFFIX] {
+        assert!(checkpoint.body_contains_text(sentinel), "{sentinel}");
+    }
+    let mut actual = summary.input();
+    actual.pop().context("summary prompt")?;
+    let mut expected = checkpoint.input();
+    assert_eq!(
+        expected.pop().context("remote trigger")?["type"],
+        "compaction_trigger"
+    );
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ReconciliationOutcome {
+    Compared,
+    Rejected,
+    CheckpointRejected,
+}
+
+#[test_case(ReconciliationOutcome::Compared; "report is published once without blocking Main")]
+#[test_case(ReconciliationOutcome::Rejected; "provider rejection preserves the original summary")]
+#[test_case(ReconciliationOutcome::CheckpointRejected; "no reconciliation without an accepted checkpoint")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconciliation_is_isolated_from_main(outcome: ReconciliationOutcome) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    const REPORT: &str = "The accepted checkpoint agrees with the handoff.";
+    const UNAVAILABLE: &str = "Checkpoint comparison unavailable.";
+    const BEFORE_RECONCILIATION: &str = "Main continues before reconciliation";
+    const DURING_RECONCILIATION: &str = "Main continues during reconciliation";
+
+    let (stream, _) = start_streaming_sse_server(Vec::new()).await;
+    let checkpoint_rejected = matches!(outcome, ReconciliationOutcome::CheckpointRejected);
+    let (release_checkpoint, checkpoint_gate) = oneshot::channel();
+    let mut checkpoint = stream
+        .mount_response(
+            |request| is_remote_checkpoint(&request.body_json()),
+            vec![StreamingSseChunk {
+                gate: Some(checkpoint_gate),
+                body: if checkpoint_rejected {
+                    responses::sse_failed("checkpoint-rejected", "invalid_prompt", REJECTION)
+                } else {
+                    responses::sse(checkpoint_events())
+                },
+            }],
+        )
+        .await;
+    let (release_summary, summary_gate) = oneshot::channel();
+    let mut summary = stream
+        .mount_response(
+            |request| is_helper(&request.body_json()) && request.body_contains_text(SUMMARY_PROMPT),
+            vec![StreamingSseChunk {
+                gate: Some(summary_gate),
+                body: responses::sse(summary_events()),
+            }],
+        )
+        .await;
+    let (release_reconciliation, reconciliation_gate) = oneshot::channel();
+    let mut reconciliation = stream
+        .mount_response(
+            |request| {
+                is_helper(&request.body_json()) && request.body_contains_text(RECONCILIATION_PROMPT)
+            },
+            vec![StreamingSseChunk {
+                gate: Some(reconciliation_gate),
+                body: match outcome {
+                    ReconciliationOutcome::Compared | ReconciliationOutcome::CheckpointRejected => {
+                        responses::sse(vec![
+                            responses::ev_assistant_message("report", REPORT),
+                            responses::ev_completed("report"),
+                        ])
+                    }
+                    ReconciliationOutcome::Rejected => {
+                        responses::sse_failed("report-rejected", "invalid_prompt", REJECTION)
+                    }
+                },
+            }],
+        )
+        .await;
+    let main_response = |prompt: &'static str| {
+        stream.mount_response(
+            move |request| {
+                let body = request.body_json();
+                !is_remote_checkpoint(&body)
+                    && !is_helper(&body)
+                    && request.body_contains_text(prompt)
+            },
+            vec![StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![responses::ev_completed("main")]),
+            }],
+        )
+    };
+    let mut seed = main_response(SEED).await;
+    let mut before = main_response(BEFORE_RECONCILIATION).await;
+    let mut during = main_response(DURING_RECONCILIATION).await;
+    let mut after = main_response(FOLLOWUP).await;
+    let config_server = responses::start_mock_server().await;
+    let base_url = format!("{}/v1", stream.uri());
+    let test = handoff_test()
+        .with_config(move |config| {
+            config.model_provider.base_url = Some(base_url);
+            config.remote_compaction_handoff_enabled = true;
+            config.remote_compaction_handoff_visible_only = false;
+            config.remote_compaction_handoff_model = Some("gpt-5.4".into());
+            config.compact_prompt = Some(SUMMARY_PROMPT.into());
+            config.remote_compaction_reconcile = true;
+            config.remote_compaction_reconciliation_prompt = Some(RECONCILIATION_PROMPT.into());
+        })
+        .build_with_auto_env(&config_server)
+        .await?;
+    let rollout_path = test.codex.rollout_path().context("persisted rollout")?;
+    submit_followup(&test.codex, SEED).await?;
+    let seed_body = timeout(WAIT, seed.wait_for_request()).await?.body_json();
+    test.codex.submit(Op::Compact).await?;
+    let (checkpoint_request, summary_request) = timeout(WAIT, async {
+        tokio::join!(checkpoint.wait_for_request(), summary.wait_for_request())
+    })
+    .await?;
+    let summary_body = summary_request.body_json();
+    assert_eq!(summary_body["model"], "gpt-5.4");
+    let release_summary = if checkpoint_rejected {
+        release_summary.send(()).expect("summary gate is active");
+        timeout(WAIT, summary.wait_for_completion()).await?;
+        None
+    } else {
+        Some(release_summary)
+    };
+    release_checkpoint
+        .send(())
+        .expect("checkpoint gate is active");
+    let installed = timeout(WAIT, async {
+        let mut installed = None;
+        loop {
+            match test.codex.next_event().await?.msg {
+                EventMsg::ItemCompleted(event)
+                    if matches!(&event.item, TurnItem::ContextCompaction(_)) =>
+                {
+                    assert!(installed.replace(event).is_none());
+                }
+                EventMsg::ContextCompactionSummaryUpdated(_) => {
+                    anyhow::bail!("unexpected summary update before reconciliation");
+                }
+                EventMsg::TurnComplete(terminal) => {
+                    assert_eq!(terminal.error.is_some(), checkpoint_rejected);
+                    break Ok::<_, anyhow::Error>(installed);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    if checkpoint_rejected {
+        assert!(installed.is_none());
+        timeout(WAIT, test.codex.shutdown_and_wait()).await??;
+        assert_eq!(stream.requests().await.len(), 3);
+        stream.shutdown().await;
+        return Ok(());
+    }
+
+    let installed = installed.context("accepted checkpoint completed the compaction item")?;
+    let TurnItem::ContextCompaction(item) = &installed.item else {
+        unreachable!("matched compaction completion");
+    };
+    assert!(item.summary_pending && item.summary.is_none());
+    submit_followup(&test.codex, BEFORE_RECONCILIATION).await?;
+    assert_checkpoint_input(&timeout(WAIT, before.wait_for_request()).await?.body_json());
+    assert_eq!(
+        stream.requests().await.len(),
+        4,
+        "summary response is still held"
+    );
+    release_summary
+        .context("summary gate not yet released")?
+        .send(())
+        .expect("summary gate is active");
+
+    let request = timeout(WAIT, reconciliation.wait_for_request()).await?;
+    let body = request.body_json();
+    assert_final_summary_request(&body, "user", RECONCILIATION_PROMPT);
+    assert_eq!(body["model"], checkpoint_request.body_json()["model"]);
+    assert!(body.get("tools").is_none_or(|tools| tools == &json!([])));
+    let input = body["input"].as_array().context("reconciliation input")?;
+    let [accepted_prefix @ .., original_summary, _] = input.as_slice() else {
+        anyhow::bail!("missing original summary and reconciliation task");
+    };
+    assert_eq!(
+        (
+            &original_summary["type"],
+            &original_summary["role"],
+            &original_summary["content"]
+        ),
+        (
+            &json!("message"),
+            &json!("user"),
+            &json!([{"type": "input_text", "text": SUMMARY}])
+        )
+    );
+    assert_eq!(
+        accepted_prefix
+            .iter()
+            .filter(|item| item["type"] == "compaction")
+            .map(|item| item["encrypted_content"].as_str())
+            .collect::<Vec<_>>(),
+        [Some(CHECKPOINT)]
+    );
+    assert!(!input.iter().any(|item| matches!(
+        item["type"].as_str(),
+        Some("additional_tools" | "compaction_trigger" | "function_call" | "function_call_output")
+    )));
+    let id = body["client_metadata"]["thread_id"]
+        .as_str()
+        .context("reconciler thread id")?;
+    for other in [&seed_body, &summary_body] {
+        assert_ne!(Some(id), other["client_metadata"]["thread_id"].as_str());
+    }
+    for omitted in [SUMMARY_PROMPT, BEFORE_RECONCILIATION] {
+        assert!(!request.body_contains_text(omitted), "{omitted}");
+    }
+
+    submit_followup(&test.codex, DURING_RECONCILIATION).await?;
+    let request = timeout(WAIT, during.wait_for_request()).await?;
+    assert_checkpoint_input(&request.body_json());
+    assert!(!request.body_contains_text(RECONCILIATION_PROMPT));
+    release_reconciliation
+        .send(())
+        .expect("reconciliation gate is active");
+    let EventMsg::ContextCompactionSummaryUpdated(update) = wait_for_event_with_timeout(
+        &test.codex,
+        |event| matches!(event, EventMsg::ContextCompactionSummaryUpdated(_)),
+        WAIT,
+    )
+    .await
+    else {
+        unreachable!("waited for the single reconciliation update");
+    };
+    let report = match outcome {
+        ReconciliationOutcome::Compared => REPORT,
+        ReconciliationOutcome::Rejected => UNAVAILABLE,
+        ReconciliationOutcome::CheckpointRejected => unreachable!("checkpoint accepted"),
+    };
+    let expected_summary = format!("{SUMMARY}\n\n## Checkpoint reconciliation\n\n{report}");
+    assert_eq!(
+        (
+            &update.turn_id,
+            &update.item.id,
+            update.item.summary_pending,
+            update.item.summary.as_deref(),
+            update.item.decode_error.as_deref()
+        ),
+        (
+            &installed.turn_id,
+            &item.id,
+            false,
+            Some(expected_summary.as_str()),
+            None
+        )
+    );
+
+    submit_followup(&test.codex, FOLLOWUP).await?;
+    let request = timeout(WAIT, after.wait_for_request()).await?;
+    assert_checkpoint_input(&request.body_json());
+    for omitted in [RECONCILIATION_PROMPT, REPORT, UNAVAILABLE, REJECTION] {
+        assert!(!request.body_contains_text(omitted), "{omitted}");
+    }
+    timeout(WAIT, test.codex.shutdown_and_wait()).await??;
+    let (history, _, _) = RolloutRecorder::load_rollout_items(&rollout_path).await?;
+    let updates = history
+        .iter()
+        .filter_map(|record| match record {
+            RolloutItem::EventMsg {
+                event: EventMsg::ContextCompactionSummaryUpdated(update),
+                ..
+            } => Some(serde_json::to_value(update)),
+            _ => None,
+        })
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(updates, [serde_json::to_value(&update)?]);
+    assert!(!serde_json::to_string(&history)?.contains(REJECTION));
+    assert_eq!(stream.requests().await.len(), 7);
+    stream.shutdown().await;
     Ok(())
 }
 
@@ -491,7 +948,7 @@ async fn remote_and_local_compaction_run_concurrently(outcome: RemoteOutcome) ->
         helper_request.message_input_texts("user"),
         [SEED, SUMMARY_PROMPT]
     );
-    assert_final_summary_request(&helper_body, SUMMARY_PROMPT);
+    assert_final_summary_request(&helper_body, "user", SUMMARY_PROMPT);
     let assistant_text = helper_input
         .iter()
         .filter(|item| item["type"] == "message" && item["role"] == "assistant")
@@ -1168,7 +1625,7 @@ async fn summary_includes_visible_activity_only_through_the_checkpoint_boundary(
             .body_contains_text(NEXT_OUTPUT)
     );
     let helper_body = helper_request.body_json();
-    assert_final_summary_request(&helper_body, SUMMARIZATION_PROMPT);
+    assert_default_summary_request(&helper_body, "user");
     let evidence = helper_body.to_string();
     for visible in [PRIOR_COMMAND, PRIOR_OUTPUT, CHILD_RESULT] {
         assert_eq!(

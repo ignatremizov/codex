@@ -1291,7 +1291,14 @@ impl ModelClient {
             });
         }
         let is_openai = self.state.provider.info().is_openai();
-        let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
+        // Prompt-only declarations are keyed by thread and content. Reuse their original
+        // IDs for a matched handoff without changing the helper's own request identity.
+        let prefix_thread = self
+            .compaction_summary_auth
+            .as_ref()
+            .and_then(|decoder| decoder.prefix_thread_id)
+            .unwrap_or(self.state.thread_id);
+        let request_ids = self.state.context_ids.request_ids(prefix_thread);
         let mut prefix = Vec::new();
         let replay_tool = responses_metadata.guardian_replay_tool.as_deref();
         if replay_tool.is_some() && !is_openai {
@@ -1425,7 +1432,13 @@ impl ModelClient {
             model: model_info.slug.clone(),
             input,
             tools,
-            tool_choice: "auto".to_string(),
+            // A matched summary can contain historical tool-search results. They are
+            // evidence, never an invitation to select a tool in the isolated helper.
+            tool_choice: if self.compaction_summary_auth.is_some() {
+                "none".to_string()
+            } else {
+                "auto".to_string()
+            },
             parallel_tool_calls: prompt.parallel_tool_calls && !model_info.use_responses_lite,
             reasoning: Some(reasoning),
             store: false,

@@ -474,11 +474,33 @@ compaction only; remote V2 compaction has its own server-side behavior.
 
 ## Remote compaction handoff
 
-Remote compaction captures one conversation boundary. The provider creates the checkpoint used for subsequent turns and resume. In parallel, Codex asks an isolated helper to summarize user messages, public assistant answers, and recent tool and agent activity at that boundary. The helper uses a model request, so generating the display summary can consume additional tokens.
+Remote compaction captures one conversation boundary. The provider creates the checkpoint used for subsequent turns and resume. In parallel, Codex asks an isolated helper to generate a display summary. The helper makes a separate model request and can consume additional tokens. Neither its output nor the optional comparison enters the conversation sent on subsequent turns.
 
-The helper receives `compact_prompt` (or the default handoff request) as the final message after the captured conversation and activity. It is asked to preserve decisions, constraints, concrete references, verification results, and remaining work. The displayed handoff can only cover evidence available at that boundary.
+`compact_prompt` replaces the entire default handoff request, including its scope and privacy wording. It is the last message after the captured input. You can also use `experimental_compact_prompt_file` if `compact_prompt` is unset. These settings also apply to standalone local compaction. Remote V2 continues to receive its own compaction trigger.
 
-The helper can see short excerpts from eligible commands and their output, file-change paths, MCP results and agent updates. The activity excerpts have a combined 12 KiB limit across up to 64 entries. Commands marked for presentation only, private agent context and raw media stay out of the helper request. On resume, activity coverage depends on the records retained in the saved thread.
+By default, `remote_compaction_handoff_visible_only = true` sends user text, public assistant answers and short excerpts from eligible commands, file changes, MCP results and agent updates. Excerpts have a combined 12 KiB limit across up to 64 entries. Commentary, presentation-only commands, private agent context and raw media stay out of this summary request. On resume, activity coverage depends on the saved thread.
+
+Set `remote_compaction_handoff_visible_only = false` to use the conversation prepared for Remote V2, including commentary. The helper replaces the compaction trigger with one developer message containing the handoff request. On the same model it preserves the order and IDs of historical items and client tool declarations for prompt caching. Tool execution stays disabled. Choosing another model, omitting input categories, or using hosted tools can change the prefix. Cache hits and costs depend on the provider. The helper skips automatic compaction even near the usual threshold. The provider's context limit still applies.
+
+Set `remote_compaction_reconcile = true` to make one additional comparison after both the checkpoint and the display summary succeed. This sends the installed checkpoint, retained context up to that checkpoint, and the original summary to an isolated helper using the continuing model, **even when the first summary is visible-only**. The entry stays pending until the comparison finishes. The report appears below the original summary in one update. It describes differences the model can identify and cannot certify the encrypted checkpoint's verbatim contents. If comparison fails, the update includes the original summary and an unavailable notice. A nonblank `remote_compaction_reconciliation_prompt` replaces the entire comparison request without enabling it.
+
+For example, to compare against the checkpoint using the prepared conversation, put the root options before any TOML tables.
+
+```toml
+remote_compaction_handoff_visible_only = false
+remote_compaction_reconcile = true
+# compact_prompt = "Summarize only the current objective, constraints, actions and open work."
+# remote_compaction_reconciliation_prompt = "List material additions, corrections and unsupported claims."
+
+[remote_compaction_handoff_input]
+prior_checkpoints = true
+agent_messages = true
+developer_instructions = true
+tool_results = true
+media = true
+```
+
+Each category defaults to `true`. Set one to `false` to omit that category from the prepared summary input and the comparison's retained history. Agent and tool switches also control visible activity excerpts. Omitted tool outputs keep their call pairing. The comparison always receives the newly accepted checkpoint. These switches cannot remove facts already quoted in other text or encoded inside an included checkpoint. Review what the helper can see before sharing saved summaries.
 
 The thread can continue as soon as the provider checkpoint is installed. While the summary is pending, the original compaction entry shows an indicator. Its text or failure appears on that entry even if another turn has since completed. The rollout records the update with the original turn and item IDs so the transcript can display it at the compaction on replay.
 

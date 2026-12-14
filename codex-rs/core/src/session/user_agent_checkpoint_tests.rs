@@ -95,7 +95,8 @@ async fn checkpoint_replacements_require_exact_acknowledged_task_envelopes() {
         )
         .await
         .expect("publish normalized replacement")
-        .expect("installed canonical checkpoint");
+        .expect("installed canonical checkpoint")
+        .history;
     assert_eq!(installed.len(), 3);
     for envelope in &installed[1..] {
         assert!(
@@ -221,7 +222,8 @@ async fn checkpoint_preserves_acknowledged_task_sampling_metadata(replacement_ow
         )
         .await
         .expect("checkpoint preserves the source envelope")
-        .expect("installed canonical checkpoint");
+        .expect("installed canonical checkpoint")
+        .history;
     if replacement_owned {
         expected[0].metadata = Some(codex_history::CodexHarnessMetadata {
             history_sequence: Some(2),

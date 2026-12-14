@@ -3,8 +3,12 @@
 
 use std::sync::Arc;
 
+use crate::Prompt;
 use crate::agents_md_manager::SessionInstructions;
 use crate::config::Config;
+use crate::config::RemoteCompactionHandoffInput;
+use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::session::ForkPersistence;
 use crate::session::GitEnrichmentPolicy;
@@ -19,8 +23,12 @@ use codex_history::HistoryInitialization;
 use codex_history::InitialHistory;
 use codex_login::AuthOwner;
 use codex_otel::auth_storage::AuthStorageOriginator;
+use codex_protocol::ThreadId;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseInputItem;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::models::input_text;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -33,6 +41,7 @@ use codex_protocol::turn_input::TurnInputMode;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::TurnStartOptions;
+use codex_tools::ToolSpec;
 use futures::FutureExt;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +50,84 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub(crate) struct CompactionDecoder {
     pub(crate) auth_owner: Option<AuthOwner>,
+    pub(crate) prefix_thread_id: Option<ThreadId>,
+    source: Arc<SummarySource>,
+}
+
+#[derive(Debug)]
+pub(crate) enum SummarySource {
+    Remote { prompt: Arc<Prompt>, model: String },
+    Prepared(Vec<ResponseItem>),
+}
+
+impl CompactionDecoder {
+    /// Use the already projected conversation without replaying it through another thread's
+    /// history normalization, identity projection, or context-window maintenance.
+    pub(crate) fn prepend_source(
+        &self,
+        prompt: &mut Prompt,
+        input: RemoteCompactionHandoffInput,
+        model_slug: &str,
+        modalities: &[InputModality],
+    ) {
+        prompt.base_instructions.text.clear();
+        let mut history = match self.source.as_ref() {
+            SummarySource::Remote {
+                prompt: source,
+                model,
+            } => {
+                if input.developer_instructions {
+                    prompt.base_instructions = source.base_instructions.clone();
+                }
+                if input.developer_instructions && model == model_slug {
+                    // Copy client-side declarations for prefix reuse, never live bindings or
+                    // hosted tools. The helper has no handlers and sends tool_choice=none.
+                    prompt.tools = source
+                        .tools
+                        .iter()
+                        .filter(|tool| {
+                            matches!(
+                                tool,
+                                ToolSpec::Function(_)
+                                    | ToolSpec::Namespace(_)
+                                    | ToolSpec::Freeform(_)
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                }
+                prompt.prompt_cache_ttl = source.prompt_cache_ttl;
+                let items = source.input.iter().filter(|item| {
+                    model == model_slug || !matches!(item, ResponseItem::AdditionalTools { .. })
+                });
+                crate::compact_handoff_input::project(items, input)
+            }
+            SummarySource::Prepared(items) => items
+                .iter()
+                .filter(|item| !matches!(item, ResponseItem::AdditionalTools { .. }))
+                .cloned()
+                .collect(),
+        };
+        // The helper may be a different model. Preserve the frozen items and their
+        // annotations whenever the helper accepts the original media.
+        crate::context_manager::strip_images_when_unsupported(
+            modalities,
+            history.iter_mut().filter(|item| match item {
+                ResponseItem::Message { content, .. } => content
+                    .iter()
+                    .any(|part| matches!(part, ContentItem::InputImage { .. })),
+                _ => true,
+            }),
+        );
+        crate::context_manager::strip_audio_when_unsupported(
+            modalities,
+            history
+                .iter_mut()
+                .filter(|item| item.audio_parts().next().is_some()),
+        );
+        history.append(&mut prompt.input);
+        prompt.input = history;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,7 +171,7 @@ pub(crate) struct DecoderRequest {
     pub(crate) config: Config,
     pub(crate) parent: Arc<Session>,
     pub(crate) turn: Arc<TurnContext>,
-    pub(crate) history: InitialHistory,
+    pub(crate) source: Arc<SummarySource>,
     pub(crate) prompt: String,
     pub(crate) auth_owner: Option<AuthOwner>,
     pub(crate) cancellation: CancellationToken,
@@ -144,6 +231,9 @@ fn decode(
         thread_extension_init.insert(SessionIsolation::Isolated);
         thread_extension_init.insert(CompactionDecoder {
             auth_owner: request.auth_owner.clone(),
+            prefix_thread_id: matches!(request.source.as_ref(), SummarySource::Remote { .. })
+                .then_some(parent.thread_id),
+            source: Arc::clone(&request.source),
         });
         thread_extension_init.insert(ToolPolicy {
             allowed_tools: Some(Vec::new()),
@@ -173,10 +263,10 @@ fn decode(
             network_proxy_hosting: parent.services.network_proxy_hosting,
             code_mode_session_provider: parent.services.code_mode_service.session_provider(),
             extensions: codex_extension_api::empty_extension_registry(),
-            conversation_history: request.history.clone(),
+            conversation_history: InitialHistory::New,
             create_preparation: None,
             resume_preparation: None,
-            history_initialization: HistoryInitialization::from_history(&request.history),
+            history_initialization: HistoryInitialization::New,
             disabled_plugin_ids: None,
             requested_history_mode: None,
             fork_persistence: ForkPersistence::Copied,
@@ -215,21 +305,25 @@ fn decode(
         .await?;
         // Put the task after the transcript, even if it ends in an unanswered request.
         // A generated message must not trigger user prompt hooks or resolve tool mentions.
-        let task = ResponseInputItem::Message {
-            role: "user".to_string(),
-            content: vec![input_text(&request.prompt)],
-            phase: None,
+        let task = match request.source.as_ref() {
+            SummarySource::Remote { .. } => {
+                ContextualUserFragment::into(DeveloperInstructions::new(&request.prompt))
+            }
+            SummarySource::Prepared(_) => ResponseInputItem::Message {
+                role: "user".to_string(),
+                content: vec![input_text(&request.prompt)],
+                phase: None,
+            }
+            .into(),
         };
         let submission = io
             .submit_turn_input(
-                TurnInputRequest::new(TurnInput::ResponseItem(task.into())).on_start(
-                    TurnStartOptions {
-                        parent_turn_id: Some(turn.sub_id.clone()),
-                        root_turn_id: turn.turn_metadata_state.root_turn_id(),
-                        cyber_access_program: turn.cyber_access_program,
-                        ..Default::default()
-                    },
-                ),
+                TurnInputRequest::new(TurnInput::ResponseItem(task)).on_start(TurnStartOptions {
+                    parent_turn_id: Some(turn.sub_id.clone()),
+                    root_turn_id: turn.turn_metadata_state.root_turn_id(),
+                    cyber_access_program: turn.cyber_access_program,
+                    ..Default::default()
+                }),
                 TurnInputMode::StartIfIdle,
             )
             .await?;

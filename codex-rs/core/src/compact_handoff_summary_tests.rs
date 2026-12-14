@@ -52,7 +52,7 @@ async fn cancelled_handoff_decode_wins_over_invalid_helper_config() {
         summarize_remote_compaction_handoff(
             &Arc::new(session),
             &Arc::new(turn_context),
-            InitialHistory::New,
+            SummarySource::Prepared(Vec::new()),
             /*auth_owner*/ None,
             &cancellation,
         )
@@ -276,7 +276,7 @@ fn summary_seed_projects_only_visible_text_without_source_metadata() {
         compaction_output: true,
         ..Default::default()
     });
-    let InitialHistory::Forked(items) = visible_summary_history(
+    let SummarySource::Prepared(items) = visible_summary_history(
         &[
             item("developer", "private instructions").into(),
             checkpoint,
@@ -304,25 +304,17 @@ fn summary_seed_projects_only_visible_text_without_source_metadata() {
         &[],
     )
     .expect("visible summary seed") else {
-        panic!("expected forked seed");
+        panic!("expected visible seed");
     };
-    let items = items
-        .into_iter()
-        .map(|item| match item {
-            RolloutItem::ResponseItem(envelope) => envelope,
-            _ => panic!("unexpected decoder seed record"),
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
         items,
         vec![
-            user.into(),
+            user,
             assistant(
                 "public final",
                 /*phase*/ None,
                 /*annotations*/ None
-            )
-            .into(),
+            ),
         ]
     );
 }
@@ -375,7 +367,7 @@ async fn decoder_overrides_parent_instruction_provenance_and_side_effects() {
             config.developer_instructions
         ),
         (
-            Some(HANDOFF_INSTRUCTIONS.to_string()),
+            Some(String::new()),
             Some(BaseInstructionsProvenance::Custom),
             None
         ),

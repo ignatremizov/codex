@@ -349,19 +349,19 @@ where
 
 /// Strip image content from messages and tool outputs when the model does not support images.
 /// When `input_modalities` contains `InputModality::Image`, no stripping is performed.
-pub(crate) fn strip_images_when_unsupported(
+pub(crate) fn strip_images_when_unsupported<'a>(
     input_modalities: &[InputModality],
-    items: &mut [ResponseItemEnvelope],
+    items: impl Iterator<Item = &'a mut ResponseItem>,
 ) {
     let supports_images = input_modalities.contains(&InputModality::Image);
     if supports_images {
         return;
     }
 
-    for envelope in items.iter_mut() {
-        match &mut envelope.item {
+    for item in items {
+        match item {
             ResponseItem::Message { .. } => {
-                let Some(mut content) = to_annotated_content(&mut envelope.item) else {
+                let Some(mut content) = to_annotated_content(item) else {
                     continue;
                 };
                 for content_item in &mut content {
@@ -369,7 +369,7 @@ pub(crate) fn strip_images_when_unsupported(
                         *content_item = UnsupportedMedia::IMAGE.render_fragment().into_parts().1;
                     }
                 }
-                let _ = set_annotated_content(&mut envelope.item, content);
+                let _ = set_annotated_content(item, content);
             }
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {
@@ -397,18 +397,18 @@ pub(crate) fn strip_images_when_unsupported(
 
 /// Strip audio content from messages and tool outputs when the model does not support audio.
 /// When `input_modalities` contains `InputModality::Audio`, no stripping is performed.
-pub(crate) fn strip_audio_when_unsupported(
+pub(crate) fn strip_audio_when_unsupported<'a>(
     input_modalities: &[InputModality],
-    items: &mut [ResponseItemEnvelope],
+    items: impl Iterator<Item = &'a mut ResponseItem>,
 ) {
     if input_modalities.contains(&InputModality::Audio) {
         return;
     }
 
-    for envelope in items.iter_mut() {
-        match &mut envelope.item {
+    for item in items {
+        match item {
             ResponseItem::Message { .. } => {
-                let Some(mut content) = to_annotated_content(&mut envelope.item) else {
+                let Some(mut content) = to_annotated_content(item) else {
                     continue;
                 };
                 for content_item in &mut content {
@@ -416,7 +416,7 @@ pub(crate) fn strip_audio_when_unsupported(
                         *content_item = UnsupportedMedia::AUDIO.render_fragment().into_parts().1;
                     }
                 }
-                let _ = set_annotated_content(&mut envelope.item, content);
+                let _ = set_annotated_content(item, content);
             }
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {

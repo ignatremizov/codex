@@ -121,7 +121,7 @@ fn recording_and_restore_exclude_presentation_only_shell_and_agent_output() {
         "Agent \"/root/public-worker\" (Completed)\npublic-agent",
     ];
     let recorded = || {
-        let buffer = activity.0.lock().unwrap();
+        let buffer = activity.buffer.lock().unwrap();
         buffer
             .rows
             .iter()
@@ -191,7 +191,7 @@ fn mcp_activity_includes_plain_text_but_not_payloads_or_annotations() {
 fn retirement_keeps_later_activity_within_both_budgets() {
     let activity = CompactionActivity::default();
     let cutoff = {
-        let mut buffer = activity.0.lock().unwrap();
+        let mut buffer = activity.buffer.lock().unwrap();
         for index in 0..MAX_ROWS + 2 {
             buffer.push("turn", &index.to_string(), format!("Activity {index}"));
         }
@@ -201,7 +201,7 @@ fn retirement_keeps_later_activity_within_both_budgets() {
         cutoff
     };
     activity.retire_through(cutoff);
-    let mut buffer = activity.0.lock().unwrap();
+    let mut buffer = activity.buffer.lock().unwrap();
     assert_eq!(
         buffer
             .rows

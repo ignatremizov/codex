@@ -1,9 +1,13 @@
 //! Owns the display-only summary across remote request, installation, and publication.
 
+use super::PublishedCompaction;
 use super::session::Session;
+use super::step_context::StepContext;
 use super::turn_context::TurnContext;
+use crate::codex_delegate::compaction::SummarySource;
+use crate::compact_handoff_summary::CheckpointComparison;
 use crate::compact_handoff_summary::RemoteCompactionHandoff;
-use codex_history::InitialHistory;
+use crate::compact_handoff_summary::reconcile_summary;
 use codex_history::RolloutItem;
 use codex_login::AuthOwner;
 use codex_otel::auth_storage::AuthStorageOriginator;
@@ -28,15 +32,20 @@ pub(super) struct CompactionPresentationState {
 
 /// Dropping an uninstalled attempt cancels its helper and cannot publish anything.
 pub(crate) struct PendingCompactionSummary {
-    installed: oneshot::Sender<ItemCompletedEvent>,
+    installed: oneshot::Sender<InstalledSummary>,
     cancel_if_discarded: DropGuard,
+}
+
+struct InstalledSummary {
+    completed: ItemCompletedEvent,
+    comparison: Option<CheckpointComparison>,
 }
 
 impl PendingCompactionSummary {
     pub(crate) async fn start(
         sess: &Arc<Session>,
         turn: &Arc<TurnContext>,
-        history: InitialHistory,
+        source: SummarySource,
         auth_owner: Option<AuthOwner>,
         source_history_version: u64,
     ) -> Option<Self> {
@@ -51,7 +60,7 @@ impl PendingCompactionSummary {
         let epoch = presentation.history_epoch.clone();
         let cancellation = epoch.child_token();
         let cancel_if_discarded = cancellation.clone().drop_guard();
-        let (installed, installation) = oneshot::channel();
+        let (installed, installation) = oneshot::channel::<InstalledSummary>();
         let sess = Arc::clone(sess);
         let turn = Arc::clone(turn);
         let originator = AuthStorageOriginator::from_client_name(&turn.originator);
@@ -65,13 +74,43 @@ impl PendingCompactionSummary {
                     std::future::pending::<()>().await;
                 }
             };
-            let work = crate::compact_handoff_summary::summarize_remote_compaction_handoff(
-                &sess,
-                &turn,
-                history,
-                auth_owner.clone(),
-                &cancellation,
-            );
+            let work = async {
+                let mut result =
+                    crate::compact_handoff_summary::summarize_remote_compaction_handoff(
+                        &sess,
+                        &turn,
+                        source,
+                        auth_owner.clone(),
+                        &cancellation,
+                    )
+                    .await;
+                let InstalledSummary {
+                    completed,
+                    comparison,
+                } = installation.await.ok()?;
+                if let Some(comparison) = comparison
+                    && let RemoteCompactionHandoff::Decoded(summary) = &mut result
+                    && !cancellation.is_cancelled()
+                {
+                    let report = reconcile_summary(
+                        &sess,
+                        comparison,
+                        summary,
+                        auth_owner.clone(),
+                        &cancellation,
+                    )
+                    .await;
+                    summary.push_str("\n\n## Checkpoint reconciliation\n\n");
+                    summary.push_str(
+                        report
+                            .ok()
+                            .flatten()
+                            .as_deref()
+                            .unwrap_or("Checkpoint comparison unavailable."),
+                    );
+                }
+                Some((completed, result))
+            };
             tokio::pin!(work);
             let result = tokio::select! {
                 biased;
@@ -82,11 +121,11 @@ impl PendingCompactionSummary {
                 }
                 result = &mut work => result,
             };
-            let Ok(installed) = installation.await else {
+            let Some((installed, result)) = result else {
                 return;
             };
             if let Err(error) = sess
-                .publish_compaction_summary(installed, result, &epoch, auth_owner)
+                .publish_compaction_summary(installed, result, &epoch, auth_owner.clone())
                 .await
             {
                 tracing::warn!(%error, "could not publish compaction summary");
@@ -103,6 +142,8 @@ impl PendingCompactionSummary {
         sess: &Session,
         turn: &TurnContext,
         mut item: codex_protocol::items::ContextCompactionItem,
+        replacement: &StepContext,
+        checkpoint: PublishedCompaction,
     ) {
         item.summary_pending = true;
         let completed = sess
@@ -121,7 +162,19 @@ impl PendingCompactionSummary {
             cancel_if_discarded,
         } = self;
         let _ = cancel_if_discarded.disarm();
-        let _ = installed.send(completed);
+        let config = &replacement.turn.config;
+        let comparison = config
+            .remote_compaction_reconcile
+            .then(|| CheckpointComparison {
+                checkpoint,
+                turn: Arc::clone(&replacement.turn),
+                settings: Arc::clone(&replacement.settings),
+                identities: replacement.agent_identities.clone(),
+            });
+        let _ = installed.send(InstalledSummary {
+            completed,
+            comparison,
+        });
     }
 }
 

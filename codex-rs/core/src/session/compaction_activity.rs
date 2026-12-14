@@ -1,9 +1,12 @@
 //! Recently published transcript activity, retained only for an enabled display summarizer.
 
 use super::session::Session;
+use crate::config::Config;
+use crate::config::RemoteCompactionHandoffInput;
 use crate::context_manager::ContextManager;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
+use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::EventMsg;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -23,7 +26,10 @@ const MAX_REPLAY_RECORDS: usize = 1024;
 const MAX_ROW_BYTES: usize = 768;
 
 #[derive(Default)]
-pub(super) struct CompactionActivity(Mutex<ActivityBuffer>);
+pub(super) struct CompactionActivity {
+    buffer: Mutex<ActivityBuffer>,
+    input: RemoteCompactionHandoffInput,
+}
 
 #[derive(Default)]
 struct ActivityBuffer {
@@ -54,11 +60,46 @@ pub(crate) struct CompactionHistorySnapshot {
 }
 
 impl CompactionActivity {
+    pub(super) fn for_config(config: &Config) -> Option<Arc<Self>> {
+        let input = config.remote_compaction_handoff_input;
+        (config.remote_compaction_handoff_visible_only
+            && crate::compact_handoff_summary::should_decode_remote_compaction_handoff(config)
+            && (input.agent_messages || input.tool_results))
+            .then(|| {
+                Arc::new(Self {
+                    buffer: Mutex::default(),
+                    input,
+                })
+            })
+    }
+
+    fn includes(&self, event: &EventMsg) -> bool {
+        let agent_activity = match event {
+            EventMsg::SubAgentActivity(_) => true,
+            EventMsg::ItemCompleted(event) => matches!(
+                &event.item,
+                TurnItem::CollabAgentToolCall(_)
+                    | TurnItem::SubAgentActivity(_)
+                    | TurnItem::UserAgentControl(_)
+                    | TurnItem::AgentMessage(_)
+            ),
+            _ => false,
+        };
+        if agent_activity {
+            self.input.agent_messages
+        } else {
+            self.input.tool_results
+        }
+    }
+
     pub(super) fn record(&self, turn_id: &str, event: &EventMsg) {
+        if !self.includes(event) {
+            return;
+        }
         let Some((turn_id, item_id, text)) = projection::event(turn_id, event) else {
             return;
         };
-        self.0
+        self.buffer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(turn_id, item_id, text);
@@ -81,6 +122,7 @@ impl CompactionActivity {
                 _ => true,
             })
             .filter_map(RolloutItem::event_msg)
+            .filter(|event| self.includes(event))
             .filter(|event| {
                 restrict_to_thread.is_none_or(|thread_id| {
                     matches!(
@@ -95,7 +137,7 @@ impl CompactionActivity {
                 (*bytes <= MAX_BYTES).then_some(activity)
             })
             .collect::<Vec<_>>();
-        let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
         buffer.rows.clear();
         buffer.bytes = 0;
         // The bounded scan selected the newest rows first. Restore them in publication order.
@@ -105,13 +147,13 @@ impl CompactionActivity {
     }
 
     pub(super) fn clear(&self) {
-        let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
         buffer.rows.clear();
         buffer.bytes = 0;
     }
 
     pub(super) fn retire_through(&self, cutoff: ActivityCutoff) {
-        let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
         while let Some(row) = buffer.rows.pop_front_if(|row| row.sequence <= cutoff.0) {
             buffer.bytes -= row.text.len();
         }
@@ -162,7 +204,10 @@ impl Session {
         let activity = self.compaction_activity.as_ref().map_or_else(
             CapturedCompactionActivity::default,
             |activity| {
-                let buffer = activity.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let buffer = activity
+                    .buffer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 CapturedCompactionActivity {
                     snippets: buffer
                         .rows

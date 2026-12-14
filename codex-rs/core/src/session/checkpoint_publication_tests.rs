@@ -4,6 +4,72 @@ use codex_history::CodexHarnessMetadata;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn reconciliation_ignores_checkpoint_items_in_the_live_suffix() -> anyhow::Result<()> {
+    let (session, turn) = make_session_and_context().await;
+    let evidence = user_message("evidence retained by the checkpoint");
+    session
+        .replace_history(vec![evidence.clone()], /*reference_context_item*/ None)
+        .await;
+    let checkpoint = |encrypted_content: &str| ResponseItem::Compaction {
+        id: Some(codex_protocol::ResponseItemId::new("cmp")),
+        encrypted_content: encrypted_content.to_string(),
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let accepted = checkpoint("accepted checkpoint");
+    let mut live_suffix = [
+        ResponseItemEnvelope::new(user_message("input received after capture")),
+        ResponseItemEnvelope::new(checkpoint("checkpoint-shaped item after capture")),
+    ];
+    let prefix = {
+        let mut state = session.state.lock().await;
+        let prefix = CompactionPrefix {
+            generation: state.history.history_version(),
+            len: state.history.annotated_items().len(),
+            auth_owner: session.services.model_client.auth_owner(),
+        };
+        state
+            .history
+            .record_annotated_items(&mut live_suffix, turn.model_info().truncation_policy.into());
+        prefix
+    };
+    let installed = session
+        .publish_compacted_history(
+            vec![
+                evidence.into(),
+                accepted.clone().into(),
+                user_message("pending context after the checkpoint").into(),
+            ],
+            turn.to_turn_context_item(),
+            WorldStateSnapshot::default(),
+            Default::default(),
+            CompactedHistoryInstallation::Prefix(
+                PrefixCompactionInstallation {
+                    prefix,
+                    prefix_context: Vec::new(),
+                    initial_context: Vec::new(),
+                    reset_world_state_sections: Vec::new(),
+                    model_info: turn.model_info(),
+                    completion_source_items: Vec::new(),
+                    compaction_response_id: "accepted".to_string(),
+                    compaction_summary_tokens: None,
+                    reviewer_compaction_hash: None,
+                    turn_context: &turn,
+                    started_item: None,
+                },
+                /*activity_cutoff*/ None,
+            ),
+        )
+        .await?
+        .expect("published prepared checkpoint");
+    assert_eq!(&installed.history[3..], &live_suffix);
+    assert_eq!(
+        installed.checkpoint_context(),
+        Some((&installed.history[..1], &accepted)),
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_checkpoint_publication_sanitizes_media_before_certification_and_installation() {
     let (mut session, turn, _rx) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),

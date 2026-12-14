@@ -7989,9 +7989,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         state: Arc::new(Mutex::new(state)),
         thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
         history_publication: Default::default(),
-        compaction_activity:
-            crate::compact_handoff_summary::should_decode_remote_compaction_handoff(&config)
-                .then(Arc::default),
+        compaction_activity: super::compaction_activity::CompactionActivity::for_config(&config),
         code_mode_message_tasks: Default::default(),
         managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
         features: config.features.clone(),
@@ -10344,9 +10342,7 @@ where
         state: Arc::new(Mutex::new(state)),
         thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
         history_publication: Default::default(),
-        compaction_activity:
-            crate::compact_handoff_summary::should_decode_remote_compaction_handoff(&config)
-                .then(Arc::default),
+        compaction_activity: super::compaction_activity::CompactionActivity::for_config(&config),
         code_mode_message_tasks: Default::default(),
         managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
         features: config.features.clone(),

@@ -1538,10 +1538,16 @@ impl ContextManager {
         normalize::remove_orphan_outputs(items);
 
         // strip images when model does not support them
-        normalize::strip_images_when_unsupported(input_modalities, items);
+        normalize::strip_images_when_unsupported(
+            input_modalities,
+            items.iter_mut().map(|entry| &mut entry.item),
+        );
 
         // strip audio when model does not support it
-        normalize::strip_audio_when_unsupported(input_modalities, items);
+        normalize::strip_audio_when_unsupported(
+            input_modalities,
+            items.iter_mut().map(|entry| &mut entry.item),
+        );
 
         self.last_model_output_item_count = items
             .iter()
