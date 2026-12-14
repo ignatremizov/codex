@@ -218,6 +218,7 @@ pub use codex_config::Constrained;
 pub use codex_config::ConstraintError;
 pub use codex_config::ConstraintResult;
 pub use codex_config::LoaderOverrides;
+pub use codex_config::RemoteCompactionHandoffInput;
 pub use codex_network_proxy::NetworkProxyAuditMetadata;
 pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
@@ -746,6 +747,18 @@ pub struct Config {
 
     /// Whether to generate a display summary alongside remote compaction.
     pub remote_compaction_handoff_enabled: bool,
+
+    /// Whether to limit the remote compaction display summary to visible conversation messages.
+    pub remote_compaction_handoff_visible_only: bool,
+
+    /// History categories to include in display-summary input and retained reconciliation history.
+    pub remote_compaction_handoff_input: RemoteCompactionHandoffInput,
+
+    /// Whether to reconcile after remote compaction and display-summary generation.
+    pub remote_compaction_reconcile: bool,
+
+    /// Custom reconciliation prompt, used only when reconciliation is enabled.
+    pub remote_compaction_reconciliation_prompt: Option<String>,
 
     /// enforce_residency means web traffic cannot be routed outside of a
     /// particular geography. HTTP clients should direct their requests
@@ -5068,6 +5081,14 @@ impl Config {
             remote_compaction_handoff_model,
             remote_compaction_handoff_fallback_model,
             remote_compaction_handoff_enabled: true,
+            remote_compaction_handoff_visible_only: cfg
+                .remote_compaction_handoff_visible_only
+                .unwrap_or(true),
+            remote_compaction_handoff_input: cfg.remote_compaction_handoff_input.unwrap_or_default(),
+            remote_compaction_reconcile: cfg.remote_compaction_reconcile.unwrap_or_default(),
+            remote_compaction_reconciliation_prompt: cfg
+                .remote_compaction_reconciliation_prompt
+                .filter(|prompt| !prompt.trim().is_empty()),
             enforce_residency: enforce_residency.value,
             unified_exec_yield_time_ms,
             unified_exec_write_stdin_yield_time_ms,

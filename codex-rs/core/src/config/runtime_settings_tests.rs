@@ -892,6 +892,100 @@ remote_compaction_handoff_fallback_model = "handoff-fallback"
 }
 
 #[tokio::test]
+async fn runtime_config_resolves_remote_compaction_handoff_options() -> anyhow::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    for (toml, expected) in [
+        ("", (true, false, None)),
+        (
+            r#"
+remote_compaction_handoff_visible_only = false
+remote_compaction_reconcile = true
+remote_compaction_reconciliation_prompt = "  Reconcile the context.\n"
+"#,
+            (false, true, Some("  Reconcile the context.\n")),
+        ),
+        (
+            "remote_compaction_reconciliation_prompt = 'Reconcile the context.'",
+            (true, false, Some("Reconcile the context.")),
+        ),
+        (
+            r#"
+remote_compaction_reconcile = true
+remote_compaction_reconciliation_prompt = " \t\n"
+"#,
+            (true, true, None),
+        ),
+    ] {
+        fixture.write_user_config(toml)?;
+        let config = fixture.load().await?;
+        assert_eq!(
+            (
+                config.remote_compaction_handoff_visible_only,
+                config.remote_compaction_reconcile,
+                config.remote_compaction_reconciliation_prompt.as_deref(),
+            ),
+            expected,
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_config_merges_remote_compaction_handoff_input_options() -> anyhow::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    let include_all = RemoteCompactionHandoffInput {
+        prior_checkpoints: true,
+        agent_messages: true,
+        developer_instructions: true,
+        tool_results: true,
+        media: true,
+    };
+    assert_eq!(
+        fixture.load().await?.remote_compaction_handoff_input,
+        include_all
+    );
+
+    fixture.write_user_config("[remote_compaction_handoff_input]\nprior_checkpoints = false")?;
+    assert_eq!(
+        fixture.load().await?.remote_compaction_handoff_input,
+        RemoteCompactionHandoffInput {
+            prior_checkpoints: false,
+            ..include_all
+        }
+    );
+
+    let config = fixture
+        .builder()
+        .cli_overrides(vec![
+            (
+                "remote_compaction_handoff_input".into(),
+                toml::from_str("agent_messages = false\ntool_results = false")?,
+            ),
+            (
+                "remote_compaction_handoff_input.developer_instructions".into(),
+                TomlValue::Boolean(false),
+            ),
+            (
+                "remote_compaction_handoff_input.media".into(),
+                TomlValue::Boolean(false),
+            ),
+        ])
+        .build()
+        .await?;
+    assert_eq!(
+        config.remote_compaction_handoff_input,
+        RemoteCompactionHandoffInput {
+            prior_checkpoints: false,
+            agent_messages: false,
+            developer_instructions: false,
+            tool_results: false,
+            media: false,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn runtime_config_uses_compact_summary_default_and_explicit_override() -> anyhow::Result<()> {
     let codex_home = tempdir()?;
     for (toml, expected) in [

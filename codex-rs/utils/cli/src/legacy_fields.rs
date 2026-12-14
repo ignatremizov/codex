@@ -25,7 +25,8 @@ pub(super) fn fields(path: &str) -> &'static str {
             model_reasoning_summary model_verbosity notice notify openai_base_url orchestrator oss_provider otel
             permissions personality plan_mode_reasoning_effort plugins profile profiles
             project_doc_fallback_filenames project_doc_max_bytes project_root_markers projects realtime
-            remote_compaction_handoff_fallback_model remote_compaction_handoff_model responses
+            remote_compaction_handoff_fallback_model remote_compaction_handoff_input remote_compaction_handoff_model
+            remote_compaction_handoff_visible_only remote_compaction_reconcile remote_compaction_reconciliation_prompt responses
             responses_api_metadata review_model rollout_trace sandbox_mode sandbox_workspace_write
             service_tier shell_environment_policy show_raw_agent_reasoning skills sqlite_home
             suppress_unstable_features_warning thread_unload_delay_secs tool_output_token_limit tool_suggest
@@ -294,6 +295,7 @@ pub(super) fn fields(path: &str) -> &'static str {
         "profiles.*.windows" | "windows" => "allow_mxc sandbox",
         "projects.*" => "trust_level",
         "realtime" => "transport type version voice",
+        "remote_compaction_handoff_input" => "agent_messages developer_instructions media prior_checkpoints tool_results",
         "responses" => "process_mode",
         "rollout_trace" => "max_bytes max_payload_bytes",
         "sandbox_workspace_write" => "exclude_slash_tmp exclude_tmpdir_env_var network_access writable_roots",

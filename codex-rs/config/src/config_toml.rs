@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::HooksToml;
+use crate::RemoteCompactionHandoffInput;
 use crate::browser_use::BrowserUseConfigToml;
 use crate::computer_use::ComputerUseConfigToml;
 use crate::permissions_toml::PermissionsToml;
@@ -185,6 +186,18 @@ pub struct ConfigToml {
     pub remote_compaction_handoff_model: Option<String>,
     /// Fallback model for eligible display-summary failures during remote compaction.
     pub remote_compaction_handoff_fallback_model: Option<String>,
+    /// Use visible messages and bounded activity excerpts for the display summary.
+    /// Defaults to true. Set false to use the prepared remote compaction input.
+    pub remote_compaction_handoff_visible_only: Option<bool>,
+    /// History categories to include in remote compaction display-summary input and retained
+    /// reconciliation history.
+    pub remote_compaction_handoff_input: Option<RemoteCompactionHandoffInput>,
+    /// Compare the installed checkpoint with the display summary in a separate model request.
+    /// Defaults to false. Enabling this sends checkpoint context even for a visible-only summary.
+    pub remote_compaction_reconcile: Option<bool>,
+    /// Override the reconciliation prompt when reconciliation is enabled.
+    /// Blank values use the default prompt.
+    pub remote_compaction_reconciliation_prompt: Option<String>,
 
     /// Provider to use from the model_providers map.
     pub model_provider: Option<String>,
