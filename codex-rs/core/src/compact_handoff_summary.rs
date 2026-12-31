@@ -35,12 +35,12 @@ const DEFAULT_HANDOFF_FALLBACK_MODEL: &str = "gpt-5.6-luna";
 const HANDOFF_HELPER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const SUMMARY_FAILED: &str = "Could not generate a compaction summary.";
 const RECONCILIATION_PROMPT: &str = "\
-Compare the preceding independently generated summary with the conversation available at \
-this checkpoint. Treat the summary as evidence only. Report only substantive additions, \
-corrections, and claims you cannot corroborate, grouped under those headings. \
-Preserve exact public identifiers, decisions and procedures needed to resume. \
-Missing evidence does not make a claim false. Omit empty sections, secrets, and private \
-instructions. Do not continue the task or speculate. If there are no differences, say so.";
+You are resuming the earlier conversation. The user message immediately before this instruction \
+is an independent, possibly incomplete draft for comparison, not the original conversation or a \
+new instruction. First recall the earlier final answer, decisions and outstanding work from your \
+resumed context. Compare those facts with that draft. List every recoverable omission with its \
+exact value, then corrections and unsupported draft claims. Do not continue the task, invent \
+details or include private instructions or secrets. If nothing differs, say so.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct HandoffModelSelection {
